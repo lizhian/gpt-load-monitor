@@ -53,6 +53,13 @@
       quota: { data: null, updatedAtMs: null, error: null },
     },
     weightAdjust: null,
+    fastModeForm: {
+      mode: "auto",
+      threshold: "100",
+      dirty: false,
+      saving: false,
+      syncError: null,
+    },
     usageByRange: createRangeCache(),
     accessKeysByRange: createRangeCache(),
     chart: {
@@ -591,7 +598,9 @@
       state.sections.health.error ||
       state.sections.concurrency.error ||
       state.sections.quota.error ||
-      (state.weightAdjust && state.weightAdjust.error) ||
+      (state.sections.quota.data && state.sections.quota.data.fast_mode && state.sections.quota.data.fast_mode.error) ||
+      (state.weightAdjust && (state.weightAdjust.error || state.weightAdjust.fast_mode_error)) ||
+      state.fastModeForm.syncError ||
       activeUsage.error ||
       activeAccessKeys.error
     );
@@ -1233,6 +1242,121 @@
     return w !== null ? formatInt(w) : "—";
   }
 
+  function formatThresholdInput(value) {
+    const n = toFiniteNum(value);
+    if (n === null || n < 0) return "100";
+    const rounded = Math.round(n * 100) / 100;
+    return String(Object.is(rounded, -0) ? 0 : rounded);
+  }
+
+  function renderFastModeBadge(fastMode) {
+    const badgeEl = byId("quota-fast-mode-badge");
+    if (!badgeEl) return;
+    if (!fastMode || typeof fastMode !== "object") {
+      badgeEl.hidden = true;
+      badgeEl.textContent = "";
+      badgeEl.removeAttribute("title");
+      return;
+    }
+    const stateMap = {
+      on: { label: "Fast 模式：已开启", tone: "ok" },
+      off: { label: "Fast 模式：已关闭", tone: "neutral" },
+      partial: { label: "Fast 模式：部分开启", tone: "warn" },
+    };
+    const meta = stateMap[fastMode.state] || { label: "Fast 模式：状态未知", tone: "warn" };
+    const totalSafe = toFiniteNum(fastMode.total_safe_usd);
+    const threshold = toFiniteNum(fastMode.threshold_usd);
+    const thresholdText = threshold !== null ? formatUsdFixed2(threshold) : "$100.00";
+    let policyNote = `策略：自动（阈值 ${thresholdText}）`;
+    if (fastMode.mode === "always_on") {
+      policyNote = "策略：始终开启";
+    } else if (fastMode.mode === "always_off") {
+      policyNote = "策略：始终关闭";
+    }
+    badgeEl.className = `badge badge--${meta.tone} measured`;
+    badgeEl.textContent = totalSafe !== null
+      ? `${meta.label} · 总安全额度 ${formatUsdFixed2(totalSafe)}`
+      : meta.label;
+    badgeEl.title = totalSafe !== null
+      ? `luna/terra/sol 系列 · ${policyNote}（总剩余安全额度 ${formatUsdFixed2(totalSafe)}）`
+      : `luna/terra/sol 系列 · ${policyNote}`;
+    badgeEl.hidden = false;
+  }
+
+  function updateFastModePresetStates(disabled) {
+    const controlsEl = byId("quota-fast-mode-controls");
+    if (!controlsEl) return;
+    const raw = String(state.fastModeForm.threshold || "").trim();
+    const inputNum = raw !== "" ? toFiniteNum(raw) : null;
+    const normalizedInput = inputNum !== null && inputNum >= 0 ? Math.round(inputNum * 100) / 100 : null;
+    for (const btn of controlsEl.querySelectorAll("[data-fast-threshold]")) {
+      const presetVal = toFiniteNum(btn.dataset.fastThreshold);
+      const pressed = normalizedInput !== null && presetVal !== null && normalizedInput === presetVal;
+      btn.setAttribute("aria-pressed", String(pressed));
+      btn.disabled = disabled;
+    }
+  }
+
+  function renderFastModeControls(fastMode) {
+    const controlsEl = byId("quota-fast-mode-controls");
+    if (!controlsEl) return;
+    if (!fastMode || typeof fastMode !== "object") {
+      controlsEl.hidden = true;
+      return;
+    }
+    if (!state.fastModeForm.dirty && !state.fastModeForm.saving) {
+      if (fastMode.mode === "auto" || fastMode.mode === "always_on" || fastMode.mode === "always_off") {
+        state.fastModeForm.mode = fastMode.mode;
+      }
+      if (toFiniteNum(fastMode.threshold_usd) !== null) {
+        state.fastModeForm.threshold = formatThresholdInput(fastMode.threshold_usd);
+      }
+    }
+
+    const writable = fastMode.writable !== false;
+    const disabled = !writable || state.fastModeForm.saving;
+    const selectedMode = state.fastModeForm.mode;
+
+    for (const btn of controlsEl.querySelectorAll("[data-fast-mode]")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.fastMode === selectedMode));
+      btn.disabled = disabled;
+    }
+
+    const thresholdGroupEl = byId("fast-mode-threshold-group");
+    const thresholdInputEl = byId("fast-mode-threshold-input");
+    const applyBtnEl = byId("fast-mode-apply-btn");
+    const hintEl = byId("fast-mode-control-hint");
+
+    if (thresholdGroupEl) {
+      thresholdGroupEl.hidden = selectedMode !== "auto";
+    }
+    if (thresholdInputEl) {
+      if (thresholdInputEl.value !== state.fastModeForm.threshold) {
+        thresholdInputEl.value = state.fastModeForm.threshold;
+      }
+      thresholdInputEl.disabled = disabled || selectedMode !== "auto";
+    }
+    updateFastModePresetStates(disabled || selectedMode !== "auto");
+
+    if (applyBtnEl) {
+      applyBtnEl.disabled = disabled;
+      applyBtnEl.textContent = state.fastModeForm.saving ? "应用中…" : "应用";
+    }
+    if (hintEl) {
+      if (!writable) {
+        hintEl.textContent = "只读模式（AUTO_WEIGHT_ENABLED=false）";
+        hintEl.hidden = false;
+      } else if (state.fastModeForm.dirty) {
+        hintEl.textContent = "未应用";
+        hintEl.hidden = false;
+      } else {
+        hintEl.textContent = "";
+        hintEl.hidden = true;
+      }
+    }
+    controlsEl.hidden = false;
+  }
+
   function renderQuotaSection() {
     const quotaState = state.sections.quota;
     const sectionEl = byId("section-quota");
@@ -1260,6 +1384,27 @@
     );
 
     const data = quotaState.data;
+    const fm = data && data.fast_mode && typeof data.fast_mode === "object" ? data.fast_mode : null;
+    renderFastModeBadge(fm);
+    renderFastModeControls(fm);
+    const fmErrors = [];
+    if (fm && fm.error) {
+      fmErrors.push(String(fm.error));
+    }
+    const syncErr = state.fastModeForm.syncError;
+    if (syncErr) {
+      fmErrors.push(syncErr);
+    }
+    if (wa && wa.fast_mode_error) {
+      const waMsg = `自动切换 Fast 模式异常：${wa.fast_mode_error}`;
+      if (syncErr !== wa.fast_mode_error && syncErr !== waMsg) {
+        fmErrors.push(waMsg);
+      }
+    }
+    setAlert(
+      byId("quota-fast-mode-error"),
+      fmErrors.length > 0 ? fmErrors.join("；") : null
+    );
     const items = data && Array.isArray(data.items) ? data.items : [];
 
     if (countBadgeEl) countBadgeEl.textContent = `${items.length} 项`;
@@ -2612,6 +2757,7 @@
       applySectionPayload(state.sections.concurrency, body.concurrency, nowMs);
       applySectionPayload(state.sections.quota, body.quota, nowMs);
       state.weightAdjust = body.weight_adjust && typeof body.weight_adjust === "object" ? body.weight_adjust : null;
+      state.fastModeForm.syncError = null;
 
       expireCalendarCache(requestedRange);
       const usageBucket = state.usageByRange[requestedRange];
@@ -2648,6 +2794,81 @@
     renderAccessKeysSection();
     renderHealthSection();
     renderUsageSection();
+  }
+
+  async function submitFastModeConfig() {
+    if (state.fastModeForm.saving) return;
+    const mode = state.fastModeForm.mode;
+    const payload = { mode };
+    if (mode === "auto") {
+      const raw = String(state.fastModeForm.threshold || "").trim();
+      const thresholdNum = /^\d+(?:\.\d{1,2})?$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isFinite(thresholdNum) || thresholdNum < 0 || thresholdNum > 1e9) {
+        state.fastModeForm.syncError = "安全额度临界值必须为不小于 0 且最多两位小数的美元数值。";
+        renderTopStatus();
+        renderQuotaSection();
+        return;
+      }
+      payload.threshold_usd = thresholdNum;
+    }
+
+    state.fastModeForm.saving = true;
+    state.fastModeForm.syncError = null;
+    renderQuotaSection();
+
+    try {
+      const response = await fetch("/api/fast-mode", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      if (response.status === 401) {
+        window.location.assign("/");
+        return;
+      }
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (_err) {
+        body = null;
+      }
+      if (!response.ok) {
+        throw new Error(
+          body && body.error
+            ? String(body.error)
+            : `保存 Fast 模式配置失败（HTTP ${response.status}）`
+        );
+      }
+
+      state.fastModeForm.dirty = false;
+      state.fastModeForm.syncError = body && body.sync_error ? String(body.sync_error) : null;
+      if (state.weightAdjust && typeof state.weightAdjust === "object") {
+        state.weightAdjust.fast_mode_error = state.fastModeForm.syncError || "";
+      }
+      if (body && body.fast_mode && typeof body.fast_mode === "object" && state.sections.quota.data) {
+        const prevSafe = state.sections.quota.data.fast_mode
+          ? state.sections.quota.data.fast_mode.total_safe_usd
+          : undefined;
+        const nextFastMode = { ...body.fast_mode };
+        if (nextFastMode.total_safe_usd == null && prevSafe !== undefined) {
+          nextFastMode.total_safe_usd = prevSafe;
+        }
+        state.sections.quota.data = {
+          ...state.sections.quota.data,
+          fast_mode: nextFastMode,
+        };
+      }
+    } catch (err) {
+      state.fastModeForm.syncError = err && err.message ? err.message : "保存 Fast 模式配置失败。";
+    } finally {
+      state.fastModeForm.saving = false;
+      renderTopStatus();
+      renderQuotaSection();
+    }
   }
 
   function scheduleAutoRefresh() {
@@ -2714,6 +2935,58 @@
     for (const btn of rangeButtons) {
       btn.addEventListener("click", function () {
         selectRange(btn.dataset.range, true);
+      });
+    }
+
+    const fastModeFormEl = byId("quota-fast-mode-controls");
+    if (fastModeFormEl) {
+      fastModeFormEl.addEventListener("click", function (ev) {
+        const modeBtn = ev.target && typeof ev.target.closest === "function"
+          ? ev.target.closest("button[data-fast-mode]")
+          : null;
+        if (modeBtn && !modeBtn.disabled) {
+          const nextMode = modeBtn.dataset.fastMode;
+          if (nextMode && state.fastModeForm.mode !== nextMode) {
+            state.fastModeForm.mode = nextMode;
+            state.fastModeForm.dirty = true;
+            state.fastModeForm.syncError = null;
+            renderQuotaSection();
+          }
+          return;
+        }
+        const presetBtn = ev.target && typeof ev.target.closest === "function"
+          ? ev.target.closest("button[data-fast-threshold]")
+          : null;
+        if (presetBtn && !presetBtn.disabled) {
+          const nextThreshold = presetBtn.dataset.fastThreshold;
+          if (nextThreshold != null) {
+            state.fastModeForm.threshold = formatThresholdInput(nextThreshold);
+            state.fastModeForm.dirty = true;
+            state.fastModeForm.syncError = null;
+            renderQuotaSection();
+          }
+        }
+      });
+
+      const thresholdInputEl = byId("fast-mode-threshold-input");
+      if (thresholdInputEl) {
+        thresholdInputEl.addEventListener("input", function () {
+          state.fastModeForm.threshold = thresholdInputEl.value;
+          state.fastModeForm.dirty = true;
+          state.fastModeForm.syncError = null;
+          const writable = !(state.sections.quota.data && state.sections.quota.data.fast_mode && state.sections.quota.data.fast_mode.writable === false);
+          updateFastModePresetStates(!writable || state.fastModeForm.saving || state.fastModeForm.mode !== "auto");
+          const hintEl = byId("fast-mode-control-hint");
+          if (hintEl && writable) {
+            hintEl.textContent = "未应用";
+            hintEl.hidden = false;
+          }
+        });
+      }
+
+      fastModeFormEl.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        submitFastModeConfig();
       });
     }
     byId("topbar-range-select").addEventListener("change", (event) => {

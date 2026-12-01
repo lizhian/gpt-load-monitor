@@ -78,6 +78,11 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 			response.Quota = section[quotaData]{Error: "订阅额度暂时无法更新。"}
 			return
 		}
+		fastCfg := defaultFastModeConfig()
+		if a.fastMode != nil {
+			fastCfg = a.fastMode.Get()
+		}
+		snap.Data.FastMode = a.upstream.loadFastModeStatus(ctx, snap, fastCfg, a.autoWeightEnabled)
 		response.Quota = section[quotaData]{Data: &snap.Data, UpdatedAt: time.Now().UnixMilli()}
 	})
 	group.Go(func() {
@@ -114,6 +119,114 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 		response.WeightAdjust = &status
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (a *app) updateFastMode(w http.ResponseWriter, r *http.Request) {
+	if !a.authenticated(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请重新登录。"})
+		return
+	}
+	if !a.autoWeightEnabled {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前已关闭自动管理（AUTO_WEIGHT_ENABLED=false），看板处于只读模式。"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	var req struct {
+		Mode         string   `json:"mode"`
+		ThresholdUSD *float64 `json:"threshold_usd"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置请求格式无效。"})
+		return
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置请求格式无效。"})
+		return
+	}
+
+	current := defaultFastModeConfig()
+	if a.fastMode != nil {
+		current = a.fastMode.Get()
+	}
+	candidate := fastModeConfig{
+		Mode:         req.Mode,
+		ThresholdUSD: current.ThresholdUSD,
+	}
+	if req.ThresholdUSD != nil {
+		candidate.ThresholdUSD = *req.ThresholdUSD
+	}
+	validated, err := validateFastModeConfig(candidate)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if a.fastMode != nil {
+		if err := a.fastMode.Save(validated); err != nil {
+			log.Printf("GPT-Load save fast mode config: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Fast 模式配置保存失败，请检查存储目录权限。"})
+			return
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 13*time.Second)
+	defer cancel()
+
+	var status *fastModeStatus
+	var syncErrMsg string
+	if validated.Mode == fastModePolicyAlwaysOn || validated.Mode == fastModePolicyAlwaysOff {
+		targets, err := a.upstream.loadFastModeTargets(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("GPT-Load fast mode targets: %v", err)
+			}
+			syncErrMsg = "目标分组列表拉取失败，配置已保存，将于下轮定时任务重试。"
+			status = &fastModeStatus{
+				Mode:         validated.Mode,
+				State:        fastModeStateUnknown,
+				ThresholdUSD: validated.ThresholdUSD,
+				Writable:     a.autoWeightEnabled,
+				Error:        "Fast 模式状态暂时无法更新。",
+			}
+		} else {
+			if err := a.upstream.syncFastModeTargets(ctx, targets, validated.Mode == fastModePolicyAlwaysOn); err != nil {
+				syncErrMsg = err.Error()
+			}
+			status = a.upstream.loadFastModeStatusForTargets(ctx, targets, validated, nil, a.autoWeightEnabled)
+		}
+	} else {
+		snap, err := a.upstream.loadSubscriptionSnapshot(ctx, a.now())
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("GPT-Load fast mode subscription snapshot: %v", err)
+			}
+			syncErrMsg = "订阅额度拉取失败，配置已保存，将于下轮定时任务重试。"
+			status = &fastModeStatus{
+				Mode:         validated.Mode,
+				State:        fastModeStateUnknown,
+				ThresholdUSD: validated.ThresholdUSD,
+				Writable:     a.autoWeightEnabled,
+				Error:        "Fast 模式状态暂时无法更新。",
+			}
+		} else {
+			if err := a.upstream.syncFastMode(ctx, snap, validated); err != nil {
+				syncErrMsg = err.Error()
+			}
+			status = a.upstream.loadFastModeStatus(ctx, snap, validated, a.autoWeightEnabled)
+		}
+	}
+	if a.adjuster != nil {
+		a.adjuster.recordFastModeError(syncErrMsg)
+	}
+	writeJSON(w, http.StatusOK, struct {
+		FastMode  *fastModeStatus `json:"fast_mode,omitempty"`
+		SyncError string          `json:"sync_error,omitempty"`
+	}{
+		FastMode:  status,
+		SyncError: syncErrMsg,
+	})
 }
 
 func identity[T any](data T) T { return data }
@@ -233,8 +346,9 @@ type concurrencyData struct {
 }
 
 type quotaData struct {
-	ObservedAt int64          `json:"observed_at_ms"`
-	Items      []subscription `json:"items"`
+	ObservedAt int64           `json:"observed_at_ms"`
+	Items      []subscription  `json:"items"`
+	FastMode   *fastModeStatus `json:"fast_mode,omitempty"`
 }
 
 type subscription struct {

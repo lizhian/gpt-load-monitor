@@ -22,13 +22,20 @@ const (
 type subscriptionSnapshot struct {
 	Data        quotaData
 	Memberships []subscriptionCredentialLink
+	FastTargets []fastModeTargetGroup
 }
 
 type subscriptionCredentialLink struct {
 	GroupID       int64
 	CredentialID  int64
+	AccountIndex  int
 	CurrentWeight *int
 	Observation   *observation
+}
+
+type fastModeTargetGroup struct {
+	GroupID int64
+	Models  []string
 }
 
 type accountKey struct {
@@ -40,12 +47,13 @@ type accountKey struct {
 type upstreamModernGroups struct {
 	ObservedAt int64 `json:"observed_at_ms"`
 	Items      []struct {
-		ID             int64  `json:"id"`
-		Name           string `json:"name"`
-		ChannelID      string `json:"channel_id"`
-		ChannelName    string `json:"channel_name"`
-		ConnectionType string `json:"connection_type"`
-		Enabled        bool   `json:"enabled"`
+		ID             int64    `json:"id"`
+		Name           string   `json:"name"`
+		ChannelID      string   `json:"channel_id"`
+		ChannelName    string   `json:"channel_name"`
+		ConnectionType string   `json:"connection_type"`
+		Enabled        bool     `json:"enabled"`
+		ModelNames     []string `json:"model_names"`
 	} `json:"items"`
 }
 
@@ -119,6 +127,7 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 		channelKey  string
 		channelName string
 		groupID     int64
+		modelNames  []string
 		observedAt  int64
 		items       []upstreamCredential
 		err         error
@@ -142,6 +151,7 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 			channelKey:  channelKey,
 			channelName: channelName,
 			groupID:     g.ID,
+			modelNames:  g.ModelNames,
 		})
 	}
 
@@ -158,11 +168,20 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 
 	observedAtMS := groupsResp.ObservedAt
 	accountsByKey := make(map[accountKey]*aggregatedSubscriptionAccount)
+	var fastTargets []fastModeTargetGroup
 	for _, g := range subGroups {
 		if g.err != nil {
 			return subscriptionSnapshot{}, g.err
 		}
 		observedAtMS = max(observedAtMS, g.observedAt)
+		if g.enabled {
+			if models := extractFastModeModels(g.modelNames); len(models) > 0 {
+				fastTargets = append(fastTargets, fastModeTargetGroup{
+					GroupID: g.groupID,
+					Models:  models,
+				})
+			}
+		}
 		for _, cred := range g.items {
 			if cred.ID <= 0 {
 				continue
@@ -210,15 +229,20 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 		return cmp.Compare(a.item.Credential.ID, b.item.Credential.ID)
 	})
 
+	slices.SortFunc(fastTargets, func(a, b fastModeTargetGroup) int {
+		return cmp.Compare(a.GroupID, b.GroupID)
+	})
 	snapshot := subscriptionSnapshot{
 		Data: quotaData{
 			ObservedAt: observedAtMS,
 			Items:      make([]subscription, len(prepared)),
 		},
+		FastTargets: fastTargets,
 	}
 	for i := range prepared {
 		snapshot.Data.Items[i] = prepared[i].item
 		for _, link := range prepared[i].links {
+			link.AccountIndex = i
 			link.Observation = snapshot.Data.Items[i].Credential.Observation
 			snapshot.Memberships = append(snapshot.Memberships, link)
 		}

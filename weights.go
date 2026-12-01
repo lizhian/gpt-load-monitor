@@ -18,9 +18,10 @@ const (
 )
 
 type weightAdjustStatus struct {
-	Enabled   bool   `json:"enabled"`
-	LastRunAt int64  `json:"last_run_at_ms,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	LastRunAt     int64  `json:"last_run_at_ms,omitempty"`
+	Error         string `json:"error,omitempty"`
+	FastModeError string `json:"fast_mode_error,omitempty"`
 }
 
 type weightAdjuster struct {
@@ -28,6 +29,7 @@ type weightAdjuster struct {
 	enabled  bool
 	interval time.Duration
 	now      func() time.Time
+	fastMode *fastModeStore
 
 	mu     sync.RWMutex
 	status weightAdjustStatus
@@ -42,6 +44,7 @@ func newWeightAdjuster(u upstream, enabled bool, interval time.Duration, now fun
 		enabled:  enabled,
 		interval: interval,
 		now:      now,
+		fastMode: &fastModeStore{cfg: defaultFastModeConfig()},
 		status:   weightAdjustStatus{Enabled: enabled},
 	}
 }
@@ -94,7 +97,7 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 	snap, err := w.upstream.loadSubscriptionSnapshot(ctx, now)
 	if err != nil {
 		log.Printf("GPT-Load auto-weight snapshot: %v", err)
-		w.recordStatus(now, "订阅账号与额度拉取失败，本轮未调整权重。")
+		w.recordStatus(now, "订阅账号与额度拉取失败，本轮未调整权重。", "")
 		return err
 	}
 
@@ -147,20 +150,37 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 	}
 	wg.Wait()
 
+	var weightErr error
+	var weightErrMsg string
 	if count := failed.Load(); count > 0 {
-		msg := fmt.Sprintf("本轮 %d/%d 个凭据权重更新失败，详见服务端日志。", count, len(planned))
-		w.recordStatus(now, msg)
-		return errors.New(msg)
+		weightErrMsg = fmt.Sprintf("本轮 %d/%d 个凭据权重更新失败，详见服务端日志。", count, len(planned))
+		weightErr = errors.New(weightErrMsg)
 	}
-	w.recordStatus(now, "")
-	return nil
+	fastCfg := defaultFastModeConfig()
+	if w.fastMode != nil {
+		fastCfg = w.fastMode.Get()
+	}
+	fastErr := w.upstream.syncFastMode(ctx, snap, fastCfg)
+	var fastErrMsg string
+	if fastErr != nil {
+		fastErrMsg = fastErr.Error()
+	}
+	w.recordStatus(now, weightErrMsg, fastErrMsg)
+	return errors.Join(weightErr, fastErr)
 }
 
-func (w *weightAdjuster) recordStatus(now time.Time, errMsg string) {
+func (w *weightAdjuster) recordStatus(now time.Time, errMsg, fastModeErrMsg string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.status.LastRunAt = now.UnixMilli()
 	w.status.Error = errMsg
+	w.status.FastModeError = fastModeErrMsg
+}
+
+func (w *weightAdjuster) recordFastModeError(errMsg string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.status.FastModeError = errMsg
 }
 
 func computeGroupTargetWeights(entries []groupSafeQuota) map[int64]int {

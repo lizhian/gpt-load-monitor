@@ -11,5 +11,11 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       AUTO_WEIGHT_ENABLED: ${AUTO_WEIGHT_ENABLED:-true}
       AUTO_WEIGHT_INTERVAL: ${AUTO_WEIGHT_INTERVAL:-30m}
+      FAST_MODE_CONFIG_FILE: ${FAST_MODE_CONFIG_FILE:-/data/fast-mode.json}
+    volumes:
+      - dashboard-data:/data
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-8080}:8080"
+
+volumes:
+  dashboard-data:

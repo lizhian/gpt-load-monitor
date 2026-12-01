@@ -41,6 +41,7 @@ type config struct {
 	secureCookie       bool
 	autoWeightEnabled  bool
 	autoWeightInterval time.Duration
+	fastModeConfigFile string
 }
 
 func loadConfig() (config, error) {
@@ -52,6 +53,7 @@ func loadConfig() (config, error) {
 		sessionKey:         os.Getenv("SESSION_SECRET"),
 		autoWeightEnabled:  true,
 		autoWeightInterval: defaultAutoWeightInterval,
+		fastModeConfigFile: strings.TrimSpace(os.Getenv("FAST_MODE_CONFIG_FILE")),
 	}
 	if cfg.addr == "" {
 		cfg.addr = "127.0.0.1:8080"
@@ -93,7 +95,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	application := newApp(cfg, time.Now)
+	application, err := newAppChecked(cfg, time.Now)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if cfg.autoWeightEnabled {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
@@ -112,15 +117,17 @@ func main() {
 }
 
 type app struct {
-	upstream     upstream
-	adjuster     *weightAdjuster
-	now          func() time.Time
-	loginPage    *template.Template
-	indexPage    []byte
-	password     [sha256.Size]byte
-	sessionKey   []byte
-	secureCookie bool
-	loginLimit   loginLimit
+	upstream          upstream
+	adjuster          *weightAdjuster
+	fastMode          *fastModeStore
+	autoWeightEnabled bool
+	now               func() time.Time
+	loginPage         *template.Template
+	indexPage         []byte
+	password          [sha256.Size]byte
+	sessionKey        []byte
+	secureCookie      bool
+	loginLimit        loginLimit
 }
 
 func newHandler(cfg config, now func() time.Time) http.Handler {
@@ -128,10 +135,22 @@ func newHandler(cfg config, now func() time.Time) http.Handler {
 }
 
 func newApp(cfg config, now func() time.Time) *app {
+	application, err := newAppChecked(cfg, now)
+	if err != nil {
+		panic(err)
+	}
+	return application
+}
+
+func newAppChecked(cfg config, now func() time.Time) (*app, error) {
+	store, err := newFastModeStore(cfg.fastModeConfigFile)
+	if err != nil {
+		return nil, err
+	}
 	var indexPage bytes.Buffer
 	indexTemplate := template.Must(template.ParseFS(web, "web/index.html"))
 	if err := indexTemplate.ExecuteTemplate(&indexPage, "index.html", struct{ MainSiteURL string }{cfg.baseURL}); err != nil {
-		panic(err)
+		return nil, err
 	}
 	up := upstream{
 		baseURL: cfg.baseURL,
@@ -144,16 +163,20 @@ func newApp(cfg config, now func() time.Time) *app {
 			},
 		},
 	}
+	adjuster := newWeightAdjuster(up, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
+	adjuster.fastMode = store
 	return &app{
-		now:          now,
-		upstream:     up,
-		adjuster:     newWeightAdjuster(up, cfg.autoWeightEnabled, cfg.autoWeightInterval, now),
-		loginPage:    template.Must(template.ParseFS(web, "web/login.html")),
-		indexPage:    indexPage.Bytes(),
-		password:     sha256.Sum256([]byte(cfg.password)),
-		sessionKey:   []byte(cfg.sessionKey),
-		secureCookie: cfg.secureCookie,
-	}
+		now:               now,
+		upstream:          up,
+		adjuster:          adjuster,
+		fastMode:          store,
+		autoWeightEnabled: cfg.autoWeightEnabled,
+		loginPage:         template.Must(template.ParseFS(web, "web/login.html")),
+		indexPage:         indexPage.Bytes(),
+		password:          sha256.Sum256([]byte(cfg.password)),
+		sessionKey:        []byte(cfg.sessionKey),
+		secureCookie:      cfg.secureCookie,
+	}, nil
 }
 
 func (a *app) handler() http.Handler {
@@ -166,6 +189,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("POST /login", a.login)
 	mux.HandleFunc("POST /logout", a.logout)
 	mux.HandleFunc("GET /api/dashboard", a.dashboard)
+	mux.HandleFunc("PUT /api/fast-mode", a.updateFastMode)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
