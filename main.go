@@ -118,6 +118,7 @@ func main() {
 
 type app struct {
 	upstream          upstream
+	modelCache        modelCacheStore
 	adjuster          *weightAdjuster
 	fastMode          *fastModeStore
 	autoWeightEnabled bool
@@ -168,6 +169,7 @@ func newAppChecked(cfg config, now func() time.Time) (*app, error) {
 	return &app{
 		now:               now,
 		upstream:          up,
+		modelCache:        modelCacheStore{byRange: make(map[string]*modelCacheBatch), slots: make(chan struct{}, 2)},
 		adjuster:          adjuster,
 		fastMode:          store,
 		autoWeightEnabled: cfg.autoWeightEnabled,
@@ -189,6 +191,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("POST /login", a.login)
 	mux.HandleFunc("POST /logout", a.logout)
 	mux.HandleFunc("GET /api/dashboard", a.dashboard)
+	mux.HandleFunc("GET /api/model-cache-rates", a.modelCacheRates)
 	mux.HandleFunc("PUT /api/fast-mode", a.updateFastMode)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

@@ -14,6 +14,16 @@ var shanghai = time.FixedZone("Asia/Shanghai", 8*60*60)
 
 type usageSpan struct{ from, to int64 }
 
+func usageRange(value string) string {
+	switch value {
+	case "":
+		return "24h"
+	case "6h", "12h", "24h", "today", "yesterday", "7d", "30d":
+		return value
+	}
+	return ""
+}
+
 func localMidnight(t time.Time) time.Time {
 	local := t.In(shanghai)
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, shanghai)

@@ -62,6 +62,7 @@
     },
     usageByRange: createRangeCache(),
     accessKeysByRange: createRangeCache(),
+    modelCache: { request: null, result: null },
     chart: {
       series: [],
       range: "24h",
@@ -1215,9 +1216,16 @@
           createEl("td", { className: "num", text: formatUsdFromNano(row.estimated_cost_nano_usd) }),
         ];
         if (cfg.key === "models") {
+          const tokens = toFiniteNum(row.total_tokens);
+          const cost = parseNanoUsd(row.estimated_cost_nano_usd);
+          const costPerMillion = tokens > 0 && cost !== null && cost >= 0 ? cost * 1e6 / tokens : null;
           const speed = toFiniteNum(row.output_tokens_per_second);
           const text = speed === null ? "暂无" : `${formatTokensPerRequest(speed)}（${formatInt(row.speed_samples)}）`;
-          cells.push(createEl("td", { className: "num", text }));
+          cells.push(
+            createEl("td", { className: "num", text: formatUsdAmount(costPerMillion, "暂无") }),
+            createEl("td", { className: "num", text: "暂无", dataset: { modelCacheRate: row.model ?? "" } }),
+            createEl("td", { className: "num", text })
+          );
         }
         bodyEl.appendChild(createEl("tr", null, cells));
       }
@@ -1236,6 +1244,7 @@
         }
       }
     }
+    renderModelCacheRates();
   }
 
   function formatCredentialWeight(cred) {
@@ -2682,16 +2691,91 @@
     targetState.error = "未返回有效数据";
   }
 
-  function expireCalendarCache(range) {
-    if (range !== "today" && range !== "yesterday") return;
+  function calendarUsageStart(range) {
+    if (range !== "today" && range !== "yesterday") return null;
     const dayMs = 24 * 60 * 60 * 1000;
     const midnight = Math.floor((Date.now() + BEIJING_OFFSET_MS) / dayMs) * dayMs - BEIJING_OFFSET_MS;
-    const start = range === "today" ? midnight : midnight - dayMs;
+    return range === "today" ? midnight : midnight - dayMs;
+  }
+
+  function expireCalendarCache(range) {
+    const start = calendarUsageStart(range);
+    if (start === null) return;
     for (const cache of [state.usageByRange, state.accessKeysByRange]) {
       const bucket = cache[range];
       if (bucket.data && bucket.data.from_ms !== start) {
         bucket.data = null;
         bucket.updatedAtMs = null;
+      }
+    }
+  }
+
+  function modelCacheQuery() {
+    const range = state.range;
+    const usage = state.usageByRange[range].data;
+    const models = usage?.rankings?.models;
+    const calendarStart = calendarUsageStart(range);
+    if (!Array.isArray(models) || (calendarStart !== null && usage.from_ms !== calendarStart)) return null;
+    const names = [...new Set(models.map((row) => row?.model).filter((name) => typeof name === "string" && name))].sort();
+    if (names.length === 0) return null;
+    const query = new URLSearchParams({ range });
+    for (const name of names) query.append("model", name);
+    return { range, calendarStart, query, key: `${calendarStart ?? ""}:${query}` };
+  }
+
+  function renderModelCacheRates() {
+    const scope = modelCacheQuery();
+    const { request, result } = state.modelCache;
+    const data = scope && result?.key === scope.key ? result.data : null;
+    const pending = scope && request?.key === scope.key;
+    const rates = new Map(data?.items.map((item) => [item.model, item.cache_hit_rate]));
+    for (const cell of document.querySelectorAll("#rank-models-body [data-model-cache-rate]")) {
+      const model = cell.dataset.modelCacheRate;
+      cell.textContent = formatPercent(rates.get(model), model && pending && !data ? "加载中…" : "暂无");
+    }
+    const note = byId("model-cache-note");
+    const text = data && [...rates.values()].some((rate) => rate != null)
+      ? `缓存命中率统计时段 ${formatLocalShortTime(data.from_ms)} 至 ${formatLocalShortTime(data.to_ms)}`
+      : "";
+    if (note.textContent !== text) note.textContent = text;
+    note.hidden = !text;
+  }
+
+  function cancelModelCacheRequest() {
+    const request = state.modelCache.request;
+    state.modelCache.request = null;
+    request?.controller.abort();
+  }
+
+  async function fetchModelCacheRates() {
+    if (document.hidden || state.activeRankTab !== "models" || state.isLoading) return;
+    const scope = modelCacheQuery();
+    if (!scope || state.modelCache.request?.key === scope.key) return;
+    cancelModelCacheRequest();
+    const request = { ...scope, controller: new AbortController() };
+    state.modelCache.request = request;
+    renderModelCacheRates();
+
+    try {
+      const response = await fetch(`/api/model-cache-rates?${scope.query}`, {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+        priority: "low",
+        signal: request.controller.signal,
+      });
+      const data = response.ok ? await response.json() : null;
+      if (state.modelCache.request !== request || modelCacheQuery()?.key !== scope.key) return;
+      if (response.status === 401) window.location.assign("/");
+      state.modelCache.result = Array.isArray(data?.items) &&
+        (scope.calendarStart === null || data.from_ms === scope.calendarStart)
+        ? { key: scope.key, data }
+        : null;
+    } catch {
+      if (state.modelCache.request === request) state.modelCache.result = null;
+    } finally {
+      if (state.modelCache.request === request) {
+        state.modelCache.request = null;
+        renderModelCacheRates();
       }
     }
   }
@@ -2717,6 +2801,7 @@
   async function fetchDashboard(options) {
     const opts = options || {};
     const requestedRange = opts.range || state.range;
+    if (state.modelCache.request?.range !== requestedRange) cancelModelCacheRequest();
 
     if (state.abortController) {
       state.abortController.abort();
@@ -2725,6 +2810,7 @@
     const controller = new AbortController();
     state.abortController = controller;
     const seq = ++state.requestSeq;
+    let refreshModelCache = false;
 
     state.isLoading = true;
     state.globalError = null;
@@ -2769,6 +2855,7 @@
       const usageBucket = state.usageByRange[requestedRange];
       if (usageBucket) {
         applySectionPayload(usageBucket, body.usage, nowMs);
+        refreshModelCache = Boolean(usageBucket.data && !usageBucket.error);
       }
       const accessKeysBucket = state.accessKeysByRange[requestedRange];
       if (accessKeysBucket) {
@@ -2790,6 +2877,7 @@
         state.isLoading = false;
         state.abortController = null;
         renderAll();
+        if (refreshModelCache) void fetchModelCacheRates();
       }
     }
   }
@@ -2917,6 +3005,8 @@
       const panel = panelId ? byId(panelId) : null;
       if (panel) panel.hidden = !isSelected;
     }
+    if (tabKey === "models") void fetchModelCacheRates();
+    else cancelModelCacheRequest();
   }
 
   function wireEvents() {
@@ -3247,8 +3337,12 @@
 
     // Refresh promptly if tab returns to visible after interval elapsed
     document.addEventListener("visibilitychange", function () {
-      if (!document.hidden && state.lastSyncMs && (Date.now() - state.lastSyncMs) >= REFRESH_INTERVAL_MS) {
+      if (document.hidden) {
+        cancelModelCacheRequest();
+      } else if (state.lastSyncMs && (Date.now() - state.lastSyncMs) >= REFRESH_INTERVAL_MS) {
         fetchDashboard({ range: state.range });
+      } else {
+        void fetchModelCacheRates();
       }
     });
   }

@@ -41,12 +41,8 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请重新登录。"})
 		return
 	}
-	rangeValue := r.URL.Query().Get("range")
-	switch rangeValue {
-	case "":
-		rangeValue = "24h"
-	case "6h", "12h", "24h", "today", "yesterday", "7d", "30d":
-	default:
+	rangeValue := usageRange(r.URL.Query().Get("range"))
+	if rangeValue == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择有效的统计时间范围。"})
 		return
 	}
