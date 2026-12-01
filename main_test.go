@@ -55,7 +55,32 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 				http.Error(w, "private-detail", http.StatusServiceUnavailable)
 				return
 			}
-			data = fmt.Sprintf(`{"bucket_width_ms":3600000,"summary":{"request_count":15,"estimated_cost_nano_usd":"434"},"series":[{"bucket_start_ms":%d,"request_count":15}]}`, from)
+			data = fmt.Sprintf(`{"bucket_width_ms":3600000,"summary":{"request_count":15,"estimated_cost_nano_usd":"434"},"series":[{"bucket_start_ms":%d,"request_count":15}],
+				"distributions":{"model":{"requests":{"items":[{"model":"model-a","request_count":10},{"model":"model-b","request_count":5}]}}}}`, from)
+		case "/api/logs":
+			q := r.URL.Query()
+			if q.Get("status") != "success" || q.Get("usage_state") != "complete" || q.Get("limit") != "200" ||
+				q.Get("output_tokens_min") != "1" || q.Get("duration_min_ms") != "1" {
+				t.Errorf("unexpected model speed filters: %s", r.URL)
+			}
+			from, _ := strconv.ParseInt(q.Get("from_ms"), 10, 64)
+			to, _ := strconv.ParseInt(q.Get("to_ms"), 10, 64)
+			date := time.Date(2026, 11, 23, 6, 54, 0, 0, time.UTC)
+			span := time.Duration(to-from) * time.Millisecond
+			if to != date.UnixMilli() || (span != 6*time.Hour && span != 12*time.Hour && span != 24*time.Hour) {
+				t.Errorf("unexpected model speed window: %s", r.URL)
+			}
+			if span == 6*time.Hour {
+				http.Error(w, "private-detail", http.StatusServiceUnavailable)
+				return
+			}
+			data = `{"items":[
+				{"upstream_model":"model-a","client_model":"private-detail","duration_ms":1000,"output_tokens":"50"},
+				{"upstream_model":"model-a","duration_ms":2000,"output_tokens":"200"},
+				{"upstream_model":"model-a","duration_ms":0,"output_tokens":"100"},
+				{"upstream_model":"model-b","duration_ms":1000,"output_tokens":"invalid"},
+				{"upstream_model":"model-b","duration_ms":1000,"output_tokens":"0"}
+			]}`
 		default:
 			t.Errorf("unexpected upstream URL: %s", r.URL)
 			w.WriteHeader(http.StatusNotFound)
@@ -181,6 +206,20 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 			}
 			if span := time.Duration(data.To-data.From) * time.Millisecond; span != time.Duration(tc.hours)*time.Hour {
 				t.Errorf("range %q spans %s, want %d hours", tc.period, span, tc.hours)
+			}
+			models := data.Rankings.Models
+			if len(models) != 2 || models[0].Model != "model-a" || models[1].Model != "model-b" {
+				t.Fatalf("range %q lost model rankings: %+v", tc.period, models)
+			}
+			if tc.hours == 6 {
+				if models[0].OutputTokensPerSecond != nil || models[0].SpeedSamples != 0 {
+					t.Errorf("range %q produced speed when logs were unavailable: %+v", tc.period, models[0])
+				}
+			} else if speed := models[0].OutputTokensPerSecond; speed == nil || *speed != 75 || models[0].SpeedSamples != 2 {
+				t.Errorf("range %q expected 75 tokens/s from two samples: %+v", tc.period, models[0])
+			}
+			if models[1].OutputTokensPerSecond != nil || models[1].SpeedSamples != 0 {
+				t.Errorf("range %q produced speed for a model without valid samples: %+v", tc.period, models[1])
 			}
 		}
 	}

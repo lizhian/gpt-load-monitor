@@ -476,11 +476,13 @@
                   <th scope="col" class="num">请求数</th>
                   <th scope="col" class="num">总 Token</th>
                   <th scope="col" class="num">估算费用</th>
+                  <th scope="col" class="num" aria-describedby="model-speed-note">平均输出速度（Token/秒）</th>
                 </tr>
               </thead>
               <tbody id="rank-models-body"></tbody>
             </table>
           </div>
+          <p class="subpanel-meta" id="model-speed-note" hidden>按所选时段内最近最多 200 条用量完整的成功请求抽样。每条请求按输出 Token 除以总耗时计算，括号内为该模型的样本数。</p>
           <div class="rank-footer" id="rank-models-footer" hidden>
             <button type="button" class="btn btn--outline btn--sm" data-rank-expand="models">展开全部</button>
           </div>

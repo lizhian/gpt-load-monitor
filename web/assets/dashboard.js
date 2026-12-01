@@ -1160,8 +1160,10 @@
       const scrollEl = byId(cfg.scrollId);
       const bodyEl = byId(cfg.bodyId);
       const footerEl = byId(cfg.footerId);
+      const speedNote = cfg.key === "models" ? byId("model-speed-note") : null;
 
       if (countEl) countEl.textContent = String(cfg.list.length);
+      if (speedNote) speedNote.hidden = !hasUsageData || cfg.list.length === 0;
       clearChildren(bodyEl);
 
       if (!hasUsageData) {
@@ -1204,16 +1206,20 @@
           entityChildren.push(createEl("span", { className: "badge badge--neutral", text: "已删除" }));
         }
 
-        bodyEl.appendChild(
-          createEl("tr", null, [
-            createEl("th", { attrs: { scope: "row" }, className: "col-sticky" }, [
-              createEl("span", { className: "cell-entity" }, entityChildren),
-            ]),
-            createEl("td", { className: "num", text: formatInt(row.request_count) }),
-            createEl("td", { className: "num", text: formatCompactInt(row.total_tokens) }),
-            createEl("td", { className: "num", text: formatUsdFromNano(row.estimated_cost_nano_usd) }),
-          ])
-        );
+        const cells = [
+          createEl("th", { attrs: { scope: "row" }, className: "col-sticky" }, [
+            createEl("span", { className: "cell-entity" }, entityChildren),
+          ]),
+          createEl("td", { className: "num", text: formatInt(row.request_count) }),
+          createEl("td", { className: "num", text: formatCompactInt(row.total_tokens) }),
+          createEl("td", { className: "num", text: formatUsdFromNano(row.estimated_cost_nano_usd) }),
+        ];
+        if (cfg.key === "models") {
+          const speed = toFiniteNum(row.output_tokens_per_second);
+          const text = speed === null ? "暂无" : `${formatTokensPerRequest(speed)}（${formatInt(row.speed_samples)}）`;
+          cells.push(createEl("td", { className: "num", text }));
+        }
+        bodyEl.appendChild(createEl("tr", null, cells));
       }
 
       if (footerEl) {

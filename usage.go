@@ -109,6 +109,8 @@ type usageReport struct {
 type modelRanking struct {
 	Model string `json:"model"`
 	rankingTotals
+	OutputTokensPerSecond *float64 `json:"output_tokens_per_second,omitempty"`
+	SpeedSamples          int64    `json:"speed_samples,omitempty"`
 }
 
 type groupRanking struct {
@@ -128,6 +130,56 @@ func (u upstream) readUsage(ctx context.Context, span usageSpan, filters url.Val
 	filters.Set("from_ms", strconv.FormatInt(span.from, 10))
 	filters.Set("to_ms", strconv.FormatInt(span.to, 10))
 	return fetchUpstream[usageReport](ctx, u, "/api/usage?"+filters.Encode())
+}
+
+func (u upstream) loadModelSpeeds(ctx context.Context, span usageSpan, models []modelRanking) error {
+	if len(models) == 0 || span.to <= span.from {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	// shortcut: sample the newest 200 eligible logs, use server-side aggregation if full-window coverage is needed.
+	filters := url.Values{
+		"from_ms":           {strconv.FormatInt(span.from, 10)},
+		"to_ms":             {strconv.FormatInt(span.to, 10)},
+		"status":            {"success"},
+		"usage_state":       {"complete"},
+		"output_tokens_min": {"1"},
+		"duration_min_ms":   {"1"},
+		"limit":             {"200"},
+	}
+	logs, err := fetchUpstream[struct {
+		Items []struct {
+			Model        string `json:"upstream_model"`
+			OutputTokens string `json:"output_tokens"`
+			DurationMs   int64  `json:"duration_ms"`
+		} `json:"items"`
+	}](ctx, u, "/api/logs?"+filters.Encode())
+	if err != nil {
+		return err
+	}
+	type sample struct {
+		total float64
+		count int64
+	}
+	samples := make(map[string]sample)
+	for _, row := range logs.Items {
+		tokens, err := strconv.ParseInt(row.OutputTokens, 10, 64)
+		if err != nil || tokens <= 0 || row.DurationMs <= 0 || row.Model == "" {
+			continue
+		}
+		speed := samples[row.Model]
+		speed.total += float64(tokens) * 1000 / float64(row.DurationMs)
+		speed.count++
+		samples[row.Model] = speed
+	}
+	for i, model := range models {
+		speed := samples[model.Model]
+		models[i].OutputTokensPerSecond = divided(speed.total, speed.count)
+		models[i].SpeedSamples = speed.count
+	}
+	return nil
 }
 
 func (r usageReport) dashboardUsage(period string, span usageSpan, health *healthData) usageData {

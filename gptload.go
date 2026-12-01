@@ -98,6 +98,9 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		<-healthReady
 		usage := data.dashboardUsage(rangeValue, span, response.Health.Data)
+		if err := a.upstream.loadModelSpeeds(ctx, span, usage.Rankings.Models); err != nil && ctx.Err() == nil {
+			log.Printf("GPT-Load model speeds: %v", err)
+		}
 		response.Usage = section[usageData]{Data: &usage, UpdatedAt: time.Now().UnixMilli()}
 	})
 	group.Go(func() {
