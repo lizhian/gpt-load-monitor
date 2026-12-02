@@ -496,10 +496,8 @@ func TestWeightAdjusterBoundaryCases(t *testing.T) {
 		}
 	})
 
-	t.Run("multi_window_and_uncalculable_skip", func(t *testing.T) {
-		// cred 1: 7d safe $13.60 (util 0.05, cost $10) + 5h safe $1.00 (util 0.10, cost $10) -> prefers 7d ($13.60) => 100
-		// cred 2: only 5h safe $6.80 (util 0.10, cost $68 -> est $680, safe_level 20% -> safe $68? wait: 1h/5h = 20%, util=0.10, cost=$6.80 -> est=$68 -> safe $6.80) => 50
-		// cred 3: 7d at 0% (cost 0 -> safe nil) + 5h calculable -> 7d exists so must NOT fall back to 5h; skipped, keeps 37!
+	t.Run("weekly_reset_precedence", func(t *testing.T) {
+		// The weekly reset takes precedence over a short window, even without a safe quota estimate.
 		multi := fmt.Sprintf(`[
 			{"id":"5h","unit":"percent","scope":"account","utilization":0.10,"window_seconds":18000,"reset_at_ms":%d},
 			{"id":"7d","unit":"percent","scope":"account","utilization":0.05,"window_seconds":604800,"reset_at_ms":%d}
@@ -514,8 +512,53 @@ func TestWeightAdjusterBoundaryCases(t *testing.T) {
 			{id: 2, email: "b@e.com", cfgStatus: "active", effStatus: "available", weight: 50, costNano: "6800000000", windows: win5h(0.10)},
 			{id: 3, email: "c@e.com", cfgStatus: "active", effStatus: "available", weight: 37, costNano: "0", windows: resetWin},
 		})
-		if got[1] != 100 || got[2] != 50 || got[3] != 37 {
-			t.Fatalf("multi-window weights = %v, want map[1:100 2:50 3:37]", got)
+		if got[1] != 5 || got[2] != 100 || got[3] != 5 {
+			t.Fatalf("multi-window weights = %v, want map[1:5 2:100 3:5]", got)
+		}
+	})
+
+	t.Run("reset_priority", func(t *testing.T) {
+		cases := []struct {
+			resetHours  int
+			windowHours int
+			utilization float64
+			costNano    string
+			want        int
+		}{
+			{6, 24, 0.25, "40000000000", 100},  // $80 safe quota
+			{18, 24, 0.125, "40000000000", 42}, // $40 safe quota
+			{18, 24, 0.125, "80000000000", 67}, // $80 safe quota
+			{24, 48, 0.05, "100000000000", 5},
+			{30, 48, 0.05, "100000000000", 5},
+			{23, 24, 0.50, "25000000000", 5},  // Zero safe quota.
+			{20, 24, 0, "0", 50},              // Unknown safe quota.
+			{-1, 24, 0.25, "40000000000", 50}, // Expired reset.
+		}
+		var creds []credSpec
+		for i, tc := range cases {
+			creds = append(creds, credSpec{
+				id: int64(i + 1), email: fmt.Sprintf("reset%d@example.com", i), cfgStatus: "active", effStatus: "available",
+				weight: 50, costNano: tc.costNano,
+				windows: fmt.Sprintf(`[{"unit":"percent","scope":"account","utilization":%v,"window_seconds":%d,"reset_at_ms":%d}]`,
+					tc.utilization, tc.windowHours*3600, now.Add(time.Duration(tc.resetHours)*time.Hour).UnixMilli()),
+			})
+		}
+		for _, scenario := range []struct {
+			name     string
+			from, to int
+		}{
+			{"mixed", 0, len(cases)},
+			{"all_resetting_soon", 0, 3},
+			{"no_positive_near_quota", 3, len(cases)},
+		} {
+			t.Run(scenario.name, func(t *testing.T) {
+				got := runScenario(t, creds[scenario.from:scenario.to])
+				for i := scenario.from; i < scenario.to; i++ {
+					if weight := got[creds[i].id]; weight != cases[i].want {
+						t.Errorf("credential %d weight = %d, want %d", creds[i].id, weight, cases[i].want)
+					}
+				}
+			})
 		}
 	})
 

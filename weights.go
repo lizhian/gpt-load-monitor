@@ -14,6 +14,7 @@ import (
 const (
 	minAutoWeight       = 5
 	maxAutoWeight       = 100
+	nearQuotaReset      = 24 * time.Hour
 	weightAdjustTimeout = 45 * time.Second
 )
 
@@ -78,9 +79,11 @@ func (w *weightAdjuster) Start(ctx context.Context) {
 	}
 }
 
-type groupSafeQuota struct {
+type groupWeightEntry struct {
 	credentialID int64
 	safeUSD      float64
+	safeKnown    bool
+	resetIn      time.Duration
 }
 
 type plannedWeightUpdate struct {
@@ -113,15 +116,7 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 	var planned []plannedWeightUpdate
 	for _, groupID := range groupOrder {
 		members := membersByGroup[groupID]
-		calculables := make([]groupSafeQuota, 0, len(members))
-		for _, m := range members {
-			safe, ok := m.Observation.remainingSafeQuota()
-			if !ok {
-				continue
-			}
-			calculables = append(calculables, groupSafeQuota{credentialID: m.CredentialID, safeUSD: safe})
-		}
-		targets := computeGroupTargetWeights(calculables)
+		targets := computeGroupTargetWeights(members, now)
 		for _, m := range members {
 			target, ok := targets[m.CredentialID]
 			if !ok {
@@ -183,24 +178,82 @@ func (w *weightAdjuster) recordFastModeError(errMsg string) {
 	w.status.FastModeError = errMsg
 }
 
-func computeGroupTargetWeights(entries []groupSafeQuota) map[int64]int {
-	targets := make(map[int64]int, len(entries))
-	if len(entries) == 0 {
-		return targets
+func (o *observation) nextQuotaResetIn(now time.Time) time.Duration {
+	if o == nil || o.Snapshot == nil {
+		return 0
 	}
-	var maxSafe float64
-	for _, entry := range entries {
-		if entry.safeUSD > maxSafe {
-			maxSafe = entry.safeUSD
-		}
-	}
-	for _, entry := range entries {
-		if maxSafe <= 0 || entry.safeUSD <= 0 {
-			targets[entry.credentialID] = minAutoWeight
+	var next time.Duration
+	var hasWeekly bool
+	for _, window := range o.Snapshot.Windows {
+		if !window.isAccountPercent() {
 			continue
 		}
-		weight := int(math.Round(entry.safeUSD / maxSafe * maxAutoWeight))
-		targets[entry.credentialID] = max(minAutoWeight, min(maxAutoWeight, weight))
+		weekly := window.isWeeklyAccountPercent()
+		if weekly && !hasWeekly {
+			hasWeekly, next = true, 0
+		}
+		if (hasWeekly && !weekly) || window.ResetAt == nil || *window.ResetAt <= 0 {
+			continue
+		}
+		if remaining := time.UnixMilli(*window.ResetAt).Sub(now); remaining > 0 && (next == 0 || remaining < next) {
+			next = remaining
+		}
+	}
+	return next
+}
+
+func computeGroupTargetWeights(members []subscriptionCredentialLink, now time.Time) map[int64]int {
+	entries := make([]groupWeightEntry, 0, len(members))
+	var hasNearReset bool
+	var maxUrgency time.Duration
+	var maxNearSafe float64
+	for _, member := range members {
+		resetIn := member.Observation.nextQuotaResetIn(now)
+		safe, known := member.Observation.remainingSafeQuota()
+		entries = append(entries, groupWeightEntry{credentialID: member.CredentialID, safeUSD: safe, safeKnown: known, resetIn: resetIn})
+		if resetIn > 0 && resetIn < nearQuotaReset {
+			hasNearReset = true
+			if safe > 0 {
+				maxUrgency = max(maxUrgency, nearQuotaReset-resetIn)
+				maxNearSafe = max(maxNearSafe, safe)
+			}
+		}
+	}
+
+	scores := make(map[int64]float64, len(entries))
+	var bestScore float64
+	for _, entry := range entries {
+		score := entry.safeUSD
+		if hasNearReset {
+			switch {
+			case entry.resetIn <= 0:
+				continue
+			case entry.resetIn >= nearQuotaReset:
+				score = 0
+			case !entry.safeKnown:
+				continue
+			case entry.safeUSD > 0:
+				urgency := nearQuotaReset - entry.resetIn
+				score = (float64(urgency)/float64(maxUrgency) + entry.safeUSD/maxNearSafe) / 2
+			}
+		} else if !entry.safeKnown {
+			continue
+		}
+		scores[entry.credentialID] = score
+		bestScore = max(bestScore, score)
+	}
+
+	minPositive := minAutoWeight
+	if hasNearReset {
+		minPositive++
+	}
+	targets := make(map[int64]int, len(scores))
+	for credentialID, score := range scores {
+		weight := minAutoWeight
+		if score > 0 {
+			weight = max(minPositive, int(math.Round(score/bestScore*maxAutoWeight)))
+		}
+		targets[credentialID] = weight
 	}
 	return targets
 }
