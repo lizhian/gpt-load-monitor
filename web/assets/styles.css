@@ -975,6 +975,18 @@ html {
   color: var(--color-muted);
 }
 
+.relative-cost-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+html:not(.show-relative-cost) .relative-cost {
+  display: none;
+}
+
 .cell-entity {
   display: inline-flex;
   align-items: center;

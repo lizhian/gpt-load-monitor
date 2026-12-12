@@ -15,6 +15,7 @@
   const DISPLAY_TIMEZONE = "Asia/Shanghai";
   const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
   const REFRESH_INTERVAL_MS = 60000;
+  const CNY_PER_USD = 6.7;
   const RANKING_DEFAULT_LIMIT = 10;
   const ACCESS_KEY_PALETTE_SIZE = 12;
   const ACCESS_KEY_TREND_METRICS = {
@@ -35,6 +36,7 @@
   const state = {
     range: "24h",
     accessKeySort: { column: 1, direction: "descending" },
+    useCny: false,
     activeRankTab: "models",
     expandedRankTabs: {
       models: false,
@@ -299,15 +301,15 @@
     return Number.isFinite(n) ? n / 1e9 : null;
   }
 
-  function formatUsdAmount(usd, fallback) {
-    const n = toFiniteNum(usd);
-    if (n === null) return fallback !== undefined ? fallback : "—";
+  function formatAmount(amount, fallback = "—", symbol = "$") {
+    const n = toFiniteNum(amount);
+    if (n === null) return fallback;
     const abs = Math.abs(n);
-    if (abs === 0) return "$0.00";
+    if (abs === 0) return symbol + "0.00";
     const sign = n < 0 ? "-" : "";
-    if (abs < 0.01) return sign + "$" + abs.toFixed(4);
-    if (abs < 100) return sign + "$" + abs.toFixed(2);
-    return sign + "$" + abs.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (abs < 0.01) return sign + symbol + abs.toFixed(4);
+    if (abs < 100) return sign + symbol + abs.toFixed(2);
+    return sign + symbol + abs.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
   function formatUsdFixed2(usd) {
@@ -322,7 +324,25 @@
 
   function formatUsdFromNano(raw, fallback) {
     const usd = parseNanoUsd(raw);
-    return formatUsdAmount(usd, fallback);
+    return formatAmount(usd, fallback);
+  }
+
+  function costCell(usd, sortValue, fallback = "暂无") {
+    const amount = toFiniteNum(usd);
+    const cell = createEl("td", {
+      className: amount === null ? "num text-muted" : "num",
+      text: formatAmount(amount, fallback),
+      dataset: { value: sortValue },
+    });
+    if (amount !== null) {
+      const ratio = state.sections.quota.data?.relative_cost_ratio;
+      const relativeUsd = ratio > 0 ? amount * ratio : null;
+      const relative = state.useCny && relativeUsd !== null
+        ? formatAmount(relativeUsd * CNY_PER_USD, "—", "¥")
+        : formatAmount(relativeUsd);
+      cell.appendChild(createEl("span", { className: "relative-cost text-muted", text: `（${relative}）` }));
+    }
+    return cell;
   }
 
   function pad2(n) {
@@ -720,12 +740,9 @@
         );
       }
 
-      const totalCostText = formatUsdFromNano(item.estimated_cost_nano_usd, "暂无");
       const totalTokensText = formatAccessKeyTokens(item.total_tokens);
       const reqCountText = formatInt(item.request_count, "暂无");
       const cacheHitText = formatPercent(item.cache_hit_rate, "暂无");
-      const costPerMText = formatUsdAmount(item.cost_per_million_tokens_usd, "暂无");
-      const costPerKReqText = formatUsdAmount(item.cost_per_thousand_requests_usd, "暂无");
       const tokensPerReqText = formatTokensPerRequest(item.tokens_per_request);
 
       const metricCell = (text, value, title) =>
@@ -739,12 +756,12 @@
         createEl("th", { attrs: { scope: "row" }, className: "col-sticky" }, [
           createEl("div", { className: "cell-entity" }, identityChildren),
         ]),
-        metricCell(totalCostText, item.estimated_cost_nano_usd),
+        costCell(parseNanoUsd(item.estimated_cost_nano_usd), item.estimated_cost_nano_usd),
         metricCell(totalTokensText, item.total_tokens, formatInt(item.total_tokens, null)),
         metricCell(reqCountText, item.request_count),
         metricCell(cacheHitText, item.cache_hit_rate),
-        metricCell(costPerMText, item.cost_per_million_tokens_usd),
-        metricCell(costPerKReqText, item.cost_per_thousand_requests_usd),
+        costCell(item.cost_per_million_tokens_usd, item.cost_per_million_tokens_usd),
+        costCell(item.cost_per_thousand_requests_usd, item.cost_per_thousand_requests_usd),
         metricCell(tokensPerReqText, item.tokens_per_request),
       ]);
       bodyEl.appendChild(tr);
@@ -1207,22 +1224,22 @@
           entityChildren.push(createEl("span", { className: "badge badge--neutral", text: "已删除" }));
         }
 
+        const cost = parseNanoUsd(row.estimated_cost_nano_usd);
         const cells = [
           createEl("th", { attrs: { scope: "row" }, className: "col-sticky" }, [
             createEl("span", { className: "cell-entity" }, entityChildren),
           ]),
           createEl("td", { className: "num", text: formatInt(row.request_count) }),
           createEl("td", { className: "num", text: formatCompactInt(row.total_tokens) }),
-          createEl("td", { className: "num", text: formatUsdFromNano(row.estimated_cost_nano_usd) }),
+          costCell(cost, undefined, "—"),
         ];
         if (cfg.key === "models") {
           const tokens = toFiniteNum(row.total_tokens);
-          const cost = parseNanoUsd(row.estimated_cost_nano_usd);
           const costPerMillion = tokens > 0 && cost !== null && cost >= 0 ? cost * 1e6 / tokens : null;
           const speed = toFiniteNum(row.output_tokens_per_second);
           const text = speed === null ? "暂无" : `${formatTokensPerRequest(speed)}（${formatInt(row.speed_samples)}）`;
           cells.push(
-            createEl("td", { className: "num", text: formatUsdAmount(costPerMillion, "暂无") }),
+            costCell(costPerMillion),
             createEl("td", { className: "num", text: "暂无", dataset: { modelCacheRate: row.model ?? "" } }),
             createEl("td", { className: "num", text })
           );
@@ -2066,7 +2083,7 @@
 
   function formatAccessKeyTrendCost(value) {
     if (value > 0 && value < 0.0001) return `$${value.toFixed(9).replace(/0+$/, "")}`;
-    return formatUsdAmount(value);
+    return formatAmount(value);
   }
 
   function formatAccessKeyTrendPoint(metric, point) {
@@ -3009,7 +3026,43 @@
     else cancelModelCacheRequest();
   }
 
+  function wireCostToggle(selector, key, apply) {
+    const toggles = document.querySelectorAll(selector);
+    function sync(enabled) {
+      for (const toggle of toggles) toggle.checked = enabled;
+      apply(enabled);
+    }
+    let enabled = false;
+    try {
+      enabled = localStorage.getItem(key) === "true";
+    } catch {
+      // Storage may be disabled.
+    }
+    sync(enabled);
+    for (const toggle of toggles) {
+      toggle.addEventListener("change", () => {
+        sync(toggle.checked);
+        try {
+          localStorage.setItem(key, String(toggle.checked));
+        } catch {
+          // Keep the preference for this page.
+        }
+      });
+    }
+  }
+
   function wireEvents() {
+    wireCostToggle("[data-relative-cost]", "showRelativeCost", enabled => {
+      document.documentElement.classList.toggle("show-relative-cost", enabled);
+    });
+    wireCostToggle("[data-use-cny]", "useCny", enabled => {
+      state.useCny = enabled;
+      if (state.sections.quota.data) {
+        renderAccessKeysSection();
+        renderUsageSection();
+      }
+    });
+
     const rangeButtons = document.querySelectorAll("[data-range]");
     const refreshBtn = byId("refresh-btn");
     const accessKeyTable = byId("access-keys-table");

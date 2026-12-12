@@ -42,6 +42,7 @@ type config struct {
 	autoWeightEnabled  bool
 	autoWeightInterval time.Duration
 	fastModeConfigFile string
+	monthlyPrices      map[string]float64
 }
 
 func loadConfig() (config, error) {
@@ -87,7 +88,32 @@ func loadConfig() (config, error) {
 			return cfg, errors.New("AUTO_WEIGHT_INTERVAL must be a positive duration")
 		}
 	}
-	return cfg, nil
+	cfg.monthlyPrices, err = subscriptionPrices(os.Getenv("SUBSCRIPTION_MONTHLY_PRICES"))
+	return cfg, err
+}
+
+func subscriptionPrices(raw string) (map[string]float64, error) {
+	prices := map[string]float64{"plus": 20, "pro100": 100, "pro200": 200}
+	if strings.TrimSpace(raw) == "" {
+		return prices, nil
+	}
+	var overrides map[string]float64
+	if err := json.Unmarshal([]byte(raw), &overrides); err != nil || overrides == nil {
+		return nil, errors.New("SUBSCRIPTION_MONTHLY_PRICES must be a JSON object of monthly USD prices")
+	}
+	seen := make(map[string]float64)
+	for name, price := range overrides {
+		key := planKey(name)
+		if key == "" || price <= 0 {
+			return nil, errors.New("SUBSCRIPTION_MONTHLY_PRICES requires nonempty plan names and positive prices")
+		}
+		if previous, ok := seen[key]; ok && previous != price {
+			return nil, errors.New("SUBSCRIPTION_MONTHLY_PRICES has conflicting prices for the same plan")
+		}
+		seen[key] = price
+		prices[key] = price
+	}
+	return prices, nil
 }
 
 func main() {
@@ -117,6 +143,7 @@ func main() {
 }
 
 type app struct {
+	monthlyPrices     map[string]float64
 	upstream          upstream
 	modelCache        modelCacheStore
 	adjuster          *weightAdjuster
@@ -167,6 +194,7 @@ func newAppChecked(cfg config, now func() time.Time) (*app, error) {
 	adjuster := newWeightAdjuster(up, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
 	adjuster.fastMode = store
 	return &app{
+		monthlyPrices:     cfg.monthlyPrices,
 		now:               now,
 		upstream:          up,
 		modelCache:        modelCacheStore{byRange: make(map[string]*modelCacheBatch), slots: make(chan struct{}, 2)},

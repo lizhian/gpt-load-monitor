@@ -225,6 +225,52 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 	}
 }
 
+func TestRelativeCostRatio(t *testing.T) {
+	prices, err := subscriptionPrices("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]float64{
+		"Plus": 20, "Pro 5x": 100, "pro100": 100, "PRO-5X": 100,
+		"Pro": 200, "pro 20x": 200, "Pro200": 200,
+	} {
+		if got := prices[planKey(name)]; got != want {
+			t.Errorf("%s costs %v, want %v", name, got, want)
+		}
+	}
+	prices, err = subscriptionPrices(`{"pro-100":90,"Team":30}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`null`, `{"Plus":-5}`, `{"Pro":100,"Pro200":200}`, `{"Team":"30"}`} {
+		if _, err := subscriptionPrices(raw); err == nil {
+			t.Errorf("accepted invalid prices %s", raw)
+		}
+	}
+	account := func(name string, windows ...quotaWindow) subscription {
+		var obs observation
+		if err := json.Unmarshal([]byte(`{"snapshot":{"plan_summary":{}}}`), &obs); err != nil {
+			t.Fatal(err)
+		}
+		obs.Snapshot.Plan.Name = name
+		obs.Snapshot.Windows = windows
+		return subscription{Credential: subscriptionCredential{Observation: &obs}}
+	}
+	weekly := quotaWindow{Unit: "percent", Seconds: weekSeconds, EstimateUSD: roundedUSD(100)}
+	partial := weekly
+	partial.Incomplete = true
+	short := weekly
+	short.Seconds = 18000
+	items := []subscription{{}, account("Unknown", weekly), account("Plus", short), account("Pro")}
+	if got := relativeCostRatio(items, prices); got != 0 {
+		t.Errorf("no usable accounts: got %v", got)
+	}
+	items = append(items, account("Pro 5x", partial), account("Team", weekly, weekly), account("Pro", weekly))
+	if got, want := relativeCostRatio(items, prices), (90.+30+200)*12/(300*52); got != want {
+		t.Errorf("ratio = %v, want %v", got, want)
+	}
+}
+
 func TestDashboardQuotaAndAccessKeyWindow(t *testing.T) {
 	// Monday 14:54 in Shanghai, 5 hours 54 minutes into a weekly window.
 	now := time.Date(2026, 11, 23, 6, 54, 0, 0, time.UTC)

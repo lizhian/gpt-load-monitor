@@ -283,6 +283,46 @@ func (u upstream) fetchGroupCredentialsAllPages(ctx context.Context, groupID int
 	return all, observedAtMS, nil
 }
 
+func planKey(name string) string {
+	key := strings.ToLower(strings.ReplaceAll(strings.Join(strings.Fields(name), ""), "-", ""))
+	switch key {
+	case "pro5x":
+		return "pro100"
+	case "pro", "pro20x":
+		return "pro200"
+	}
+	return key
+}
+
+func relativeCostRatio(items []subscription, prices map[string]float64) float64 {
+	var monthly, weekly float64
+	for _, item := range items {
+		obs := item.Credential.Observation
+		if obs == nil || obs.Snapshot == nil || obs.Snapshot.Plan == nil {
+			continue
+		}
+		price := prices[planKey(obs.Snapshot.Plan.Name)]
+		if price <= 0 {
+			continue
+		}
+		for _, window := range obs.Snapshot.Windows {
+			if window.isWeeklyAccountPercent() && window.EstimateUSD != nil && *window.EstimateUSD > 0 {
+				monthly += price
+				weekly += *window.EstimateUSD
+				break
+			}
+		}
+	}
+	if weekly == 0 {
+		return 0
+	}
+	ratio := monthly * 12 / (weekly * 52)
+	if math.IsInf(ratio, 0) || math.IsNaN(ratio) {
+		return 0
+	}
+	return ratio
+}
+
 func subscriptionAccountKey(channelKey string, cred upstreamCredential) accountKey {
 	email := strings.ToLower(strings.TrimSpace(cred.Account.Email))
 	if email == "" && cred.Observation != nil && cred.Observation.Snapshot != nil && cred.Observation.Snapshot.Account != nil {

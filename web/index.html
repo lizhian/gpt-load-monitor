@@ -163,6 +163,8 @@
           <h2 id="heading-access-keys" class="section-title">AccessKey 统计</h2>
           <span class="badge badge--accent" id="access-keys-range-badge">近 24 小时</span>
           <span class="badge badge--neutral measured" id="access-keys-count-badge">0 项</span>
+          <label class="relative-cost-toggle"><input type="checkbox" role="switch" data-relative-cost>展示相对费用</label>
+          <label class="relative-cost-toggle"><input type="checkbox" role="switch" data-use-cny>使用人民币</label>
         </div>
         <div class="section-meta" id="access-keys-meta">等待数据</div>
       </div>
@@ -443,7 +445,11 @@
       <!-- 用量排行 -->
       <div class="subpanel rankings-panel">
         <div class="subpanel-bar rankings-bar">
-          <h3 class="subpanel-title" id="heading-usage-rankings">用量排行</h3>
+          <div class="section-heading-group">
+            <h3 class="subpanel-title" id="heading-usage-rankings">用量排行</h3>
+            <label class="relative-cost-toggle"><input type="checkbox" role="switch" data-relative-cost>展示相对费用</label>
+            <label class="relative-cost-toggle"><input type="checkbox" role="switch" data-use-cny>使用人民币</label>
+          </div>
           <div class="tab-list" role="tablist" aria-labelledby="heading-usage-rankings">
             <button
               type="button"

@@ -79,6 +79,7 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 			fastCfg = a.fastMode.Get()
 		}
 		snap.Data.FastMode = a.upstream.loadFastModeStatus(ctx, snap, fastCfg, a.autoWeightEnabled)
+		snap.Data.RelativeCostRatio = relativeCostRatio(snap.Data.Items, a.monthlyPrices)
 		response.Quota = section[quotaData]{Data: &snap.Data, UpdatedAt: time.Now().UnixMilli()}
 	})
 	group.Go(func() {
@@ -345,9 +346,10 @@ type concurrencyData struct {
 }
 
 type quotaData struct {
-	ObservedAt int64           `json:"observed_at_ms"`
-	Items      []subscription  `json:"items"`
-	FastMode   *fastModeStatus `json:"fast_mode,omitempty"`
+	RelativeCostRatio float64         `json:"relative_cost_ratio,omitempty"`
+	ObservedAt        int64           `json:"observed_at_ms"`
+	Items             []subscription  `json:"items"`
+	FastMode          *fastModeStatus `json:"fast_mode,omitempty"`
 }
 
 type subscription struct {
