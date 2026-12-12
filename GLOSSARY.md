@@ -33,7 +33,7 @@ _Avoid_: 人工权重、优先级、配额权重
 _Avoid_: 总可用余额、全部渠道安全额度
 
 **Fast 模式**:
-通过 GPT-Load 分组参数覆盖为 `luna` / `terra` / `sol` 系列模型设置 `service_tier = "priority"` 的加速调度模式。
+通过 GPT-Load 分组参数覆盖为 `luna` / `terra` / `sol` / `astra` 系列模型设置 `service_tier = "priority"` 的加速调度模式。策略关闭时，分组参数覆盖会删除请求中的 `service_tier` 字段。
 _Avoid_: 加速档位、优先级模式、优先队列
 
 **Fast 模式策略**:

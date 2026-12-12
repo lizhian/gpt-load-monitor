@@ -197,7 +197,7 @@ func isFastModeModel(name string) bool {
 	})
 	for _, part := range parts {
 		switch part {
-		case "luna", "terra", "sol":
+		case "luna", "terra", "sol", "astra":
 			return true
 		}
 	}
@@ -425,136 +425,106 @@ func applyGroupFastMode(overrides map[string]json.RawMessage, models []string, e
 	if err != nil {
 		return nil, false, err
 	}
+	// A later wildcard or protocol rule can override an earlier exact match.
+	lastMatch := make(map[string]int, len(models))
 	metas := make([]parameterRuleMeta, len(rawRules))
+	for _, model := range models {
+		lastMatch[model] = -1
+	}
 	for i, rawRule := range rawRules {
 		meta, err := parseParameterRuleMeta(rawRule)
 		if err != nil {
 			return nil, false, err
 		}
 		metas[i] = meta
+		for _, model := range models {
+			if ruleMatchesModel(meta.match.Model, model) {
+				lastMatch[model] = i
+			}
+		}
 	}
 
 	changed := false
-	if enable {
-		for _, m := range models {
-			foundIdx := -1
-			for idx := len(rawRules) - 1; idx >= 0; idx-- {
-				if metas[idx].match.Protocol == "" && metas[idx].match.Model == m {
-					foundIdx = idx
-					break
-				}
-			}
-			if foundIdx < 0 {
-				var newRule struct {
-					Match struct {
-						Model string `json:"model"`
-					} `json:"match"`
-					Set map[string]string `json:"set"`
-				}
-				newRule.Match.Model = m
-				newRule.Set = map[string]string{fastModeParamKey: fastModeParamValue}
-				encodedRule, err := json.Marshal(newRule)
-				if err != nil {
-					return nil, false, err
-				}
-				meta, err := parseParameterRuleMeta(encodedRule)
-				if err != nil {
-					return nil, false, err
-				}
-				rawRules = append(rawRules, encodedRule)
-				metas = append(metas, meta)
-				changed = true
-				continue
-			}
-
-			fields := metas[foundIdx].fields
-			set, remove, err := decodeRuleSetAndRemove(fields)
-			if err != nil {
-				return nil, false, err
-			}
-			setNeedsUpdate := set[fastModeParamKey] != fastModeParamValue
-			removeNeedsUpdate := slices.Contains(remove, fastModeRemovePointer)
-			if !setNeedsUpdate && !removeNeedsUpdate {
-				continue
-			}
-			if setNeedsUpdate {
-				if set == nil {
-					set = make(map[string]any)
-				}
-				set[fastModeParamKey] = fastModeParamValue
-				encodedSet, err := json.Marshal(set)
-				if err != nil {
-					return nil, false, err
-				}
-				fields["set"] = encodedSet
-			}
-			if removeNeedsUpdate {
-				nextRemove := make([]string, 0, len(remove))
-				for _, ptr := range remove {
-					if ptr != fastModeRemovePointer {
-						nextRemove = append(nextRemove, ptr)
-					}
-				}
-				if len(nextRemove) == 0 {
-					delete(fields, "remove")
-				} else {
-					encodedRemove, err := json.Marshal(nextRemove)
-					if err != nil {
-						return nil, false, err
-					}
-					fields["remove"] = encodedRemove
-				}
-			}
-			encodedRule, err := json.Marshal(fields)
-			if err != nil {
-				return nil, false, err
-			}
-			rawRules[foundIdx] = encodedRule
-			changed = true
+	nextRules := make([]json.RawMessage, 0, len(rawRules))
+	for i, raw := range rawRules {
+		meta := metas[i]
+		last, target := lastMatch[meta.match.Model]
+		if !target || meta.match.Protocol != "" {
+			nextRules = append(nextRules, raw)
+			continue
 		}
-	} else {
-		targetSet := make(map[string]bool, len(models))
-		for _, m := range models {
-			targetSet[m] = true
+		fields := meta.fields
+		set, remove, err := decodeRuleSetAndRemove(fields)
+		if err != nil {
+			return nil, false, err
 		}
-		nextRules := make([]json.RawMessage, 0, len(rawRules))
-		for i, rawRule := range rawRules {
-			meta := metas[i]
-			if meta.match.Protocol != "" || meta.match.Model == "" || (!targetSet[meta.match.Model] && !isFastModeModel(meta.match.Model)) {
-				nextRules = append(nextRules, rawRule)
-				continue
+		wantSet := i == last && enable
+		wantRemove := i == last && !enable
+		if i == last {
+			delete(lastMatch, meta.match.Model)
+		}
+		tier, hasTier := set[fastModeParamKey]
+		setMatches := !hasTier
+		if wantSet {
+			setMatches = tier == fastModeParamValue
+		}
+		if setMatches && slices.Contains(remove, fastModeRemovePointer) == wantRemove {
+			nextRules = append(nextRules, raw)
+			continue
+		}
+		changed = true
+		delete(set, fastModeParamKey)
+		if wantSet {
+			if set == nil {
+				set = make(map[string]any)
 			}
-			set, remove, err := decodeRuleSetAndRemove(meta.fields)
+			set[fastModeParamKey] = fastModeParamValue
+		}
+		remove = slices.DeleteFunc(remove, func(ptr string) bool { return ptr == fastModeRemovePointer })
+		if wantRemove {
+			remove = append(remove, fastModeRemovePointer)
+		}
+		delete(fields, "set")
+		delete(fields, "remove")
+		if len(set) > 0 {
+			fields["set"], err = json.Marshal(set)
 			if err != nil {
 				return nil, false, err
 			}
-			if _, hasKey := set[fastModeParamKey]; !hasKey {
-				nextRules = append(nextRules, rawRule)
-				continue
-			}
-			delete(set, fastModeParamKey)
-			changed = true
-			if len(set) == 0 && len(remove) == 0 {
-				continue
-			}
-			if len(set) == 0 {
-				delete(meta.fields, "set")
-			} else {
-				encodedSet, err := json.Marshal(set)
-				if err != nil {
-					return nil, false, err
-				}
-				meta.fields["set"] = encodedSet
-			}
-			encodedRule, err := json.Marshal(meta.fields)
+		}
+		if len(remove) > 0 {
+			fields["remove"], err = json.Marshal(remove)
 			if err != nil {
 				return nil, false, err
 			}
-			nextRules = append(nextRules, encodedRule)
 		}
-		rawRules = nextRules
+		if len(fields) == 1 {
+			continue
+		}
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return nil, false, err
+		}
+		nextRules = append(nextRules, encoded)
 	}
-
+	for _, model := range models {
+		if _, missing := lastMatch[model]; !missing {
+			continue
+		}
+		rule := map[string]any{"match": map[string]string{"model": model}}
+		if enable {
+			rule["set"] = map[string]string{fastModeParamKey: fastModeParamValue}
+		} else {
+			rule["remove"] = []string{fastModeRemovePointer}
+		}
+		encoded, err := json.Marshal(rule)
+		if err != nil {
+			return nil, false, err
+		}
+		nextRules = append(nextRules, encoded)
+		delete(lastMatch, model)
+		changed = true
+	}
 	if !changed {
 		return overrides, false, nil
 	}
@@ -563,15 +533,11 @@ func applyGroupFastMode(overrides map[string]json.RawMessage, models []string, e
 	if nextOverrides == nil {
 		nextOverrides = make(map[string]json.RawMessage)
 	}
-	if len(rawRules) == 0 {
-		delete(nextOverrides, "parameter_overrides")
-	} else {
-		encodedRules, err := json.Marshal(rawRules)
-		if err != nil {
-			return nil, false, err
-		}
-		nextOverrides["parameter_overrides"] = encodedRules
+	encodedRules, err := json.Marshal(nextRules)
+	if err != nil {
+		return nil, false, err
 	}
+	nextOverrides["parameter_overrides"] = encodedRules
 	return nextOverrides, true, nil
 }
 

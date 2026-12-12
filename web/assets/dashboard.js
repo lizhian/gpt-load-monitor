@@ -1309,9 +1309,8 @@
     badgeEl.textContent = totalSafe !== null
       ? `${meta.label} · 总安全额度 ${formatUsdFixed2(totalSafe)}`
       : meta.label;
-    badgeEl.title = totalSafe !== null
-      ? `luna/terra/sol 系列 · ${policyNote}（总剩余安全额度 ${formatUsdFixed2(totalSafe)}）`
-      : `luna/terra/sol 系列 · ${policyNote}`;
+    const quotaNote = totalSafe !== null ? `（总剩余安全额度 ${formatUsdFixed2(totalSafe)}）` : "";
+    badgeEl.title = `luna/terra/sol/astra 系列 · ${policyNote}${quotaNote} · 关闭时删除请求中的 service_tier`;
     badgeEl.hidden = false;
   }
 

@@ -21,6 +21,8 @@ import (
 
 func TestIsFastModeModelAndExtract(t *testing.T) {
 	positives := []string{
+		"GPT-6-ASTRA-mini",
+		"astra",
 		"gpt-6.2-sol",
 		"gpt-6.1-sol",
 		"gpt-6.1-terra",
@@ -36,6 +38,7 @@ func TestIsFastModeModelAndExtract(t *testing.T) {
 	}
 
 	negatives := []string{
+		"astral",
 		"solution-v1",
 		"console",
 		"terracotta",
@@ -135,7 +138,7 @@ func TestApplyAndInspectGroupFastMode(t *testing.T) {
 		}
 	})
 
-	t.Run("disable_removes_only_service_tier_and_clears_empty_parameter_overrides", func(t *testing.T) {
+	t.Run("disable_strips_client_tier_and_preserves_other_parameters", func(t *testing.T) {
 		overrides := map[string]json.RawMessage{
 			"concurrency_limit": json.RawMessage(`64`),
 			"parameter_overrides": json.RawMessage(`[
@@ -167,8 +170,8 @@ func TestApplyAndInspectGroupFastMode(t *testing.T) {
 		if err := json.Unmarshal(next["parameter_overrides"], &rules); err != nil {
 			t.Fatalf("unmarshal disabled rules: %v", err)
 		}
-		if len(rules) != 4 {
-			t.Fatalf("rules count = %d, want 4 (gpt-6-luna rule dropped)", len(rules))
+		if len(rules) != 5 {
+			t.Fatalf("rules count = %d, want 5", len(rules))
 		}
 		if !strings.Contains(string(rules[0]["set"]), `"priority"`) || !strings.Contains(string(rules[1]["set"]), `"priority"`) {
 			t.Errorf("unrelated or protocol-specific rules modified: %+v", rules[:2])
@@ -176,7 +179,7 @@ func TestApplyAndInspectGroupFastMode(t *testing.T) {
 		if strings.Contains(string(rules[2]["set"]), "service_tier") || !strings.Contains(string(rules[2]["set"]), `"reasoning"`) {
 			t.Errorf("gpt-6.2-sol rule should keep reasoning only: %s", rules[2]["set"])
 		}
-		if _, hasSet := rules[3]["set"]; hasSet || string(rules[3]["remove"]) != `["/metadata"]` {
+		if _, hasSet := rules[3]["set"]; hasSet || string(rules[3]["remove"]) != `["/metadata","/service_tier"]` {
 			t.Errorf("gpt-6.1-terra rule should drop empty set and keep remove: %+v", rules[3])
 		}
 
@@ -189,23 +192,47 @@ func TestApplyAndInspectGroupFastMode(t *testing.T) {
 			t.Fatal("expected changed = false on second disable")
 		}
 
-		// Disabling when only target rules exist deletes parameter_overrides key while keeping other overrides.
-		onlyFast := map[string]json.RawMessage{
-			"concurrency_limit":   json.RawMessage(`64`),
-			"parameter_overrides": json.RawMessage(`[{"match":{"model":"gpt-6-luna"},"set":{"service_tier":"priority"}}]`),
+		if string(next["concurrency_limit"]) != "64" {
+			t.Fatal("concurrency_limit lost")
 		}
-		cleared, changedCleared, err := applyGroupFastMode(onlyFast, []string{"gpt-6-luna"}, false)
+		for _, idx := range []int{2, 4} {
+			if string(rules[idx]["remove"]) != `["/service_tier"]` {
+				t.Errorf("missing tier removal in %s", rules[idx])
+			}
+		}
+	})
+
+	t.Run("disable_after_wildcard_preserves_other_parameters", func(t *testing.T) {
+		target := []string{"gpt-6-astra"}
+		overrides := map[string]json.RawMessage{
+			"parameter_overrides": json.RawMessage(`[
+				{"match":{"model":"gpt-6-astra"},"set":{"service_tier":"priority","temperature":0.5}},
+				{"match":{"model":"gpt-6-*"},"set":{"service_tier":"priority"}}
+			]`),
+		}
+		off, _, err := applyGroupFastMode(overrides, target, false)
 		if err != nil {
-			t.Fatalf("disable onlyFast error: %v", err)
+			t.Fatal(err)
 		}
-		if !changedCleared {
-			t.Fatal("expected changed = true when clearing onlyFast")
+		state, err := inspectGroupFastMode(off, target)
+		if err != nil || state != fastModeStateOff {
+			t.Fatalf("wildcard overrode disable: %s, %v", off, err)
 		}
-		if _, exists := cleared["parameter_overrides"]; exists {
-			t.Errorf("expected parameter_overrides key removed, got %s", cleared["parameter_overrides"])
+		rules := string(off["parameter_overrides"])
+		if !strings.Contains(rules, `"temperature":0.5`) || strings.Count(rules, `"priority"`) != 1 {
+			t.Fatalf("unexpected overrides: %s", rules)
 		}
-		if string(cleared["concurrency_limit"]) != "64" {
-			t.Errorf("concurrency_limit lost: %s", cleared["concurrency_limit"])
+	})
+
+	t.Run("disable_without_existing_rule_and_reenable", func(t *testing.T) {
+		target := []string{"gpt-6-astra"}
+		off, changed, err := applyGroupFastMode(nil, target, false)
+		if err != nil || !changed || string(off["parameter_overrides"]) != `[{"match":{"model":"gpt-6-astra"},"remove":["/service_tier"]}]` {
+			t.Fatalf("disable: %s, %v", off, err)
+		}
+		on, changed, err := applyGroupFastMode(off, target, true)
+		if err != nil || !changed || string(on["parameter_overrides"]) != `[{"match":{"model":"gpt-6-astra"},"set":{"service_tier":"priority"}}]` {
+			t.Fatalf("enable: %s, %v", on, err)
 		}
 	})
 
@@ -397,7 +424,7 @@ func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 	}
 
 	// 5. Partial PUT failure when dropping < $100 (shared $50.10 + peer $40 = $90.10 < $100, Claude $500 ignored):
-	//    Group 2 fails PUT while Group 1 still succeeds and clears parameter_overrides; FastModeError is recorded without setting Error.
+	//    Group 2 fails PUT while Group 1 still succeeds and blocks client tiers; FastModeError is recorded without setting Error.
 	usageErrorID = ""
 	failPutGroupID = 2
 	settingsPutGroups = nil
@@ -407,8 +434,8 @@ func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 		t.Fatal("expected error when group 2 settings PUT fails")
 	}
 	mu.Lock()
-	if _, exists := overridesByGroup[1]["parameter_overrides"]; exists {
-		t.Errorf("group 1 parameter_overrides should be deleted, got %s", overridesByGroup[1]["parameter_overrides"])
+	if rules := overridesByGroup[1]["parameter_overrides"]; strings.Count(string(rules), `"/service_tier"`) != 2 {
+		t.Errorf("missing tier removal: %s", rules)
 	}
 	if s2, _ := inspectGroupFastMode(overridesByGroup[2], []string{"gpt-6.1-terra"}); s2 != fastModeStateOn {
 		t.Errorf("group 2 should remain on after failed PUT, got %q", s2)
@@ -425,8 +452,8 @@ func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 		t.Fatalf("run 6 recovery failed: %v", err)
 	}
 	mu.Lock()
-	if _, exists := overridesByGroup[2]["parameter_overrides"]; exists {
-		t.Errorf("group 2 parameter_overrides should be deleted after recovery, got %s", overridesByGroup[2]["parameter_overrides"])
+	if rules := overridesByGroup[2]["parameter_overrides"]; strings.Count(string(rules), `"/service_tier"`) != 1 {
+		t.Errorf("missing tier removal: %s", rules)
 	}
 	mu.Unlock()
 	if st := adjuster.Status(); st.FastModeError != "" {
@@ -747,6 +774,9 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 		got, err := inspectGroupFastMode(overrides, []string{"gpt-6-luna", "gpt-6.2-sol"})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if want == fastModeStateOff && strings.Count(string(overrides["parameter_overrides"]), `"/service_tier"`) != 2 {
+			t.Fatalf("missing tier removal: %s", overrides)
 		}
 		if got != want {
 			t.Fatalf("group fast mode = %q, want %q", got, want)
