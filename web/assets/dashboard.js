@@ -58,6 +58,7 @@
     fastModeForm: {
       mode: "auto",
       threshold: "100",
+      creditThreshold: "1",
       dirty: false,
       saving: false,
       syncError: null,
@@ -1299,16 +1300,19 @@
     const totalSafe = toFiniteNum(fastMode.total_safe_usd);
     const threshold = toFiniteNum(fastMode.threshold_usd);
     const thresholdText = threshold !== null ? formatUsdFixed2(threshold) : "$100.00";
-    let policyNote = `策略：自动（阈值 ${thresholdText}）`;
-    if (fastMode.mode === "always_on") {
+    const credits = toFiniteNum(fastMode.total_reset_credits);
+    let policyNote = `策略：安全额度自动（阈值 ${thresholdText}）`;
+    if (fastMode.mode === "reset_credits") {
+      policyNote = `策略：重置卡自动（至少 ${fastMode.reset_credit_threshold} 张）`;
+    } else if (fastMode.mode === "always_on") {
       policyNote = "策略：始终开启";
     } else if (fastMode.mode === "always_off") {
       policyNote = "策略：始终关闭";
     }
     badgeEl.className = `badge badge--${meta.tone} measured`;
-    badgeEl.textContent = totalSafe !== null
-      ? `${meta.label} · 总安全额度 ${formatUsdFixed2(totalSafe)}`
-      : meta.label;
+    const safeNote = totalSafe !== null ? ` · 总安全额度 ${formatUsdFixed2(totalSafe)}` : "";
+    const creditNote = credits === null ? "未知" : `${credits} 张`;
+    badgeEl.textContent = `${meta.label}${safeNote} · 可用重置卡 ${creditNote}`;
     const quotaNote = totalSafe !== null ? `（总剩余安全额度 ${formatUsdFixed2(totalSafe)}）` : "";
     badgeEl.title = `luna/terra/sol/astra 系列 · ${policyNote}${quotaNote} · 关闭时删除请求中的 service_tier`;
     badgeEl.hidden = false;
@@ -1336,8 +1340,9 @@
       return;
     }
     if (!state.fastModeForm.dirty && !state.fastModeForm.saving) {
-      if (fastMode.mode === "auto" || fastMode.mode === "always_on" || fastMode.mode === "always_off") {
+      if (["auto", "reset_credits", "always_on", "always_off"].includes(fastMode.mode)) {
         state.fastModeForm.mode = fastMode.mode;
+        state.fastModeForm.creditThreshold = String(fastMode.reset_credit_threshold ?? 1);
       }
       if (toFiniteNum(fastMode.threshold_usd) !== null) {
         state.fastModeForm.threshold = formatThresholdInput(fastMode.threshold_usd);
@@ -1368,6 +1373,10 @@
       thresholdInputEl.disabled = disabled || selectedMode !== "auto";
     }
     updateFastModePresetStates(disabled || selectedMode !== "auto");
+    const creditInput = byId("fast-mode-credit-input");
+    byId("fast-mode-credit-group").hidden = selectedMode !== "reset_credits";
+    creditInput.disabled = disabled || selectedMode !== "reset_credits";
+    creditInput.value = state.fastModeForm.creditThreshold;
 
     if (applyBtnEl) {
       applyBtnEl.disabled = disabled;
@@ -2920,6 +2929,16 @@
         return;
       }
       payload.threshold_usd = thresholdNum;
+    } else if (mode === "reset_credits") {
+      const raw = state.fastModeForm.creditThreshold;
+      const count = Number(raw);
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(count) || count < 1) {
+        state.fastModeForm.syncError = "重置卡数量临界值必须为正整数。";
+        renderTopStatus();
+        renderQuotaSection();
+        return;
+      }
+      payload.reset_credit_threshold = count;
     }
 
     state.fastModeForm.saving = true;
@@ -2960,12 +2979,11 @@
         state.weightAdjust.fast_mode_error = state.fastModeForm.syncError || "";
       }
       if (body && body.fast_mode && typeof body.fast_mode === "object" && state.sections.quota.data) {
-        const prevSafe = state.sections.quota.data.fast_mode
-          ? state.sections.quota.data.fast_mode.total_safe_usd
-          : undefined;
         const nextFastMode = { ...body.fast_mode };
-        if (nextFastMode.total_safe_usd == null && prevSafe !== undefined) {
-          nextFastMode.total_safe_usd = prevSafe;
+        if (mode === "always_on" || mode === "always_off") {
+          const previous = state.sections.quota.data.fast_mode;
+          nextFastMode.total_safe_usd = previous?.total_safe_usd;
+          nextFastMode.total_reset_credits = previous?.total_reset_credits;
         }
         state.sections.quota.data = {
           ...state.sections.quota.data,
@@ -3116,10 +3134,10 @@
         }
       });
 
-      const thresholdInputEl = byId("fast-mode-threshold-input");
-      if (thresholdInputEl) {
-        thresholdInputEl.addEventListener("input", function () {
-          state.fastModeForm.threshold = thresholdInputEl.value;
+      for (const [id, field] of [["fast-mode-threshold-input", "threshold"], ["fast-mode-credit-input", "creditThreshold"]]) {
+        const input = byId(id);
+        input.addEventListener("input", function () {
+          state.fastModeForm[field] = input.value;
           state.fastModeForm.dirty = true;
           state.fastModeForm.syncError = null;
           const writable = !(state.sections.quota.data && state.sections.quota.data.fast_mode && state.sections.quota.data.fast_mode.writable === false);

@@ -92,7 +92,8 @@ type upstreamObservation struct {
 		Account *struct {
 			Email string `json:"email"`
 		} `json:"account_summary"`
-		Windows []quotaWindow `json:"quota_windows"`
+		Windows               []quotaWindow `json:"quota_windows"`
+		ResetCreditsAvailable *int64        `json:"reset_credits_available"`
 	} `json:"snapshot"`
 }
 
@@ -460,16 +461,9 @@ func sanitizeObservation(src *upstreamObservation) *observation {
 		ObservedAt: src.ObservedAt,
 	}
 	if src.Snapshot != nil {
-		snap := &struct {
-			Plan *struct {
-				Name string `json:"name"`
-			} `json:"plan_summary,omitempty"`
-			Windows []quotaWindow `json:"quota_windows"`
-		}{}
-		if src.Snapshot.Plan != nil {
-			snap.Plan = &struct {
-				Name string `json:"name"`
-			}{Name: src.Snapshot.Plan.Name}
+		snap := &observationSnapshot{
+			Plan:                  src.Snapshot.Plan,
+			ResetCreditsAvailable: src.Snapshot.ResetCreditsAvailable,
 		}
 		if len(src.Snapshot.Windows) > 0 {
 			snap.Windows = make([]quotaWindow, len(src.Snapshot.Windows))

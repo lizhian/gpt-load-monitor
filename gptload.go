@@ -132,8 +132,9 @@ func (a *app) updateFastMode(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	var req struct {
-		Mode         string   `json:"mode"`
-		ThresholdUSD *float64 `json:"threshold_usd"`
+		Mode                 string   `json:"mode"`
+		ThresholdUSD         *float64 `json:"threshold_usd"`
+		ResetCreditThreshold *int64   `json:"reset_credit_threshold"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -147,13 +148,13 @@ func (a *app) updateFastMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	current := defaultFastModeConfig()
+	candidate := defaultFastModeConfig()
 	if a.fastMode != nil {
-		current = a.fastMode.Get()
+		candidate = a.fastMode.Get()
 	}
-	candidate := fastModeConfig{
-		Mode:         req.Mode,
-		ThresholdUSD: current.ThresholdUSD,
+	candidate.Mode = req.Mode
+	if req.ResetCreditThreshold != nil {
+		candidate.ResetCreditThreshold = *req.ResetCreditThreshold
 	}
 	if req.ThresholdUSD != nil {
 		candidate.ThresholdUSD = *req.ThresholdUSD
@@ -184,17 +185,16 @@ func (a *app) updateFastMode(w http.ResponseWriter, r *http.Request) {
 			}
 			syncErrMsg = "目标分组列表拉取失败，配置已保存，将于下轮定时任务重试。"
 			status = &fastModeStatus{
-				Mode:         validated.Mode,
-				State:        fastModeStateUnknown,
-				ThresholdUSD: validated.ThresholdUSD,
-				Writable:     a.autoWeightEnabled,
-				Error:        "Fast 模式状态暂时无法更新。",
+				fastModeConfig: validated,
+				State:          fastModeStateUnknown,
+				Writable:       a.autoWeightEnabled,
+				Error:          "Fast 模式状态暂时无法更新。",
 			}
 		} else {
 			if err := a.upstream.syncFastModeTargets(ctx, targets, validated.Mode == fastModePolicyAlwaysOn); err != nil {
 				syncErrMsg = err.Error()
 			}
-			status = a.upstream.loadFastModeStatusForTargets(ctx, targets, validated, nil, a.autoWeightEnabled)
+			status = a.upstream.loadFastModeStatusForTargets(ctx, targets, validated, fastModeTotals{}, a.autoWeightEnabled)
 		}
 	} else {
 		snap, err := a.upstream.loadSubscriptionSnapshot(ctx, a.now())
@@ -204,11 +204,10 @@ func (a *app) updateFastMode(w http.ResponseWriter, r *http.Request) {
 			}
 			syncErrMsg = "订阅额度拉取失败，配置已保存，将于下轮定时任务重试。"
 			status = &fastModeStatus{
-				Mode:         validated.Mode,
-				State:        fastModeStateUnknown,
-				ThresholdUSD: validated.ThresholdUSD,
-				Writable:     a.autoWeightEnabled,
-				Error:        "Fast 模式状态暂时无法更新。",
+				fastModeConfig: validated,
+				State:          fastModeStateUnknown,
+				Writable:       a.autoWeightEnabled,
+				Error:          "Fast 模式状态暂时无法更新。",
 			}
 		} else {
 			if err := a.upstream.syncFastMode(ctx, snap, validated); err != nil {
@@ -384,14 +383,17 @@ func maskSubscriptionName(name string) string {
 }
 
 type observation struct {
-	State      string `json:"state"`
-	ObservedAt int64  `json:"observed_at_ms"`
-	Snapshot   *struct {
-		Plan *struct {
-			Name string `json:"name"`
-		} `json:"plan_summary,omitempty"`
-		Windows []quotaWindow `json:"quota_windows"`
-	} `json:"snapshot,omitempty"`
+	State      string               `json:"state"`
+	ObservedAt int64                `json:"observed_at_ms"`
+	Snapshot   *observationSnapshot `json:"snapshot,omitempty"`
+}
+
+type observationSnapshot struct {
+	Plan *struct {
+		Name string `json:"name"`
+	} `json:"plan_summary,omitempty"`
+	Windows               []quotaWindow `json:"quota_windows"`
+	ResetCreditsAvailable *int64        `json:"reset_credits_available,omitempty"`
 }
 
 type quotaWindow struct {

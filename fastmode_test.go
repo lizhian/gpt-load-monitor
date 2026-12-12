@@ -607,12 +607,12 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 			in   fastModeConfig
 			want fastModeConfig
 		}{
-			{fastModeConfig{Mode: "auto", ThresholdUSD: 0}, fastModeConfig{Mode: "auto", ThresholdUSD: 0}},
-			{fastModeConfig{Mode: "auto", ThresholdUSD: 50}, fastModeConfig{Mode: "auto", ThresholdUSD: 50}},
-			{fastModeConfig{Mode: "always_on", ThresholdUSD: 100}, fastModeConfig{Mode: "always_on", ThresholdUSD: 100}},
-			{fastModeConfig{Mode: "always_off", ThresholdUSD: 125.5}, fastModeConfig{Mode: "always_off", ThresholdUSD: 125.5}},
-			{fastModeConfig{Mode: "auto", ThresholdUSD: 125.25}, fastModeConfig{Mode: "auto", ThresholdUSD: 125.25}},
-			{fastModeConfig{Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD}, fastModeConfig{Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD}},
+			{fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 0}, fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 0}},
+			{fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 50}, fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 50}},
+			{fastModeConfig{ResetCreditThreshold: 1, Mode: "always_on", ThresholdUSD: 100}, fastModeConfig{ResetCreditThreshold: 1, Mode: "always_on", ThresholdUSD: 100}},
+			{fastModeConfig{ResetCreditThreshold: 1, Mode: "always_off", ThresholdUSD: 125.5}, fastModeConfig{ResetCreditThreshold: 1, Mode: "always_off", ThresholdUSD: 125.5}},
+			{fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 125.25}, fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 125.25}},
+			{fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD}, fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD}},
 		}
 		for _, tc := range validCases {
 			got, err := validateFastModeConfig(tc.in)
@@ -625,14 +625,14 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 		}
 
 		invalidCases := []fastModeConfig{
-			{Mode: "", ThresholdUSD: 100},
-			{Mode: "manual", ThresholdUSD: 100},
-			{Mode: "auto", ThresholdUSD: -0.01},
-			{Mode: "auto", ThresholdUSD: -10},
-			{Mode: "auto", ThresholdUSD: math.NaN()},
-			{Mode: "auto", ThresholdUSD: math.Inf(1)},
-			{Mode: "auto", ThresholdUSD: 10.123},
-			{Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD + 1},
+			{ResetCreditThreshold: 1, Mode: "", ThresholdUSD: 100},
+			{ResetCreditThreshold: 1, Mode: "manual", ThresholdUSD: 100},
+			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: -0.01},
+			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: -10},
+			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: math.NaN()},
+			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: math.Inf(1)},
+			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 10.123},
+			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD + 1},
 		}
 		for _, tc := range invalidCases {
 			if _, err := validateFastModeConfig(tc); err == nil {
@@ -652,7 +652,7 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 			t.Fatalf("default store = %+v, want %+v", got, defaultFastModeConfig())
 		}
 
-		want := fastModeConfig{Mode: fastModePolicyAlwaysOn, ThresholdUSD: 175.5}
+		want := fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 175.5}
 		if err := store.Save(want); err != nil {
 			t.Fatalf("store.Save failed: %v", err)
 		}
@@ -663,6 +663,14 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 		}
 		if got := reloaded.Get(); got != want {
 			t.Fatalf("reloaded store = %+v, want %+v", got, want)
+		}
+
+		if err := os.WriteFile(cfgPath, []byte(`{"mode":"auto","threshold_usd":77}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		legacy, err := newFastModeStore(cfgPath)
+		if err != nil || legacy.Get().ResetCreditThreshold != 1 || legacy.Get().ThresholdUSD != 77 {
+			t.Fatalf("legacy config: %+v, %v", legacy, err)
 		}
 
 		// Corrupt/invalid files must fail startup fast.
@@ -689,7 +697,7 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 		}
 		failingStore, err := newFastModeStore(filepath.Join(blocker, "fast-mode.json"))
 		if err == nil {
-			if err := failingStore.Save(fastModeConfig{Mode: fastModePolicyAlwaysOff, ThresholdUSD: 25}); err == nil {
+			if err := failingStore.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOff, ThresholdUSD: 25}); err == nil {
 				t.Error("expected disk Save failure when parent path is a file")
 			} else if failingStore.Get() != defaultFastModeConfig() {
 				t.Errorf("in-memory config mutated after failed Save: %+v", failingStore.Get())
@@ -714,6 +722,29 @@ func TestLoadConfigFastModeFile(t *testing.T) {
 	}
 }
 
+func TestFastModeResetCredits(t *testing.T) {
+	count := int64(2)
+	other := int64(8)
+	snap := subscriptionSnapshot{
+		FastTargets: []fastModeTargetGroup{{GroupID: 1}, {GroupID: 2}},
+		Memberships: []subscriptionCredentialLink{
+			{GroupID: 1, AccountIndex: 0}, {GroupID: 2, AccountIndex: 0},
+			{GroupID: 2, AccountIndex: 1}, {GroupID: 3, AccountIndex: 2},
+		},
+		Data: quotaData{Items: make([]subscription, 3)},
+	}
+	snap.Data.Items[0].Credential.Observation = &observation{Snapshot: &observationSnapshot{ResetCreditsAvailable: &count}}
+	snap.Data.Items[2].Credential.Observation = &observation{Snapshot: &observationSnapshot{ResetCreditsAvailable: &other}}
+	totals := calculateFastModeTotals(snap)
+	if totals.TotalSafeUSD != nil || totals.TotalResetCredits == nil || *totals.TotalResetCredits != 2 {
+		t.Fatalf("unexpected totals: %+v", totals)
+	}
+	snap.Data.Items[0].Credential.Observation = nil
+	if calculateFastModeTotals(snap).TotalResetCredits != nil {
+		t.Fatal("missing counts must remain unknown")
+	}
+}
+
 func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	now := time.Date(2026, 11, 23, 6, 0, 0, 0, time.UTC)
 	start := now.Add(-5 * time.Hour)
@@ -723,6 +754,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	utilization := 0.05
 	costNano := "150250000000" // safeUSD = $150.25 at util=0.05, 10% safe level
 	usageErr := false
+	credits := "null"
 	overrides := map[string]json.RawMessage{}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -735,8 +767,8 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 			]}}`, now.UnixMilli())
 		case r.Method == http.MethodGet && r.URL.Path == "/api/modern/groups/1/credentials":
 			fmt.Fprintf(w, `{"code":0,"data":{"observed_at_ms":%d,"pagination":{"page":1,"page_size":100,"total_items":1,"total_pages":1},"items":[
-				{"credential_id":11,"account":{"email":"a@example.com"},"configured_status":"active","effective_status":"available","weight":100,"observation":{"state":"fresh","observed_at_ms":%d,"snapshot":{"quota_windows":[{"id":"7d","unit":"percent","scope":"account","utilization":%v,"window_seconds":604800,"reset_at_ms":%d}]}}}
-			]}}`, now.UnixMilli(), now.UnixMilli(), utilization, reset.UnixMilli())
+				{"credential_id":11,"account":{"email":"a@example.com"},"configured_status":"active","effective_status":"available","weight":100,"observation":{"state":"fresh","observed_at_ms":%d,"snapshot":{"reset_credits_available":%s,"quota_windows":[{"id":"7d","unit":"percent","scope":"account","utilization":%v,"window_seconds":604800,"reset_at_ms":%d}]}}}
+			]}}`, now.UnixMilli(), now.UnixMilli(), credits, utilization, reset.UnixMilli())
 		case r.Method == http.MethodGet && r.URL.Path == "/api/usage":
 			if usageErr {
 				http.Error(w, "usage unavailable", http.StatusServiceUnavailable)
@@ -788,7 +820,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	usageErr = true
 	utilization = 0
 	mu.Unlock()
-	if err := store.Save(fastModeConfig{Mode: fastModePolicyAlwaysOn, ThresholdUSD: 100}); err != nil {
+	if err := store.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 100}); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -811,7 +843,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	utilization = 0.05
 	costNano = "500000000000"
 	mu.Unlock()
-	if err := store.Save(fastModeConfig{Mode: fastModePolicyAlwaysOff, ThresholdUSD: 100}); err != nil {
+	if err := store.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOff, ThresholdUSD: 100}); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -823,7 +855,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	mu.Lock()
 	costNano = "150250000000" // exact $150.25
 	mu.Unlock()
-	if err := store.Save(fastModeConfig{Mode: fastModePolicyAuto, ThresholdUSD: 150.25}); err != nil {
+	if err := store.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAuto, ThresholdUSD: 150.25}); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -856,13 +888,32 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	checkState(fastModeStateOff)
 
 	// auto with $0 threshold turns on whenever safeUSD > $0.
-	if err := store.Save(fastModeConfig{Mode: fastModePolicyAuto, ThresholdUSD: 0}); err != nil {
+	if err := store.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAuto, ThresholdUSD: 0}); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	checkState(fastModeStateOn)
+
+	cfg := defaultFastModeConfig()
+	cfg.Mode = fastModePolicyResetCredits
+	if err := store.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ credits, want string }{
+		{"null", fastModeStateOn}, {"0", fastModeStateOff}, {"null", fastModeStateOff},
+		{"1", fastModeStateOn}, {"2", fastModeStateOn},
+	} {
+		mu.Lock()
+		credits = tc.credits
+		usageErr = true
+		mu.Unlock()
+		if err := adjuster.RunOnce(context.Background()); err != nil {
+			t.Fatalf("credits %s: %v", tc.credits, err)
+		}
+		checkState(tc.want)
+	}
 }
 
 func TestFastModeUpdateAPI(t *testing.T) {
@@ -892,7 +943,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/modern/groups/1/credentials":
 			credCalls.Add(1)
 			fmt.Fprintf(w, `{"code":0,"data":{"observed_at_ms":%d,"pagination":{"page":1,"page_size":100,"total_items":1,"total_pages":1},"items":[
-				{"credential_id":11,"account":{"email":"a@example.com"},"configured_status":"active","effective_status":"available","weight":100,"observation":{"state":"fresh","observed_at_ms":%d,"snapshot":{"quota_windows":[{"id":"7d","unit":"percent","scope":"account","utilization":0.05,"window_seconds":604800,"reset_at_ms":%d}]}}}
+				{"credential_id":11,"account":{"email":"a@example.com"},"configured_status":"active","effective_status":"available","weight":100,"observation":{"state":"fresh","observed_at_ms":%d,"snapshot":{"reset_credits_available":2,"quota_windows":[{"id":"7d","unit":"percent","scope":"account","utilization":0.05,"window_seconds":604800,"reset_at_ms":%d}]}}}
 			]}}`, now.UnixMilli(), now.UnixMilli(), reset.UnixMilli())
 		case r.Method == http.MethodGet && r.URL.Path == "/api/usage":
 			if r.URL.Query().Has("credential_id") {
@@ -1005,6 +1056,8 @@ func TestFastModeUpdateAPI(t *testing.T) {
 			`{"mode":"auto","unknown":1}`,
 			`{"mode":"auto"}{"mode":"always_on"}`,
 			`{"mode":"bad"}`,
+			`{"mode":"reset_credits","reset_credit_threshold":0}`,
+			`{"mode":"reset_credits","reset_credit_threshold":1.5}`,
 			`{"mode":"auto","threshold_usd":-1}`,
 			`{"mode":"auto","threshold_usd":10.123}`,
 		} {
@@ -1048,6 +1101,13 @@ func TestFastModeUpdateAPI(t *testing.T) {
 			t.Fatalf("auto($150) unexpected response: code=%d resp=%+v", code, resp)
 		}
 
+		code, resp = putFastMode(`{"mode":"reset_credits","reset_credit_threshold":3}`)
+		if code != http.StatusOK || resp.FastMode == nil || resp.FastMode.TotalResetCredits == nil ||
+			*resp.FastMode.TotalResetCredits != 2 || resp.FastMode.State != fastModeStateOff ||
+			resp.FastMode.ResetCreditThreshold != 3 || resp.FastMode.ThresholdUSD != 150 {
+			t.Fatalf("reset credits: code=%d resp=%+v", code, resp)
+		}
+
 		// 2. Switch to always_on (omitting threshold_usd) -> preserves $150, turns on without credential/usage calls!
 		credsBefore := credCalls.Load()
 		usageBefore := usageCalls.Load()
@@ -1066,7 +1126,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reload store failed: %v", err)
 		}
-		if got := reloaded.Get(); got != (fastModeConfig{Mode: fastModePolicyAlwaysOn, ThresholdUSD: 150}) {
+		if got := reloaded.Get(); got != (fastModeConfig{ResetCreditThreshold: 3, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 150}) {
 			t.Fatalf("persisted config = %+v, want always_on/$150", got)
 		}
 

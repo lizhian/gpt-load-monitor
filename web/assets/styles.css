@@ -1650,6 +1650,10 @@ html:not(.show-relative-cost) .relative-cost {
   padding-block: var(--space-xs);
 }
 
+#quota-fast-mode-badge {
+  white-space: normal;
+}
+
 .fast-mode-bar {
   display: flex;
   flex-wrap: wrap;

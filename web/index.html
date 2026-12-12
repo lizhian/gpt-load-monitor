@@ -119,7 +119,8 @@
         <div class="fast-mode-bar-group">
           <span class="fast-mode-label" id="fast-mode-policy-label">Fast 策略</span>
           <div class="range-group" id="fast-mode-policy-group" role="group" aria-labelledby="fast-mode-policy-label">
-            <button type="button" class="btn btn--segment btn--sm" data-fast-mode="auto" aria-pressed="true">自动</button>
+            <button type="button" class="btn btn--segment btn--sm" data-fast-mode="auto" aria-pressed="true">安全额度自动</button>
+            <button type="button" class="btn btn--segment btn--sm" data-fast-mode="reset_credits" aria-pressed="false">重置卡自动</button>
             <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_on" aria-pressed="false">始终开启</button>
             <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_off" aria-pressed="false">始终关闭</button>
           </div>
@@ -141,6 +142,10 @@
             <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="150" aria-pressed="false">$150</button>
             <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="200" aria-pressed="false">$200</button>
           </div>
+        </div>
+        <div class="fast-mode-bar-group" id="fast-mode-credit-group" hidden>
+          <label class="fast-mode-label" for="fast-mode-credit-input">开启所需重置卡（张）</label>
+          <input type="number" id="fast-mode-credit-input" class="fast-mode-input measured" min="1" step="1" inputmode="numeric" value="1">
         </div>
         <div class="fast-mode-bar-actions">
           <button type="submit" class="btn btn--primary btn--sm" id="fast-mode-apply-btn">应用</button>

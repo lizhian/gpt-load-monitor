@@ -25,6 +25,7 @@ const (
 	fastModeThresholdUSD        = defaultFastModeThresholdUSD
 	maxFastModeThresholdUSD     = 1e9
 	fastModePolicyAuto          = "auto"
+	fastModePolicyResetCredits  = "reset_credits"
 	fastModePolicyAlwaysOn      = "always_on"
 	fastModePolicyAlwaysOff     = "always_off"
 	fastModeParamKey            = "service_tier"
@@ -37,23 +38,28 @@ const (
 )
 
 type fastModeConfig struct {
-	Mode         string  `json:"mode"`
-	ThresholdUSD float64 `json:"threshold_usd"`
+	Mode                 string  `json:"mode"`
+	ThresholdUSD         float64 `json:"threshold_usd"`
+	ResetCreditThreshold int64   `json:"reset_credit_threshold"`
 }
 
 func defaultFastModeConfig() fastModeConfig {
 	return fastModeConfig{
-		Mode:         fastModePolicyAuto,
-		ThresholdUSD: defaultFastModeThresholdUSD,
+		Mode:                 fastModePolicyAuto,
+		ThresholdUSD:         defaultFastModeThresholdUSD,
+		ResetCreditThreshold: 1,
 	}
 }
 
 func validateFastModeConfig(cfg fastModeConfig) (fastModeConfig, error) {
 	mode := strings.TrimSpace(cfg.Mode)
 	switch mode {
-	case fastModePolicyAuto, fastModePolicyAlwaysOn, fastModePolicyAlwaysOff:
+	case fastModePolicyAuto, fastModePolicyResetCredits, fastModePolicyAlwaysOn, fastModePolicyAlwaysOff:
 	default:
-		return fastModeConfig{}, errors.New("Fast 模式策略仅支持自动、始终开启或始终关闭。")
+		return fastModeConfig{}, errors.New("Fast 模式策略仅支持安全额度自动、重置卡自动、始终开启或始终关闭。")
+	}
+	if cfg.ResetCreditThreshold < 1 {
+		return fastModeConfig{}, errors.New("重置卡数量临界值必须为正整数。")
 	}
 	if math.IsNaN(cfg.ThresholdUSD) || math.IsInf(cfg.ThresholdUSD, 0) || cfg.ThresholdUSD < 0 || cfg.ThresholdUSD > maxFastModeThresholdUSD {
 		return fastModeConfig{}, errors.New("安全额度临界值必须为不小于 0 且最多两位小数的美元数值。")
@@ -67,10 +73,9 @@ func validateFastModeConfig(cfg fastModeConfig) (fastModeConfig, error) {
 	if normalized == 0 {
 		normalized = 0
 	}
-	return fastModeConfig{
-		Mode:         mode,
-		ThresholdUSD: normalized,
-	}, nil
+	cfg.Mode = mode
+	cfg.ThresholdUSD = normalized
+	return cfg, nil
 }
 
 type fastModeStore struct {
@@ -95,9 +100,11 @@ func newFastModeStore(path string) (*fastModeStore, error) {
 		return nil, fmt.Errorf("read fast mode config %q: %w", store.path, err)
 	}
 	var loaded struct {
-		Mode         *string  `json:"mode"`
-		ThresholdUSD *float64 `json:"threshold_usd"`
+		Mode                 *string  `json:"mode"`
+		ThresholdUSD         *float64 `json:"threshold_usd"`
+		ResetCreditThreshold int64    `json:"reset_credit_threshold"`
 	}
+	loaded.ResetCreditThreshold = store.cfg.ResetCreditThreshold
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&loaded); err != nil {
@@ -111,8 +118,9 @@ func newFastModeStore(path string) (*fastModeStore, error) {
 		return nil, fmt.Errorf("invalid fast mode config %q: missing mode or threshold_usd", store.path)
 	}
 	validated, err := validateFastModeConfig(fastModeConfig{
-		Mode:         *loaded.Mode,
-		ThresholdUSD: *loaded.ThresholdUSD,
+		Mode:                 *loaded.Mode,
+		ThresholdUSD:         *loaded.ThresholdUSD,
+		ResetCreditThreshold: loaded.ResetCreditThreshold,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("invalid fast mode config %q: %w", store.path, err)
@@ -182,13 +190,17 @@ func writeJSONAtomically(path string, value any) error {
 	return nil
 }
 
+type fastModeTotals struct {
+	TotalSafeUSD      *float64 `json:"total_safe_usd,omitempty"`
+	TotalResetCredits *int64   `json:"total_reset_credits,omitempty"`
+}
+
 type fastModeStatus struct {
-	Mode         string   `json:"mode"`
-	State        string   `json:"state"`
-	TotalSafeUSD *float64 `json:"total_safe_usd,omitempty"`
-	ThresholdUSD float64  `json:"threshold_usd"`
-	Writable     bool     `json:"writable"`
-	Error        string   `json:"error,omitempty"`
+	fastModeConfig
+	fastModeTotals
+	State    string `json:"state"`
+	Writable bool   `json:"writable"`
+	Error    string `json:"error,omitempty"`
 }
 
 func isFastModeModel(name string) bool {
@@ -222,32 +234,41 @@ func extractFastModeModels(names []string) []string {
 	return matched
 }
 
-func totalFastModeSafeQuota(snap subscriptionSnapshot) (float64, bool) {
+func calculateFastModeTotals(snap subscriptionSnapshot) fastModeTotals {
 	if len(snap.FastTargets) == 0 {
-		return 0, false
+		return fastModeTotals{}
 	}
 	targetGroups := make(map[int64]bool, len(snap.FastTargets))
 	for _, t := range snap.FastTargets {
 		targetGroups[t.GroupID] = true
 	}
 	seenAccounts := make(map[int]bool)
+	var totals fastModeTotals
 	var total float64
+	safeComplete := true
 	for _, m := range snap.Memberships {
 		if !targetGroups[m.GroupID] || seenAccounts[m.AccountIndex] {
 			continue
 		}
 		seenAccounts[m.AccountIndex] = true
-		safe, ok := snap.Data.Items[m.AccountIndex].Credential.Observation.remainingSafeQuota()
-		if !ok {
-			return 0, false
-		}
+		obs := snap.Data.Items[m.AccountIndex].Credential.Observation
+		safe, ok := obs.remainingSafeQuota()
+		safeComplete = safeComplete && ok
 		total += safe
+		if obs == nil || obs.Snapshot == nil {
+			continue
+		}
+		if count := obs.Snapshot.ResetCreditsAvailable; count != nil && *count >= 0 {
+			if totals.TotalResetCredits == nil {
+				totals.TotalResetCredits = new(int64)
+			}
+			*totals.TotalResetCredits += *count
+		}
 	}
-	if len(seenAccounts) == 0 {
-		return 0, false
+	if safeComplete && len(seenAccounts) > 0 {
+		totals.TotalSafeUSD = roundedUSD(total)
 	}
-	// Round to cents so floating-point addition (e.g. 50.10 + 49.90) matches the $100 boundary cleanly.
-	return math.Round(total*100) / 100, true
+	return totals
 }
 
 type upstreamGroupSettings struct {
@@ -565,23 +586,18 @@ func (u upstream) loadFastModeTargets(ctx context.Context) ([]fastModeTargetGrou
 }
 
 func (u upstream) loadFastModeStatus(ctx context.Context, snap subscriptionSnapshot, cfg fastModeConfig, writable bool) *fastModeStatus {
-	var totalSafeUSD *float64
-	if total, ok := totalFastModeSafeQuota(snap); ok {
-		totalSafeUSD = roundedUSD(total)
-	}
-	return u.loadFastModeStatusForTargets(ctx, snap.FastTargets, cfg, totalSafeUSD, writable)
+	return u.loadFastModeStatusForTargets(ctx, snap.FastTargets, cfg, calculateFastModeTotals(snap), writable)
 }
 
-func (u upstream) loadFastModeStatusForTargets(ctx context.Context, targets []fastModeTargetGroup, cfg fastModeConfig, totalSafeUSD *float64, writable bool) *fastModeStatus {
+func (u upstream) loadFastModeStatusForTargets(ctx context.Context, targets []fastModeTargetGroup, cfg fastModeConfig, totals fastModeTotals, writable bool) *fastModeStatus {
 	if len(targets) == 0 {
 		return nil
 	}
 	status := &fastModeStatus{
-		Mode:         cfg.Mode,
-		State:        fastModeStateUnknown,
-		TotalSafeUSD: totalSafeUSD,
-		ThresholdUSD: cfg.ThresholdUSD,
-		Writable:     writable,
+		fastModeConfig: cfg,
+		State:          fastModeStateUnknown,
+		fastModeTotals: totals,
+		Writable:       writable,
 	}
 
 	states := make([]string, len(targets))
@@ -646,11 +662,17 @@ func (u upstream) syncFastMode(ctx context.Context, snap subscriptionSnapshot, c
 	case fastModePolicyAlwaysOff:
 		enable = false
 	case fastModePolicyAuto:
-		total, ok := totalFastModeSafeQuota(snap)
-		if !ok || total == cfg.ThresholdUSD {
+		total := calculateFastModeTotals(snap).TotalSafeUSD
+		if total == nil || *total == cfg.ThresholdUSD {
 			return nil
 		}
-		enable = total > cfg.ThresholdUSD
+		enable = *total > cfg.ThresholdUSD
+	case fastModePolicyResetCredits:
+		count := calculateFastModeTotals(snap).TotalResetCredits
+		if count == nil {
+			return nil
+		}
+		enable = *count >= cfg.ResetCreditThreshold
 	default:
 		return nil
 	}
