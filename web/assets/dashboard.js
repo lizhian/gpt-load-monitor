@@ -211,9 +211,17 @@
     };
   }
 
-  function isFiniteNum(v) {
-    return typeof v === "number" && Number.isFinite(v);
+  function numberFormatter(locale, options) {
+    if (typeof Intl === "undefined" || !Intl.NumberFormat) {
+      return value => value.toLocaleString(locale, options);
+    }
+    return new Intl.NumberFormat(locale, options).format;
   }
+
+  const formatCount = numberFormatter("zh-CN");
+  const formatAverage = numberFormatter("zh-CN", { maximumFractionDigits: 1 });
+  const formatQuantity = numberFormatter("zh-CN", { maximumFractionDigits: 2 });
+  const formatMoney = numberFormatter("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   function toFiniteNum(v) {
     if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -228,7 +236,7 @@
     const n = toFiniteNum(v);
     if (n === null) return fallback !== undefined ? fallback : "—";
     const rounded = Math.round(n);
-    return (Object.is(rounded, -0) ? 0 : rounded).toLocaleString("zh-CN");
+    return formatCount(rounded || 0);
   }
 
   function formatCompactInt(v, fallback) {
@@ -239,7 +247,7 @@
     if (abs >= 1e9) return (n / 1e9).toFixed(2) + "B";
     if (abs >= 1e6) return (n / 1e6).toFixed(2) + "M";
     if (abs >= 1e4) return (n / 1e3).toFixed(1) + "K";
-    return Math.round(n).toLocaleString("zh-CN");
+    return formatCount(Math.round(n));
   }
 
   function formatAccessKeyTokens(value) {
@@ -259,8 +267,7 @@
     if (abs === 0) return "0";
     if (abs >= 1e6) return (n / 1e6).toFixed(2) + "M";
     if (abs >= 1e4) return (n / 1e3).toFixed(1) + "K";
-    if (Number.isInteger(n)) return n.toLocaleString("zh-CN");
-    return n.toLocaleString("zh-CN", { minimumFractionDigits: 0, maximumFractionDigits: 1 });
+    return formatAverage(n);
   }
 
   function formatPercent(ratio, fallback) {
@@ -310,7 +317,7 @@
     const sign = n < 0 ? "-" : "";
     if (abs < 0.01) return sign + symbol + abs.toFixed(4);
     if (abs < 100) return sign + symbol + abs.toFixed(2);
-    return sign + symbol + abs.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return sign + symbol + formatMoney(abs);
   }
 
   function formatUsdFixed2(usd) {
@@ -320,12 +327,11 @@
     const abs = Math.abs(rounded);
     if (abs === 0) return "$0.00";
     const sign = rounded < 0 ? "-" : "";
-    return sign + "$" + abs.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return sign + "$" + formatMoney(abs);
   }
 
   function formatUsdFromNano(raw, fallback) {
-    const usd = parseNanoUsd(raw);
-    return formatAmount(usd, fallback);
+    return formatAmount(parseNanoUsd(raw), fallback);
   }
 
   function costCell(usd, sortValue, fallback = "暂无") {
@@ -542,9 +548,7 @@
     if (unit === "percent") {
       return (Number.isInteger(n) ? String(n) : n.toFixed(1)) + "%";
     }
-    const formatted = Number.isInteger(n)
-      ? n.toLocaleString("zh-CN")
-      : n.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+    const formatted = formatQuantity(n);
     return unit ? `${formatted} ${unit}` : formatted;
   }
 
@@ -1139,89 +1143,48 @@
   }
 
   function renderRankings(rankings, hasUsageData, hasError) {
-    const configs = [
-      {
-        key: "models",
-        list: rankings && Array.isArray(rankings.models) ? rankings.models : [],
-        countId: "count-models",
-        emptyId: "rank-models-empty",
-        scrollId: "rank-models-scroll",
-        bodyId: "rank-models-body",
-        footerId: "rank-models-footer",
-        emptyText: "该时间范围内暂无模型用量记录",
-        getEntity: (row) => ({
-          name: row && row.model ? String(row.model) : "未知模型",
-          deleted: false,
-        }),
-      },
-      {
-        key: "groups",
-        list: rankings && Array.isArray(rankings.groups) ? rankings.groups : [],
-        countId: "count-groups",
-        emptyId: "rank-groups-empty",
-        scrollId: "rank-groups-scroll",
-        bodyId: "rank-groups-body",
-        footerId: "rank-groups-footer",
-        emptyText: "该时间范围内暂无分组用量记录",
-        getEntity: (row) => {
-          const g = row && row.group && typeof row.group === "object" ? row.group : {};
-          return {
-            name: g.name ? String(g.name) : "未命名分组",
-            deleted: Boolean(g.deleted),
-          };
-        },
-      },
-    ];
+    for (const key of ["models", "groups"]) {
+      const list = Array.isArray(rankings?.[key]) ? rankings[key] : [];
+      const countEl = byId(`count-${key}`);
+      const emptyEl = byId(`rank-${key}-empty`);
+      const scrollEl = byId(`rank-${key}-scroll`);
+      const bodyEl = byId(`rank-${key}-body`);
+      const footerEl = byId(`rank-${key}-footer`);
+      const speedNote = key === "models" ? byId("model-speed-note") : null;
+      const empty = !hasUsageData || list.length === 0;
 
-    for (const cfg of configs) {
-      const countEl = byId(cfg.countId);
-      const emptyEl = byId(cfg.emptyId);
-      const scrollEl = byId(cfg.scrollId);
-      const bodyEl = byId(cfg.bodyId);
-      const footerEl = byId(cfg.footerId);
-      const speedNote = cfg.key === "models" ? byId("model-speed-note") : null;
-
-      if (countEl) countEl.textContent = String(cfg.list.length);
-      if (speedNote) speedNote.hidden = !hasUsageData || cfg.list.length === 0;
+      if (countEl) countEl.textContent = String(list.length);
+      if (speedNote) speedNote.hidden = empty;
+      if (emptyEl) emptyEl.hidden = !empty;
+      if (scrollEl) scrollEl.hidden = empty;
       clearChildren(bodyEl);
-
-      if (!hasUsageData) {
+      if (empty) {
         if (emptyEl) {
-          emptyEl.textContent = hasError ? "暂无排行数据" : "正在加载排行数据…";
-          emptyEl.hidden = false;
+          const label = key === "models" ? "模型" : "分组";
+          emptyEl.textContent = hasUsageData
+            ? `该时间范围内暂无${label}用量记录`
+            : hasError ? "暂无排行数据" : "正在加载排行数据…";
         }
-        if (scrollEl) scrollEl.hidden = true;
         if (footerEl) footerEl.hidden = true;
         continue;
       }
 
-      if (cfg.list.length === 0) {
-        if (emptyEl) {
-          emptyEl.textContent = cfg.emptyText;
-          emptyEl.hidden = false;
-        }
-        if (scrollEl) scrollEl.hidden = true;
-        if (footerEl) footerEl.hidden = true;
-        continue;
-      }
-
-      if (emptyEl) emptyEl.hidden = true;
-      if (scrollEl) scrollEl.hidden = false;
-
-      const expanded = Boolean(state.expandedRankTabs[cfg.key]);
-      const visibleRows = expanded ? cfg.list : cfg.list.slice(0, RANKING_DEFAULT_LIMIT);
+      const expanded = Boolean(state.expandedRankTabs[key]);
+      const visibleRows = expanded ? list : list.slice(0, RANKING_DEFAULT_LIMIT);
 
       for (const row of visibleRows) {
         if (!row || typeof row !== "object") continue;
-        const entity = cfg.getEntity(row);
+        const name = key === "models"
+          ? String(row.model || "未知模型")
+          : String(row.group?.name || "未命名分组");
         const entityChildren = [
           createEl("span", {
             className: "cell-entity-name",
-            text: entity.name,
-            attrs: { title: entity.name },
+            text: name,
+            attrs: { title: name },
           }),
         ];
-        if (entity.deleted) {
+        if (key === "groups" && row.group?.deleted) {
           entityChildren.push(createEl("span", { className: "badge badge--neutral", text: "已删除" }));
         }
 
@@ -1234,7 +1197,7 @@
           createEl("td", { className: "num", text: formatCompactInt(row.total_tokens) }),
           costCell(cost, undefined, "—"),
         ];
-        if (cfg.key === "models") {
+        if (key === "models") {
           const tokens = toFiniteNum(row.total_tokens);
           const costPerMillion = tokens > 0 && cost !== null && cost >= 0 ? cost * 1e6 / tokens : null;
           const speed = toFiniteNum(row.output_tokens_per_second);
@@ -1249,12 +1212,12 @@
       }
 
       if (footerEl) {
-        if (cfg.list.length > RANKING_DEFAULT_LIMIT) {
+        if (list.length > RANKING_DEFAULT_LIMIT) {
           const btn = footerEl.querySelector("button");
           if (btn) {
             btn.textContent = expanded
               ? `收起至前 ${RANKING_DEFAULT_LIMIT} 项`
-              : `展开全部（共 ${cfg.list.length} 项）`;
+              : `展开全部（共 ${list.length} 项）`;
           }
           footerEl.hidden = false;
         } else {
@@ -1310,10 +1273,11 @@
       policyNote = "策略：始终关闭";
     }
     badgeEl.className = `badge badge--${meta.tone} measured`;
-    const safeNote = totalSafe !== null ? ` · 总安全额度 ${formatUsdFixed2(totalSafe)}` : "";
+    const safeText = totalSafe !== null ? formatUsdFixed2(totalSafe) : "";
+    const safeNote = safeText ? ` · 总安全额度 ${safeText}` : "";
     const creditNote = credits === null ? "未知" : `${credits} 张`;
     badgeEl.textContent = `${meta.label}${safeNote} · 可用重置卡 ${creditNote}`;
-    const quotaNote = totalSafe !== null ? `（总剩余安全额度 ${formatUsdFixed2(totalSafe)}）` : "";
+    const quotaNote = safeText ? `（总剩余安全额度 ${safeText}）` : "";
     badgeEl.title = `luna/terra/sol/astra 系列 · ${policyNote}${quotaNote} · 关闭时删除请求中的 service_tier`;
     badgeEl.hidden = false;
   }
@@ -3068,6 +3032,35 @@
     }
   }
 
+  function moveChartFocus(event, chart, length) {
+    switch (event.key) {
+      case "ArrowRight":
+        chart.focusedIndex = Math.min(length - 1, chart.focusedIndex + 1);
+        break;
+      case "ArrowLeft":
+        chart.focusedIndex = chart.focusedIndex < 0 ? length - 1 : Math.max(0, chart.focusedIndex - 1);
+        break;
+      case "Home":
+        chart.focusedIndex = 0;
+        break;
+      case "End":
+        chart.focusedIndex = length - 1;
+        break;
+      default:
+        return false;
+    }
+    event.preventDefault();
+    return true;
+  }
+
+  function observeChartSize(canvas, render) {
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(render).observe(canvas);
+    } else {
+      window.addEventListener("resize", render);
+    }
+  }
+
   function wireEvents() {
     wireCostToggle("[data-relative-cost]", "showRelativeCost", enabled => {
       document.documentElement.classList.toggle("show-relative-cost", enabled);
@@ -3207,21 +3200,7 @@
       canvas.addEventListener("keydown", function (ev) {
         const len = state.chart.series.length;
         if (len === 0) return;
-        if (ev.key === "ArrowRight") {
-          ev.preventDefault();
-          state.chart.focusedIndex = state.chart.focusedIndex < 0 ? 0 : Math.min(len - 1, state.chart.focusedIndex + 1);
-          renderTrendChart();
-        } else if (ev.key === "ArrowLeft") {
-          ev.preventDefault();
-          state.chart.focusedIndex = state.chart.focusedIndex < 0 ? len - 1 : Math.max(0, state.chart.focusedIndex - 1);
-          renderTrendChart();
-        } else if (ev.key === "Home") {
-          ev.preventDefault();
-          state.chart.focusedIndex = 0;
-          renderTrendChart();
-        } else if (ev.key === "End") {
-          ev.preventDefault();
-          state.chart.focusedIndex = len - 1;
+        if (moveChartFocus(ev, state.chart, len)) {
           renderTrendChart();
         } else if (ev.key === "Escape") {
           state.chart.focusedIndex = -1;
@@ -3236,14 +3215,7 @@
         }
       });
 
-      if (typeof ResizeObserver === "function") {
-        const ro = new ResizeObserver(function () {
-          renderTrendChart();
-        });
-        ro.observe(canvas);
-      } else {
-        window.addEventListener("resize", renderTrendChart);
-      }
+      observeChartSize(canvas, renderTrendChart);
     }
 
     const metricGroup = byId("access-keys-trend-metrics");
@@ -3339,28 +3311,8 @@
         const chart = state.accessKeyTrend;
         const len = chart.buckets.length;
         if (len === 0 || getVisibleAccessKeyTrendSeries().length === 0) return;
-        if (ev.key === "ArrowRight") {
-          ev.preventDefault();
+        if (moveChartFocus(ev, chart, len)) {
           chart.hoveredIndex = -1;
-          chart.focusedIndex = chart.focusedIndex < 0 ? 0 : Math.min(len - 1, chart.focusedIndex + 1);
-          chart.interactionSource = "keyboard";
-          renderAccessKeyTrendChart(true);
-        } else if (ev.key === "ArrowLeft") {
-          ev.preventDefault();
-          chart.hoveredIndex = -1;
-          chart.focusedIndex = chart.focusedIndex < 0 ? len - 1 : Math.max(0, chart.focusedIndex - 1);
-          chart.interactionSource = "keyboard";
-          renderAccessKeyTrendChart(true);
-        } else if (ev.key === "Home") {
-          ev.preventDefault();
-          chart.hoveredIndex = -1;
-          chart.focusedIndex = 0;
-          chart.interactionSource = "keyboard";
-          renderAccessKeyTrendChart(true);
-        } else if (ev.key === "End") {
-          ev.preventDefault();
-          chart.hoveredIndex = -1;
-          chart.focusedIndex = len - 1;
           chart.interactionSource = "keyboard";
           renderAccessKeyTrendChart(true);
         } else if (ev.key === "Escape") {
@@ -3381,16 +3333,7 @@
         }
       });
 
-      if (typeof ResizeObserver === "function") {
-        const akRo = new ResizeObserver(function () {
-          renderAccessKeyTrendChart(false);
-        });
-        akRo.observe(akCanvas);
-      } else {
-        window.addEventListener("resize", function () {
-          renderAccessKeyTrendChart(false);
-        });
-      }
+      observeChartSize(akCanvas, () => renderAccessKeyTrendChart(false));
     }
 
     // Browser history back/forward

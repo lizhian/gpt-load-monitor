@@ -125,9 +125,9 @@ func (a *app) loadModelCacheRates(ctx context.Context, span usageSpan, batch *mo
 			if ctx.Err() != nil {
 				return
 			}
-			report, err := a.upstream.readUsage(ctx, span, url.Values{"upstream_model": {model}})
+			summary, err := a.upstream.readUsageSummary(ctx, span, url.Values{"upstream_model": {model}})
 			if err == nil {
-				batch.data.Items[i].Rate = report.Summary.cacheHitRate()
+				batch.data.Items[i].Rate = summary.cacheHitRate()
 			}
 		})
 	}

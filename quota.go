@@ -23,6 +23,7 @@ type subscriptionSnapshot struct {
 	Data        quotaData
 	Memberships []subscriptionCredentialLink
 	FastTargets []fastModeTargetGroup
+	FastTotals  fastModeTotals
 }
 
 type subscriptionCredentialLink struct {
@@ -128,7 +129,6 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 		channelKey  string
 		channelName string
 		groupID     int64
-		modelNames  []string
 		observedAt  int64
 		items       []upstreamCredential
 		err         error
@@ -152,7 +152,6 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 			channelKey:  channelKey,
 			channelName: channelName,
 			groupID:     g.ID,
-			modelNames:  g.ModelNames,
 		})
 	}
 
@@ -169,20 +168,11 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 
 	observedAtMS := groupsResp.ObservedAt
 	accountsByKey := make(map[accountKey]*aggregatedSubscriptionAccount)
-	var fastTargets []fastModeTargetGroup
 	for _, g := range subGroups {
 		if g.err != nil {
 			return subscriptionSnapshot{}, g.err
 		}
 		observedAtMS = max(observedAtMS, g.observedAt)
-		if g.enabled {
-			if models := extractFastModeModels(g.modelNames); len(models) > 0 {
-				fastTargets = append(fastTargets, fastModeTargetGroup{
-					GroupID: g.groupID,
-					Models:  models,
-				})
-			}
-		}
 		for _, cred := range g.items {
 			if cred.ID <= 0 {
 				continue
@@ -230,15 +220,12 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 		return cmp.Compare(a.item.Credential.ID, b.item.Credential.ID)
 	})
 
-	slices.SortFunc(fastTargets, func(a, b fastModeTargetGroup) int {
-		return cmp.Compare(a.GroupID, b.GroupID)
-	})
 	snapshot := subscriptionSnapshot{
 		Data: quotaData{
 			ObservedAt: observedAtMS,
 			Items:      make([]subscription, len(prepared)),
 		},
-		FastTargets: fastTargets,
+		FastTargets: groupsResp.fastModeTargets(),
 	}
 	for i := range prepared {
 		snapshot.Data.Items[i] = prepared[i].item
@@ -262,6 +249,7 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 		})
 	}
 	enrichGroup.Wait()
+	snapshot.FastTotals = calculateFastModeTotals(snapshot)
 
 	return snapshot, nil
 }
@@ -504,9 +492,9 @@ func (u upstream) loadQuotaAmounts(ctx context.Context, window *quotaWindow, ids
 	var group sync.WaitGroup
 	for i, id := range ids {
 		group.Go(func() {
-			report, err := u.readUsage(ctx, span, url.Values{"credential_id": {strconv.FormatInt(id, 10)}})
+			summary, err := u.readUsageSummary(ctx, span, url.Values{"credential_id": {strconv.FormatInt(id, 10)}})
 			if err == nil {
-				results[i] = &report.Summary
+				results[i] = &summary
 			}
 		})
 	}

@@ -22,7 +22,6 @@ import (
 
 const (
 	defaultFastModeThresholdUSD = 100.0
-	fastModeThresholdUSD        = defaultFastModeThresholdUSD
 	maxFastModeThresholdUSD     = 1e9
 	fastModePolicyAuto          = "auto"
 	fastModePolicyResetCredits  = "reset_credits"
@@ -385,12 +384,7 @@ func inspectGroupFastMode(overrides map[string]json.RawMessage, models []string)
 	if err != nil {
 		return "", err
 	}
-	type compiledRule struct {
-		match  parameterRuleMatch
-		set    map[string]any
-		remove []string
-	}
-	rules := make([]compiledRule, 0, len(rawRules))
+	enabled := make([]bool, len(models))
 	for _, rawRule := range rawRules {
 		meta, err := parseParameterRuleMeta(rawRule)
 		if err != nil {
@@ -400,33 +394,20 @@ func inspectGroupFastMode(overrides map[string]json.RawMessage, models []string)
 		if err != nil {
 			return "", err
 		}
-		rules = append(rules, compiledRule{
-			match:  meta.match,
-			set:    set,
-			remove: remove,
-		})
-	}
-
-	onCount := 0
-	for _, m := range models {
-		effective := ""
-		for _, r := range rules {
-			if r.match.Protocol != "" || !ruleMatchesModel(r.match.Model, m) {
-				continue
-			}
-			// Within a rule, GPT-Load applies remove before set.
-			if slices.Contains(r.remove, fastModeRemovePointer) {
-				effective = ""
-			}
-			if val, ok := r.set[fastModeParamKey]; ok {
-				if s, isStr := val.(string); isStr {
-					effective = s
-				} else {
-					effective = ""
-				}
+		// GPT-Load applies remove before set, so an explicit tier wins.
+		tier, hasTier := set[fastModeParamKey]
+		if meta.match.Protocol != "" || (!hasTier && !slices.Contains(remove, fastModeRemovePointer)) {
+			continue
+		}
+		for i, model := range models {
+			if ruleMatchesModel(meta.match.Model, model) {
+				enabled[i] = tier == fastModeParamValue
 			}
 		}
-		if effective == fastModeParamValue {
+	}
+	onCount := 0
+	for _, on := range enabled {
+		if on {
 			onCount++
 		}
 	}
@@ -562,13 +543,9 @@ func applyGroupFastMode(overrides map[string]json.RawMessage, models []string, e
 	return nextOverrides, true, nil
 }
 
-func (u upstream) loadFastModeTargets(ctx context.Context) ([]fastModeTargetGroup, error) {
-	groupsResp, err := fetchUpstream[upstreamModernGroups](ctx, u, "/api/modern/groups")
-	if err != nil {
-		return nil, err
-	}
+func (groups upstreamModernGroups) fastModeTargets() []fastModeTargetGroup {
 	var targets []fastModeTargetGroup
-	for _, g := range groupsResp.Items {
+	for _, g := range groups.Items {
 		if g.ID <= 0 || !g.Enabled || !strings.EqualFold(strings.TrimSpace(g.ConnectionType), "subscription") {
 			continue
 		}
@@ -582,21 +559,18 @@ func (u upstream) loadFastModeTargets(ctx context.Context) ([]fastModeTargetGrou
 	slices.SortFunc(targets, func(a, b fastModeTargetGroup) int {
 		return cmp.Compare(a.GroupID, b.GroupID)
 	})
-	return targets, nil
+	return targets
 }
 
 func (u upstream) loadFastModeStatus(ctx context.Context, snap subscriptionSnapshot, cfg fastModeConfig, writable bool) *fastModeStatus {
-	return u.loadFastModeStatusForTargets(ctx, snap.FastTargets, cfg, calculateFastModeTotals(snap), writable)
-}
-
-func (u upstream) loadFastModeStatusForTargets(ctx context.Context, targets []fastModeTargetGroup, cfg fastModeConfig, totals fastModeTotals, writable bool) *fastModeStatus {
+	targets := snap.FastTargets
 	if len(targets) == 0 {
 		return nil
 	}
 	status := &fastModeStatus{
 		fastModeConfig: cfg,
 		State:          fastModeStateUnknown,
-		fastModeTotals: totals,
+		fastModeTotals: snap.FastTotals,
 		Writable:       writable,
 	}
 
@@ -610,12 +584,7 @@ func (u upstream) loadFastModeStatusForTargets(ctx context.Context, targets []fa
 				errs[i] = err
 				return
 			}
-			state, err := inspectGroupFastMode(overrides, target.Models)
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			states[i] = state
+			states[i], errs[i] = inspectGroupFastMode(overrides, target.Models)
 		})
 	}
 	wg.Wait()
@@ -631,22 +600,12 @@ func (u upstream) loadFastModeStatusForTargets(ctx context.Context, targets []fa
 		}
 	}
 
-	allOn, allOff := true, true
-	for _, state := range states {
-		if state != fastModeStateOn {
-			allOn = false
+	status.State = states[0]
+	for _, state := range states[1:] {
+		if state != status.State {
+			status.State = fastModeStatePartial
+			break
 		}
-		if state != fastModeStateOff {
-			allOff = false
-		}
-	}
-	switch {
-	case allOn:
-		status.State = fastModeStateOn
-	case allOff:
-		status.State = fastModeStateOff
-	default:
-		status.State = fastModeStatePartial
 	}
 	return status
 }
@@ -662,13 +621,13 @@ func (u upstream) syncFastMode(ctx context.Context, snap subscriptionSnapshot, c
 	case fastModePolicyAlwaysOff:
 		enable = false
 	case fastModePolicyAuto:
-		total := calculateFastModeTotals(snap).TotalSafeUSD
+		total := snap.FastTotals.TotalSafeUSD
 		if total == nil || *total == cfg.ThresholdUSD {
 			return nil
 		}
 		enable = *total > cfg.ThresholdUSD
 	case fastModePolicyResetCredits:
-		count := calculateFastModeTotals(snap).TotalResetCredits
+		count := snap.FastTotals.TotalResetCredits
 		if count == nil {
 			return nil
 		}
@@ -676,13 +635,7 @@ func (u upstream) syncFastMode(ctx context.Context, snap subscriptionSnapshot, c
 	default:
 		return nil
 	}
-	return u.syncFastModeTargets(ctx, snap.FastTargets, enable)
-}
-
-func (u upstream) syncFastModeTargets(ctx context.Context, targets []fastModeTargetGroup, enable bool) error {
-	if len(targets) == 0 {
-		return nil
-	}
+	targets := snap.FastTargets
 	var failed atomic.Int64
 	var wg sync.WaitGroup
 	for _, target := range targets {

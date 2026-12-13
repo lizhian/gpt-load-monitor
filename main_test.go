@@ -271,6 +271,29 @@ func TestRelativeCostRatio(t *testing.T) {
 	}
 }
 
+func TestFillBucketsClipsAndAlignsUnorderedSamples(t *testing.T) {
+	report := usageReport{BucketWidth: 10}
+	for _, start := range []int64{30, 0, 11, 40, 15} {
+		report.Series = append(report.Series, usageReportBucket{
+			usageBucket: usageBucket{Start: start, Requests: start},
+		})
+	}
+	got := report.fillBuckets(usageSpan{from: 12, to: 36})
+	want := []usageBucket{
+		{Start: 12, End: 20, Requests: 15},
+		{Start: 20, End: 30},
+		{Start: 30, End: 36, Requests: 30},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d buckets, want %d", len(got), len(want))
+	}
+	for i, bucket := range want {
+		if got[i].usageBucket != bucket {
+			t.Errorf("bucket %d: got %+v, want %+v", i, got[i].usageBucket, bucket)
+		}
+	}
+}
+
 func TestDashboardQuotaAndAccessKeyWindow(t *testing.T) {
 	// Monday 14:54 in Shanghai, 5 hours 54 minutes into a weekly window.
 	now := time.Date(2026, 11, 23, 6, 54, 0, 0, time.UTC)

@@ -130,16 +130,32 @@ type groupRanking struct {
 	rankingTotals
 }
 
-func (u upstream) readUsage(ctx context.Context, span usageSpan, filters url.Values) (usageReport, error) {
-	if span.to <= span.from {
-		return usageReport{Granularity: "hour", Summary: usageSummary{rankingTotals: rankingTotals{Cost: "0"}}}, nil
-	}
+func (span usageSpan) queryPath(filters url.Values) string {
 	if filters == nil {
 		filters = make(url.Values)
 	}
 	filters.Set("from_ms", strconv.FormatInt(span.from, 10))
 	filters.Set("to_ms", strconv.FormatInt(span.to, 10))
-	return fetchUpstream[usageReport](ctx, u, "/api/usage?"+filters.Encode())
+	return "/api/usage?" + filters.Encode()
+}
+
+func (u upstream) readUsage(ctx context.Context, span usageSpan, filters url.Values) (usageReport, error) {
+	if span.to <= span.from {
+		return usageReport{Granularity: "hour", Summary: usageSummary{rankingTotals: rankingTotals{Cost: "0"}}}, nil
+	}
+	return fetchUpstream[usageReport](ctx, u, span.queryPath(filters))
+}
+
+type summaryReport struct {
+	Summary usageSummary `json:"summary"`
+}
+
+func (u upstream) readUsageSummary(ctx context.Context, span usageSpan, filters url.Values) (usageSummary, error) {
+	if span.to <= span.from {
+		return usageSummary{rankingTotals: rankingTotals{Cost: "0"}}, nil
+	}
+	report, err := fetchUpstream[summaryReport](ctx, u, span.queryPath(filters))
+	return report.Summary, err
 }
 
 func (u upstream) loadModelSpeeds(ctx context.Context, span usageSpan, models []modelRanking) error {
@@ -229,16 +245,17 @@ func (r usageReport) fillBuckets(span usageSpan) []usageReportBucket {
 	if (span.to-start)/width > 1000 {
 		return r.Series
 	}
-	byStart := make(map[int64]usageReportBucket, len(r.Series))
+	result := make([]usageReportBucket, 1+(span.to-start-1)/width)
 	for _, bucket := range r.Series {
-		byStart[bucket.Start/width*width] = bucket
+		index := bucket.Start/width - start/width
+		if index >= 0 && index < int64(len(result)) {
+			result[index] = bucket
+		}
 	}
-	var result []usageReportBucket
-	for ; start < span.to; start += width {
-		bucket := byStart[start]
-		bucket.Start = max(start, span.from)
-		bucket.End = min(start+width, span.to)
-		result = append(result, bucket)
+	for i := range result {
+		result[i].Start = max(start, span.from)
+		result[i].End = min(start+width, span.to)
+		start += width
 	}
 	return result
 }

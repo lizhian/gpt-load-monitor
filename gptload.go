@@ -175,46 +175,35 @@ func (a *app) updateFastMode(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 13*time.Second)
 	defer cancel()
 
+	var snap subscriptionSnapshot
+	source := "订阅额度"
+	if validated.Mode == fastModePolicyAlwaysOn || validated.Mode == fastModePolicyAlwaysOff {
+		source = "目标分组列表"
+		var groups upstreamModernGroups
+		groups, err = fetchUpstream[upstreamModernGroups](ctx, a.upstream, "/api/modern/groups")
+		snap.FastTargets = groups.fastModeTargets()
+	} else {
+		snap, err = a.upstream.loadSubscriptionSnapshot(ctx, a.now())
+	}
+
 	var status *fastModeStatus
 	var syncErrMsg string
-	if validated.Mode == fastModePolicyAlwaysOn || validated.Mode == fastModePolicyAlwaysOff {
-		targets, err := a.upstream.loadFastModeTargets(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("GPT-Load fast mode targets: %v", err)
-			}
-			syncErrMsg = "目标分组列表拉取失败，配置已保存，将于下轮定时任务重试。"
-			status = &fastModeStatus{
-				fastModeConfig: validated,
-				State:          fastModeStateUnknown,
-				Writable:       a.autoWeightEnabled,
-				Error:          "Fast 模式状态暂时无法更新。",
-			}
-		} else {
-			if err := a.upstream.syncFastModeTargets(ctx, targets, validated.Mode == fastModePolicyAlwaysOn); err != nil {
-				syncErrMsg = err.Error()
-			}
-			status = a.upstream.loadFastModeStatusForTargets(ctx, targets, validated, fastModeTotals{}, a.autoWeightEnabled)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("GPT-Load fast mode %s: %v", source, err)
+		}
+		syncErrMsg = source + "拉取失败，配置已保存，将于下轮定时任务重试。"
+		status = &fastModeStatus{
+			fastModeConfig: validated,
+			State:          fastModeStateUnknown,
+			Writable:       a.autoWeightEnabled,
+			Error:          "Fast 模式状态暂时无法更新。",
 		}
 	} else {
-		snap, err := a.upstream.loadSubscriptionSnapshot(ctx, a.now())
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("GPT-Load fast mode subscription snapshot: %v", err)
-			}
-			syncErrMsg = "订阅额度拉取失败，配置已保存，将于下轮定时任务重试。"
-			status = &fastModeStatus{
-				fastModeConfig: validated,
-				State:          fastModeStateUnknown,
-				Writable:       a.autoWeightEnabled,
-				Error:          "Fast 模式状态暂时无法更新。",
-			}
-		} else {
-			if err := a.upstream.syncFastMode(ctx, snap, validated); err != nil {
-				syncErrMsg = err.Error()
-			}
-			status = a.upstream.loadFastModeStatus(ctx, snap, validated, a.autoWeightEnabled)
+		if err := a.upstream.syncFastMode(ctx, snap, validated); err != nil {
+			syncErrMsg = err.Error()
 		}
+		status = a.upstream.loadFastModeStatus(ctx, snap, validated, a.autoWeightEnabled)
 	}
 	if a.adjuster != nil {
 		a.adjuster.recordFastModeError(syncErrMsg)
@@ -297,14 +286,11 @@ func doUpstream[T any](ctx context.Context, upstream upstream, method, path stri
 	if envelope.Code == nil || *envelope.Code != 0 {
 		return zero, errors.New("management API did not return success")
 	}
-	if method == http.MethodGet {
-		if envelope.Data == nil {
-			return zero, errors.New("management API did not return data")
-		}
-		return *envelope.Data, nil
-	}
 	if envelope.Data != nil {
 		return *envelope.Data, nil
+	}
+	if method == http.MethodGet {
+		return zero, errors.New("management API did not return data")
 	}
 	return zero, nil
 }

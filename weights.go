@@ -104,18 +104,15 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 		return err
 	}
 
-	var groupOrder []int64
-	membersByGroup := make(map[int64][]subscriptionCredentialLink)
-	for _, m := range snap.Memberships {
-		if _, exists := membersByGroup[m.GroupID]; !exists {
-			groupOrder = append(groupOrder, m.GroupID)
-		}
-		membersByGroup[m.GroupID] = append(membersByGroup[m.GroupID], m)
-	}
-
+	// Snapshot memberships are sorted by group, then credential.
 	var planned []plannedWeightUpdate
-	for _, groupID := range groupOrder {
-		members := membersByGroup[groupID]
+	for remaining := snap.Memberships; len(remaining) > 0; {
+		end := 1
+		for end < len(remaining) && remaining[end].GroupID == remaining[0].GroupID {
+			end++
+		}
+		members := remaining[:end]
+		remaining = remaining[end:]
 		targets := computeGroupTargetWeights(members, now)
 		for _, m := range members {
 			target, ok := targets[m.CredentialID]
