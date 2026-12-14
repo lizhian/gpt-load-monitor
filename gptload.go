@@ -428,6 +428,10 @@ func (w quotaWindow) remainingSafeQuota() (float64, bool) {
 }
 
 func (o *observation) remainingSafeQuota() (float64, bool) {
+	return o.minQuota(quotaWindow.remainingSafeQuota)
+}
+
+func (o *observation) minQuota(amount func(quotaWindow) (float64, bool)) (float64, bool) {
 	if o == nil || o.Snapshot == nil || len(o.Snapshot.Windows) == 0 {
 		return 0, false
 	}
@@ -438,22 +442,22 @@ func (o *observation) remainingSafeQuota() (float64, bool) {
 			break
 		}
 	}
-	var minSafe float64
+	var minimum float64
 	found := false
 	for _, w := range o.Snapshot.Windows {
 		if hasWeekly && !w.isWeeklyAccountPercent() {
 			continue
 		}
-		safe, ok := w.remainingSafeQuota()
+		value, ok := amount(w)
 		if !ok {
 			continue
 		}
-		if !found || safe < minSafe {
-			minSafe = safe
+		if !found || value < minimum {
+			minimum = value
 			found = true
 		}
 	}
-	return minSafe, found
+	return minimum, found
 }
 
 type usageData struct {

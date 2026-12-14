@@ -199,14 +199,23 @@ func (o *observation) nextQuotaResetIn(now time.Time) time.Duration {
 	return next
 }
 
+func (w quotaWindow) remainingCents() (float64, bool) {
+	if w.usageFetchFailed || w.EstimateUSD == nil || w.UsedUSD == nil {
+		return 0, false
+	}
+	return max(0, math.Round(*w.EstimateUSD*100)-math.Round(*w.UsedUSD*100)), true
+}
+
 func computeGroupTargetWeights(members []subscriptionCredentialLink, now time.Time) map[int64]int {
 	entries := make([]groupWeightEntry, 0, len(members))
+	allSafeZero := true
 	var hasNearReset bool
 	var maxUrgency time.Duration
 	var maxNearSafe float64
 	for _, member := range members {
 		resetIn := member.Observation.nextQuotaResetIn(now)
 		safe, known := member.Observation.remainingSafeQuota()
+		allSafeZero = allSafeZero && known && safe == 0
 		entries = append(entries, groupWeightEntry{credentialID: member.CredentialID, safeUSD: safe, safeKnown: known, resetIn: resetIn})
 		if resetIn > 0 && resetIn < nearQuotaReset {
 			hasNearReset = true
@@ -219,9 +228,15 @@ func computeGroupTargetWeights(members []subscriptionCredentialLink, now time.Ti
 
 	scores := make(map[int64]float64, len(entries))
 	var bestScore float64
-	for _, entry := range entries {
+	for i, entry := range entries {
 		score := entry.safeUSD
-		if hasNearReset {
+		if allSafeZero {
+			remaining, known := members[i].Observation.minQuota(quotaWindow.remainingCents)
+			if !known {
+				continue
+			}
+			score = remaining
+		} else if hasNearReset {
 			switch {
 			case entry.resetIn <= 0:
 				continue
@@ -241,14 +256,14 @@ func computeGroupTargetWeights(members []subscriptionCredentialLink, now time.Ti
 	}
 
 	minPositive := minAutoWeight
-	if hasNearReset {
+	if hasNearReset && !allSafeZero {
 		minPositive++
 	}
 	targets := make(map[int64]int, len(scores))
 	for credentialID, score := range scores {
 		weight := minAutoWeight
 		if score > 0 {
-			weight = max(minPositive, int(math.Round(score/bestScore*maxAutoWeight)))
+			weight = max(minPositive, int(math.Round(score*maxAutoWeight/bestScore)))
 		}
 		targets[credentialID] = weight
 	}

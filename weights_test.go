@@ -254,12 +254,12 @@ func TestWeightAdjusterGroupIsolationAndPagination(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/modern/groups/2/credentials":
 			seenPages = append(seenPages, "2:"+r.URL.Query().Get("page"))
 			fmt.Fprintf(w, `{"code":0,"data":{"observed_at_ms":%d,"pagination":{"page":1,"page_size":100,"total_items":2,"total_pages":1},"items":[
-				{"credential_id":21,"account":{"email":"q1@example.com"},"configured_status":"active","effective_status":"available","weight":%d,"observation":{"state":"fresh","observed_at_ms":%d,"snapshot":{"quota_windows":[{"id":"7d","unit":"percent","scope":"account","utilization":0.05,"window_seconds":604800,"reset_at_ms":%d}]}}},
-				{"credential_id":22,"account":{"email":"q2@example.com"},"configured_status":"active","effective_status":"available","weight":%d,"observation":{"state":"fresh","observed_at_ms":%d,"snapshot":{"quota_windows":[{"id":"7d","unit":"percent","scope":"account","utilization":0.05,"window_seconds":604800,"reset_at_ms":%d}]}}}
+				{"credential_id":21,"account":{"email":"q1@example.com"},"configured_status":"active","effective_status":"available","weight":%d,"observation":{"state":"fresh","observed_at_ms":%d,"snapshot":{"quota_windows":[{"id":"7d","unit":"percent","scope":"account","utilization":0.20,"window_seconds":604800,"reset_at_ms":%d}]}}},
+				{"credential_id":22,"account":{"email":"q2@example.com"},"configured_status":"active","effective_status":"available","weight":%d,"observation":{"state":"fresh","observed_at_ms":%d,"snapshot":{"quota_windows":[{"id":"7d","unit":"percent","scope":"account","utilization":0.20,"window_seconds":604800,"reset_at_ms":%d}]}}}
 			]}}`, now.UnixMilli(), weights[21], now.UnixMilli(), reset.UnixMilli(), weights[22], now.UnixMilli(), reset.UnixMilli())
 		case r.Method == http.MethodGet && r.URL.Path == "/api/usage":
 			// Group 1: cred 11 cost $20 (safe $27.20), cred 12 cost $10 (safe $13.60) -> 100, 50
-			// Group 2: cred 21 cost $100 (safe $136), cred 22 cost $20 (safe $27.20) -> 100, 20
+			// Group 2: both above the safe line, $400 and $80 remaining -> 100, 20
 			cost := map[string]string{
 				"11": "20000000000",
 				"12": "10000000000",
@@ -476,8 +476,39 @@ func TestWeightAdjusterBoundaryCases(t *testing.T) {
 			{id: 1, email: "a@e.com", cfgStatus: "active", effStatus: "available", weight: 50, costNano: "20000000000", windows: win7d(0.20)},
 			{id: 2, email: "b@e.com", cfgStatus: "active", effStatus: "available", weight: 80, costNano: "30000000000", windows: win7d(0.30)},
 		})
+		if got[1] != 100 || got[2] != 88 {
+			t.Fatalf("remaining $80 and $70 weights = %v, want 100 and 88", got)
+		}
+	})
+
+	t.Run("zero_safe_ignores_reset_priority", func(t *testing.T) {
+		got := runScenario(t, []credSpec{
+			{id: 1, email: "a@e.com", cfgStatus: "active", effStatus: "available", weight: 50, costNano: "20000000000", windows: win7d(0.20)},
+			{id: 2, email: "b@e.com", cfgStatus: "active", effStatus: "available", weight: 50, costNano: "10000000000", windows: win5h(0.20)},
+			{id: 3, email: "c@e.com", cfgStatus: "active", effStatus: "available", weight: 50, costNano: "99000000000", windows: win7d(0.99)},
+		})
+		if got[1] != 100 || got[2] != 50 || got[3] != 5 {
+			t.Fatalf("remaining $80, $40 and $1 weights = %v, want 100, 50 and 5", got)
+		}
+	})
+
+	t.Run("all_exhausted", func(t *testing.T) {
+		got := runScenario(t, []credSpec{
+			{id: 1, email: "a@e.com", cfgStatus: "active", effStatus: "available", weight: 50, costNano: "20000000000", windows: win7d(1)},
+			{id: 2, email: "b@e.com", cfgStatus: "active", effStatus: "available", weight: 80, costNano: "30000000000", windows: win7d(1)},
+		})
 		if got[1] != 5 || got[2] != 5 {
-			t.Fatalf("all over safe line weights = %v, want both 5", got)
+			t.Fatalf("exhausted weights = %v, want both 5", got)
+		}
+	})
+
+	t.Run("unknown_safe_blocks_fallback", func(t *testing.T) {
+		got := runScenario(t, []credSpec{
+			{id: 1, email: "a@e.com", cfgStatus: "active", effStatus: "available", weight: 50, costNano: "20000000000", windows: win7d(0.20)},
+			{id: 2, email: "b@e.com", cfgStatus: "active", effStatus: "available", weight: 80, costNano: "0", windows: win7d(0)},
+		})
+		if got[1] != 5 || got[2] != 80 {
+			t.Fatalf("unknown quota weights = %v, want 5 and 80", got)
 		}
 	})
 
@@ -491,8 +522,8 @@ func TestWeightAdjusterBoundaryCases(t *testing.T) {
 		over := runScenario(t, []credSpec{
 			{id: 1, email: "a@e.com", cfgStatus: "active", effStatus: "available", weight: 50, costNano: "20000000000", windows: win7d(0.20)},
 		})
-		if over[1] != 5 {
-			t.Fatalf("single over safe line weight = %d, want 5", over[1])
+		if over[1] != 100 {
+			t.Fatalf("single over safe line weight = %d, want 100", over[1])
 		}
 	})
 
