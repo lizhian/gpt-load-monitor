@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -75,9 +76,12 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 				return
 			}
 			data = `{"items":[
-				{"upstream_model":"model-a","client_model":"private-detail","duration_ms":1000,"output_tokens":"50"},
+				{"upstream_model":"model-a","client_model":"alias","masked_key":"private-detail","duration_ms":1000,"output_tokens":"50"},
 				{"upstream_model":"model-a","duration_ms":2000,"output_tokens":"200"},
-				{"upstream_model":"model-a","duration_ms":0,"output_tokens":"100"},
+				{"upstream_model":"model-c","client_model":"alias","duration_ms":1000,"output_tokens":"10"},
+				{"upstream_model":"model-c","client_model":"model-c","duration_ms":1000,"output_tokens":"10"},
+				{"upstream_model":"model-c","client_model":"alias","duration_ms":1000,"output_tokens":"10"},
+				{"upstream_model":"model-a","client_model":"invalid","duration_ms":0,"output_tokens":"100"},
 				{"upstream_model":"model-b","duration_ms":1000,"output_tokens":"invalid"},
 				{"upstream_model":"model-b","duration_ms":1000,"output_tokens":"0"}
 			]}`
@@ -212,11 +216,20 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 				t.Fatalf("range %q lost model rankings: %+v", tc.period, models)
 			}
 			if tc.hours == 6 {
+				if data.ModelRoutes != nil {
+					t.Errorf("expected unavailable routes, got %+v", data.ModelRoutes)
+				}
 				if models[0].OutputTokensPerSecond != nil || models[0].SpeedSamples != 0 {
 					t.Errorf("range %q produced speed when logs were unavailable: %+v", tc.period, models[0])
 				}
-			} else if speed := models[0].OutputTokensPerSecond; speed == nil || *speed != 75 || models[0].SpeedSamples != 2 {
-				t.Errorf("range %q expected 75 tokens/s from two samples: %+v", tc.period, models[0])
+			} else {
+				want := []modelRoute{{"alias", "model-a", 1}, {"alias", "model-c", 2}, {"model-c", "model-c", 1}}
+				if !slices.Equal(data.ModelRoutes, want) {
+					t.Errorf("range %q routes: %+v, want %+v", tc.period, data.ModelRoutes, want)
+				}
+				if speed := models[0].OutputTokensPerSecond; speed == nil || *speed != 75 || models[0].SpeedSamples != 2 {
+					t.Errorf("range %q expected 75 tokens/s from two samples: %+v", tc.period, models[0])
+				}
 			}
 			if models[1].OutputTokensPerSecond != nil || models[1].SpeedSamples != 0 {
 				t.Errorf("range %q produced speed for a model without valid samples: %+v", tc.period, models[1])

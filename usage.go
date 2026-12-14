@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -158,8 +159,15 @@ func (u upstream) readUsageSummary(ctx context.Context, span usageSpan, filters 
 	return report.Summary, err
 }
 
-func (u upstream) loadModelSpeeds(ctx context.Context, span usageSpan, models []modelRanking) error {
-	if len(models) == 0 || span.to <= span.from {
+type modelRoute struct {
+	Client   string `json:"client_model"`
+	Upstream string `json:"upstream_model"`
+	Requests int    `json:"request_count"`
+}
+
+func (u upstream) loadModelSamples(ctx context.Context, span usageSpan, usage *usageData) error {
+	if span.to <= span.from {
+		usage.ModelRoutes = []modelRoute{}
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -177,6 +185,7 @@ func (u upstream) loadModelSpeeds(ctx context.Context, span usageSpan, models []
 	}
 	logs, err := fetchUpstream[struct {
 		Items []struct {
+			Client       string `json:"client_model"`
 			Model        string `json:"upstream_model"`
 			OutputTokens string `json:"output_tokens"`
 			DurationMs   int64  `json:"duration_ms"`
@@ -190,6 +199,8 @@ func (u upstream) loadModelSpeeds(ctx context.Context, span usageSpan, models []
 		count int64
 	}
 	samples := make(map[string]sample)
+	routeIndex := make(map[[2]string]int)
+	usage.ModelRoutes = []modelRoute{}
 	for _, row := range logs.Items {
 		tokens, err := strconv.ParseInt(row.OutputTokens, 10, 64)
 		if err != nil || tokens <= 0 || row.DurationMs <= 0 || row.Model == "" {
@@ -199,7 +210,19 @@ func (u upstream) loadModelSpeeds(ctx context.Context, span usageSpan, models []
 		speed.total += float64(tokens) * 1000 / float64(row.DurationMs)
 		speed.count++
 		samples[row.Model] = speed
+		client, upstream := strings.TrimSpace(row.Client), strings.TrimSpace(row.Model)
+		if client == "" || upstream == "" {
+			continue
+		}
+		key := [2]string{client, upstream}
+		if i, ok := routeIndex[key]; ok {
+			usage.ModelRoutes[i].Requests++
+		} else {
+			routeIndex[key] = len(usage.ModelRoutes)
+			usage.ModelRoutes = append(usage.ModelRoutes, modelRoute{client, upstream, 1})
+		}
 	}
+	models := usage.Rankings.Models
 	for i, model := range models {
 		speed := samples[model.Model]
 		models[i].OutputTokensPerSecond = divided(speed.total, speed.count)

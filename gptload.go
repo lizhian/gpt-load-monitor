@@ -95,8 +95,8 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		<-healthReady
 		usage := data.dashboardUsage(rangeValue, span, response.Health.Data)
-		if err := a.upstream.loadModelSpeeds(ctx, span, usage.Rankings.Models); err != nil && ctx.Err() == nil {
-			log.Printf("GPT-Load model speeds: %v", err)
+		if err := a.upstream.loadModelSamples(ctx, span, &usage); err != nil && ctx.Err() == nil {
+			log.Printf("GPT-Load model samples: %v", err)
 		}
 		response.Usage = section[usageData]{Data: &usage, UpdatedAt: time.Now().UnixMilli()}
 	})
@@ -466,8 +466,9 @@ type usageData struct {
 		usageSummary
 		InputTokens int64 `json:"input_tokens"`
 	} `json:"summary"`
-	Series   []usageBucket `json:"series"`
-	Rankings struct {
+	Series      []usageBucket `json:"series"`
+	ModelRoutes []modelRoute  `json:"model_routes"`
+	Rankings    struct {
 		Models []modelRanking `json:"models"`
 		Groups []groupRanking `json:"groups"`
 	} `json:"rankings"`

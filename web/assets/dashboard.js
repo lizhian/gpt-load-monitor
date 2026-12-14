@@ -590,6 +590,7 @@
     const usageBadge = byId("usage-range-badge");
     const accessKeysBadge = byId("access-keys-range-badge");
     if (usageBadge) usageBadge.textContent = label;
+    byId("routes-range-badge").textContent = label;
     if (accessKeysBadge) accessKeysBadge.textContent = label;
   }
 
@@ -1105,6 +1106,66 @@
     // Rankings
     const rankings = data && data.rankings && typeof data.rankings === "object" ? data.rankings : null;
     renderRankings(rankings, Boolean(data), Boolean(usageState.error));
+    renderModelRoutes(usageState);
+  }
+
+  function renderModelRoutes({ data, error }) {
+    const routes = data?.model_routes;
+    const groups = byId("route-groups");
+    const empty = byId("routes-empty");
+    const meta = byId("routes-meta");
+    clearChildren(groups);
+    meta.textContent = "";
+    byId("model-routes").hidden = !routes?.length;
+    empty.hidden = Boolean(routes?.length);
+    if (!routes?.length) {
+      if (!data && state.isLoading && !error) empty.textContent = "正在加载模型路由…";
+      else empty.textContent = routes ? "所选时段暂无有效路由样本" : "模型路由暂时无法获取";
+      return;
+    }
+
+    const targets = new Map();
+    let total = 0;
+    for (const route of routes) {
+      const name = route.upstream_model;
+      if (!targets.has(name)) targets.set(name, { name, count: 0, sources: [] });
+      const target = targets.get(name);
+      target.sources.push(route);
+      target.count += route.request_count;
+      total += route.request_count;
+    }
+    meta.textContent = (error ? "更新失败，保留上次数据 · " : "") + `最近 ${total} 条有效样本 · 占全部样本比例`;
+
+    for (const target of [...targets.values()].sort((a, b) => b.count - a.count)) {
+      const sources = createEl("div", { className: "route-sources" });
+      const lines = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      lines.setAttribute("aria-hidden", "true");
+      lines.setAttribute("preserveAspectRatio", "none");
+      lines.setAttribute("viewBox", `0 0 100 ${target.sources.length * 2}`);
+      target.sources.sort((a, b) => b.request_count - a.request_count);
+      target.sources.forEach((route, index) => {
+        sources.appendChild(createEl("div", { className: "route-node" }, [
+          createEl("span", { text: route.client_model }),
+          createEl("span", { className: "section-meta", text: `${route.request_count} 次 · ${formatPercent(route.request_count / total)}` }),
+        ]));
+        // Equal-height rows put each source at an odd y and the target at the midpoint.
+        const y = index * 2 + 1;
+        const mid = target.sources.length;
+        const path = document.createElementNS(lines.namespaceURI, "path");
+        path.setAttribute("d", `M0 ${y} C45 ${y} 55 ${mid} 100 ${mid}`);
+        lines.appendChild(path);
+      });
+      groups.appendChild(createEl("div", {
+        className: "route-group",
+        attrs: { role: "group", "aria-label": `路由至 ${target.name}` },
+      }, [
+        sources, lines,
+        createEl("div", { className: "route-node route-target" }, [
+          createEl("span", { text: target.name }),
+          createEl("span", { className: "section-meta", text: `合计 ${target.count} 次` }),
+        ]),
+      ]));
+    }
   }
 
   function renderBucketTable(series, range, granularity) {
