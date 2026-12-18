@@ -28,12 +28,13 @@ type section[T any] struct {
 }
 
 type dashboardResponse struct {
-	Health       section[healthData]      `json:"health"`
-	Concurrency  section[concurrencyData] `json:"concurrency"`
-	Quota        section[quotaData]       `json:"quota"`
-	Usage        section[usageData]       `json:"usage"`
-	AccessKeys   section[accessKeyData]   `json:"access_keys"`
-	WeightAdjust *weightAdjustStatus      `json:"weight_adjust,omitempty"`
+	Health            section[healthData]      `json:"health"`
+	Concurrency       section[concurrencyData] `json:"concurrency"`
+	Quota             section[quotaData]       `json:"quota"`
+	Usage             section[usageData]       `json:"usage"`
+	AccessKeys        section[accessKeyData]   `json:"access_keys"`
+	WeightAdjust      *weightAdjustStatus      `json:"weight_adjust,omitempty"`
+	ResetCreditPolicy *resetCreditPolicyStatus `json:"reset_credit_policy,omitempty"`
 }
 
 func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +119,8 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 		status := a.adjuster.Status()
 		response.WeightAdjust = &status
 	}
+	status := a.resetCredits.store.Status(a.autoWeightEnabled)
+	response.ResetCreditPolicy = &status
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -244,6 +247,22 @@ func (u upstream) updateCredentialWeight(ctx context.Context, groupID, credentia
 }
 
 func doUpstream[T any](ctx context.Context, upstream upstream, method, path string, payload any) (T, error) {
+	return doUpstreamWithKey[T](ctx, upstream, method, path, payload, "")
+}
+
+type upstreamAPIError struct {
+	status                   int
+	code, errorCode, message string
+}
+
+func (e *upstreamAPIError) Error() string {
+	if e.status != http.StatusOK {
+		return fmt.Sprintf("HTTP %d", e.status)
+	}
+	return "management API did not return success"
+}
+
+func doUpstreamWithKey[T any](ctx context.Context, upstream upstream, method, path string, payload any, key string) (T, error) {
 	var zero T
 	select {
 	case upstream.slots <- struct{}{}:
@@ -268,23 +287,31 @@ func doUpstream[T any](ctx context.Context, upstream upstream, method, path stri
 	if payload != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
 	response, err := upstream.client.Do(request)
 	if err != nil {
 		return zero, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return zero, fmt.Errorf("HTTP %d", response.StatusCode)
-	}
 	var envelope struct {
-		Code *int `json:"code"`
-		Data *T   `json:"data"`
+		Code      any    `json:"code"`
+		ErrorCode string `json:"error_code"`
+		Message   string `json:"message"`
+		Data      *T     `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&envelope); err != nil {
+	decoder := json.NewDecoder(io.LimitReader(response.Body, 4<<20))
+	decoder.UseNumber()
+	err = decoder.Decode(&envelope)
+	if err != nil && response.StatusCode == http.StatusOK {
 		return zero, errors.New("invalid management API response")
 	}
-	if envelope.Code == nil || *envelope.Code != 0 {
-		return zero, errors.New("management API did not return success")
+	if response.StatusCode != http.StatusOK || envelope.Code != json.Number("0") || envelope.ErrorCode != "" {
+		code, _ := envelope.Code.(string)
+		return zero, &upstreamAPIError{
+			status: response.StatusCode, code: code, errorCode: envelope.ErrorCode, message: envelope.Message,
+		}
 	}
 	if envelope.Data != nil {
 		return *envelope.Data, nil
@@ -385,6 +412,7 @@ type observationSnapshot struct {
 type quotaWindow struct {
 	ID               string   `json:"id"`
 	Label            string   `json:"label"`
+	LabelKey         string   `json:"label_key,omitempty"`
 	Scope            string   `json:"scope"`
 	Unit             string   `json:"unit"`
 	Used             *float64 `json:"used,omitempty"`

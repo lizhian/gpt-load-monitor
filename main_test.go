@@ -40,7 +40,7 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 			]}`
 		case "/api/modern/groups/1/credentials":
 			data = `{"observed_at_ms":1763880840000,"pagination":{"page":1,"page_size":100,"total_items":4,"total_pages":1},"items":[
-				{"credential_id":5,"name":" 中文测试号 ","configured_status":"active","effective_status":"available","weight":80,"account":{"email":"a@example.net","email_mask":"a***z@example.net"}},
+				{"credential_id":5,"name":" 中文测试号 ","auth_state":"ready","observation":{"state":"fresh","last_attempt_at_ms":123,"last_error_code":"private-detail","snapshot":{"reset_credits":[{"expires_at_ms":456}],"quota_windows":[{"label_key":"weekly"}]}},"configured_status":"active","effective_status":"available","weight":80,"account":{"email":"a@example.net","email_mask":"a***z@example.net"}},
 				{"credential_id":6,"name":" ","configured_status":"active","effective_status":"available","weight":50,"account":{"email":"private-user@example.com","email_mask":"p***r@example.com"}},
 				{"credential_id":7,"configured_status":"active","effective_status":"available","weight":25,"account":{"email":"private-detail"}},
 				{"credential_id":8,"name":"停用账号","configured_status":"disabled","effective_status":"disabled","weight":10,"account":{"email":"disabled@example.com","email_mask":"d***d@example.com"}}
@@ -154,14 +154,15 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 				t.Errorf("range %s response missing %q", tc.period, want)
 			}
 		}
-		for _, private := range []string{"private-detail", upstreamKey, "中文测试号", "private-user@example.com", "a***z@example.net", "a@example.net", "disabled@example.com", "disabled-group@example.com", "停用账号", "停用分组账号"} {
+		for _, private := range []string{"auth_state", "last_attempt_at_ms", "last_error_code", "expires_at_ms", "label_key", "private-detail", upstreamKey, "中文测试号", "private-user@example.com", "a***z@example.net", "a@example.net", "disabled@example.com", "disabled-group@example.com", "停用账号", "停用分组账号"} {
 			if strings.Contains(body, private) {
 				t.Errorf("range %s exposed data outside the dashboard projection (%q)", tc.period, private)
 			}
 		}
 		if tc.period == "" {
 			var result struct {
-				Quota section[struct {
+				Policy *resetCreditPolicyStatus `json:"reset_credit_policy"`
+				Quota  section[struct {
 					Items []struct {
 						Credential subscriptionCredential `json:"credential"`
 					} `json:"items"`
@@ -169,6 +170,9 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
+			}
+			if result.Policy == nil || result.Policy.Writable || result.Policy.resetCreditPolicy != defaultResetCreditPolicy() {
+				t.Fatalf("dashboard reset credit policy = %+v", result.Policy)
 			}
 			if result.Quota.Data == nil || len(result.Quota.Data.Items) != 3 {
 				t.Fatalf("dashboard should contain three active quota items, got %v", result.Quota.Data)

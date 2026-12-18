@@ -55,10 +55,22 @@
       quota: { data: null, updatedAtMs: null, error: null },
     },
     weightAdjust: null,
+    resetCreditPolicy: null,
+    resetCreditPolicyVersion: 0,
     fastModeForm: {
       mode: "auto",
       threshold: "100",
       creditThreshold: "1",
+      dirty: false,
+      saving: false,
+      syncError: null,
+    },
+    resetCreditForm: {
+      quotaEnabled: false,
+      expiryEnabled: false,
+      window: "weekly",
+      percent: "1",
+      minutes: "10",
       dirty: false,
       saving: false,
       syncError: null,
@@ -628,6 +640,8 @@
       (state.sections.quota.data && state.sections.quota.data.fast_mode && state.sections.quota.data.fast_mode.error) ||
       (state.weightAdjust && (state.weightAdjust.error || state.weightAdjust.fast_mode_error)) ||
       state.fastModeForm.syncError ||
+      (state.resetCreditPolicy && state.resetCreditPolicy.error) ||
+      state.resetCreditForm.syncError ||
       activeUsage.error ||
       activeAccessKeys.error
     );
@@ -1422,6 +1436,151 @@
     controlsEl.hidden = false;
   }
 
+  function computeResetCreditMode(quotaEnabled, expiryEnabled) {
+    if (quotaEnabled && expiryEnabled) return "either";
+    if (quotaEnabled) return "quota";
+    if (expiryEnabled) return "expiry";
+    return "manual";
+  }
+
+  function formatResetCreditWindowLabel(windowValue) {
+    if (windowValue === "five_hour") return "5 小时额度";
+    if (windowValue === "both") return "任一额度";
+    return "周额度";
+  }
+
+  function formatFastStrategyBrief(fastMode) {
+    if (!fastMode || typeof fastMode !== "object") return "";
+    if (fastMode.mode === "reset_credits") {
+      return `Fast：重置卡自动（≥ ${fastMode.reset_credit_threshold ?? 1} 张）`;
+    }
+    if (fastMode.mode === "always_on") return "Fast：始终开启";
+    if (fastMode.mode === "always_off") return "Fast：始终关闭";
+    const threshold = toFiniteNum(fastMode.threshold_usd);
+    return `Fast：安全额度自动（${threshold !== null ? formatUsdFixed2(threshold) : "$100.00"}）`;
+  }
+
+  function formatResetCreditBrief(policy) {
+    if (!policy || typeof policy !== "object") return "";
+    const mode = policy.mode;
+    const pausedSuffix = policy.writable === false ? "（已暂停，只读）" : "";
+    if (mode === "quota") {
+      return `重置卡：自动（${formatResetCreditWindowLabel(policy.window)} ≤ ${policy.percent ?? 1}%）${pausedSuffix}`;
+    }
+    if (mode === "expiry") {
+      return `重置卡：自动（到期前 ${policy.minutes ?? 10} 分钟）${pausedSuffix}`;
+    }
+    if (mode === "either") {
+      return `重置卡：自动（${formatResetCreditWindowLabel(policy.window)} ≤ ${policy.percent ?? 1}% / 到期前 ${policy.minutes ?? 10} 分钟）${pausedSuffix}`;
+    }
+    return "重置卡：手动";
+  }
+
+  function renderStrategyAccordionSummary(fastMode, resetPolicy) {
+    const accordionEl = byId("quota-strategy-accordion");
+    const summaryEl = byId("quota-strategy-summary");
+    if (!accordionEl) return;
+    const hasFast = Boolean(fastMode && typeof fastMode === "object");
+    const hasReset = Boolean(resetPolicy && typeof resetPolicy === "object");
+    accordionEl.hidden = !hasFast && !hasReset;
+    if (!summaryEl) return;
+    const parts = [];
+    const fastBrief = formatFastStrategyBrief(fastMode);
+    if (fastBrief) parts.push(fastBrief);
+    const resetBrief = formatResetCreditBrief(resetPolicy);
+    if (resetBrief) parts.push(resetBrief);
+    summaryEl.textContent = parts.length > 0 ? parts.join(" · ") : "等待配置";
+  }
+
+  function renderResetCreditControls(policy) {
+    const controlsEl = byId("quota-reset-credit-controls");
+    if (!controlsEl) return;
+    if (!policy || typeof policy !== "object") {
+      controlsEl.hidden = true;
+      return;
+    }
+    if (!state.resetCreditForm.dirty && !state.resetCreditForm.saving) {
+      const mode = policy.mode;
+      state.resetCreditForm.quotaEnabled = mode === "quota" || mode === "either";
+      state.resetCreditForm.expiryEnabled = mode === "expiry" || mode === "either";
+      state.resetCreditForm.window = ["weekly", "five_hour", "both"].includes(policy.window) ? policy.window : "weekly";
+      state.resetCreditForm.percent = String(toFiniteNum(policy.percent) ?? 1);
+      state.resetCreditForm.minutes = String(toFiniteNum(policy.minutes) ?? 10);
+    }
+
+    const writable = policy.writable !== false;
+    const disabled = !writable || state.resetCreditForm.saving;
+    const quotaEnabled = state.resetCreditForm.quotaEnabled;
+    const expiryEnabled = state.resetCreditForm.expiryEnabled;
+    const isAuto = quotaEnabled || expiryEnabled;
+
+    for (const item of controlsEl.querySelectorAll("[data-reset-mode-indicator]")) {
+      const active = (item.dataset.resetModeIndicator === "auto") === isAuto;
+      item.dataset.active = String(active);
+    }
+    const modeStatusEl = byId("reset-credit-mode-status");
+    if (modeStatusEl) {
+      modeStatusEl.textContent = isAuto ? "当前模式：自动" : "当前模式：手动";
+    }
+
+    const quotaToggleEl = byId("reset-credit-quota-toggle");
+    const expiryToggleEl = byId("reset-credit-expiry-toggle");
+    const quotaFieldsEl = byId("reset-credit-quota-fields");
+    const expiryFieldsEl = byId("reset-credit-expiry-fields");
+    const percentInputEl = byId("reset-credit-percent-input");
+    const minutesInputEl = byId("reset-credit-minutes-input");
+    const applyBtnEl = byId("reset-credit-apply-btn");
+    const hintEl = byId("reset-credit-control-hint");
+
+    if (quotaToggleEl) {
+      quotaToggleEl.checked = quotaEnabled;
+      quotaToggleEl.disabled = disabled;
+    }
+    if (expiryToggleEl) {
+      expiryToggleEl.checked = expiryEnabled;
+      expiryToggleEl.disabled = disabled;
+    }
+    if (quotaFieldsEl) {
+      quotaFieldsEl.hidden = !quotaEnabled;
+    }
+    if (expiryFieldsEl) {
+      expiryFieldsEl.hidden = !expiryEnabled;
+    }
+    for (const btn of controlsEl.querySelectorAll("[data-reset-window]")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.resetWindow === state.resetCreditForm.window));
+      btn.disabled = disabled || !quotaEnabled;
+    }
+    if (percentInputEl) {
+      if (percentInputEl.value !== state.resetCreditForm.percent) {
+        percentInputEl.value = state.resetCreditForm.percent;
+      }
+      percentInputEl.disabled = disabled || !quotaEnabled;
+    }
+    if (minutesInputEl) {
+      if (minutesInputEl.value !== state.resetCreditForm.minutes) {
+        minutesInputEl.value = state.resetCreditForm.minutes;
+      }
+      minutesInputEl.disabled = disabled || !expiryEnabled;
+    }
+    if (applyBtnEl) {
+      applyBtnEl.disabled = disabled;
+      applyBtnEl.textContent = state.resetCreditForm.saving ? "应用中…" : "应用";
+    }
+    if (hintEl) {
+      if (!writable) {
+        hintEl.textContent = "只读模式（AUTO_WEIGHT_ENABLED=false）";
+        hintEl.hidden = false;
+      } else if (state.resetCreditForm.dirty) {
+        hintEl.textContent = "未应用";
+        hintEl.hidden = false;
+      } else {
+        hintEl.textContent = "";
+        hintEl.hidden = true;
+      }
+    }
+    controlsEl.hidden = false;
+  }
+
   function renderQuotaSection() {
     const quotaState = state.sections.quota;
     const sectionEl = byId("section-quota");
@@ -1450,8 +1609,11 @@
 
     const data = quotaState.data;
     const fm = data && data.fast_mode && typeof data.fast_mode === "object" ? data.fast_mode : null;
+    const rc = state.resetCreditPolicy && typeof state.resetCreditPolicy === "object" ? state.resetCreditPolicy : null;
     renderFastModeBadge(fm);
     renderFastModeControls(fm);
+    renderResetCreditControls(rc);
+    renderStrategyAccordionSummary(fm, rc);
     const fmErrors = [];
     if (fm && fm.error) {
       fmErrors.push(String(fm.error));
@@ -1469,6 +1631,21 @@
     setAlert(
       byId("quota-fast-mode-error"),
       fmErrors.length > 0 ? fmErrors.join("；") : null
+    );
+    const rcErrors = [];
+    const rcSyncErr = state.resetCreditForm.syncError;
+    if (rcSyncErr) {
+      rcErrors.push(rcSyncErr);
+    }
+    if (rc && rc.error) {
+      const rcBgMsg = `自动使用重置卡异常：${rc.error}`;
+      if (rcSyncErr !== rc.error && rcSyncErr !== rcBgMsg) {
+        rcErrors.push(rcBgMsg);
+      }
+    }
+    setAlert(
+      byId("quota-reset-credit-error"),
+      rcErrors.length > 0 ? rcErrors.join("；") : null
     );
     const items = data && Array.isArray(data.items) ? data.items : [];
 
@@ -2860,6 +3037,7 @@
     const controller = new AbortController();
     state.abortController = controller;
     const seq = ++state.requestSeq;
+    const policyVersionAtStart = state.resetCreditPolicyVersion;
     let refreshModelCache = false;
 
     state.isLoading = true;
@@ -2899,6 +3077,10 @@
       applySectionPayload(state.sections.concurrency, body.concurrency, nowMs);
       applySectionPayload(state.sections.quota, body.quota, nowMs);
       state.weightAdjust = body.weight_adjust && typeof body.weight_adjust === "object" ? body.weight_adjust : null;
+      if (policyVersionAtStart === state.resetCreditPolicyVersion) {
+        state.resetCreditPolicy = body.reset_credit_policy && typeof body.reset_credit_policy === "object" ? body.reset_credit_policy : null;
+        state.resetCreditForm.syncError = null;
+      }
       state.fastModeForm.syncError = null;
 
       expireCalendarCache(requestedRange);
@@ -3019,6 +3201,85 @@
       state.fastModeForm.syncError = err && err.message ? err.message : "保存 Fast 模式配置失败。";
     } finally {
       state.fastModeForm.saving = false;
+      renderTopStatus();
+      renderQuotaSection();
+    }
+  }
+
+  async function submitResetCreditPolicy() {
+    if (state.resetCreditForm.saving) return;
+    const quotaEnabled = state.resetCreditForm.quotaEnabled;
+    const expiryEnabled = state.resetCreditForm.expiryEnabled;
+    const mode = computeResetCreditMode(quotaEnabled, expiryEnabled);
+    const payload = { mode };
+
+    if (quotaEnabled) {
+      const rawPercent = String(state.resetCreditForm.percent || "").trim();
+      const percent = /^\d+$/.test(rawPercent) ? Number(rawPercent) : NaN;
+      if (!Number.isSafeInteger(percent) || percent < 0 || percent > 99) {
+        state.resetCreditForm.syncError = "剩余百分比阈值必须为 0 到 99 之间的整数。";
+        renderTopStatus();
+        renderQuotaSection();
+        return;
+      }
+      payload.window = state.resetCreditForm.window;
+      payload.percent = percent;
+    }
+
+    if (expiryEnabled) {
+      const rawMinutes = String(state.resetCreditForm.minutes || "").trim();
+      const minutes = /^\d+$/.test(rawMinutes) ? Number(rawMinutes) : NaN;
+      if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 153722867) {
+        state.resetCreditForm.syncError = "到期倒计时阈值必须为 1 到 153722867 之间的正整数分钟。";
+        renderTopStatus();
+        renderQuotaSection();
+        return;
+      }
+      payload.minutes = minutes;
+    }
+
+    state.resetCreditForm.saving = true;
+    state.resetCreditForm.syncError = null;
+    renderQuotaSection();
+
+    try {
+      const response = await fetch("/api/reset-credit-policy", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      if (response.status === 401) {
+        window.location.assign("/");
+        return;
+      }
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (_err) {
+        body = null;
+      }
+      if (!response.ok) {
+        throw new Error(
+          body && body.error
+            ? String(body.error)
+            : `保存重置卡使用策略失败（HTTP ${response.status}）`
+        );
+      }
+
+      state.resetCreditForm.dirty = false;
+      state.resetCreditPolicyVersion += 1;
+      state.resetCreditForm.syncError = body && body.sync_error ? String(body.sync_error) : null;
+      if (body && body.reset_credit_policy && typeof body.reset_credit_policy === "object") {
+        state.resetCreditPolicy = { ...body.reset_credit_policy };
+      }
+    } catch (err) {
+      state.resetCreditForm.syncError = err && err.message ? err.message : "保存重置卡使用策略失败。";
+    } finally {
+      state.resetCreditForm.saving = false;
       renderTopStatus();
       renderQuotaSection();
     }
@@ -3207,6 +3468,65 @@
       fastModeFormEl.addEventListener("submit", function (ev) {
         ev.preventDefault();
         submitFastModeConfig();
+      });
+    }
+
+    const resetCreditFormEl = byId("quota-reset-credit-controls");
+    if (resetCreditFormEl) {
+      resetCreditFormEl.addEventListener("click", function (ev) {
+        const winBtn = ev.target && typeof ev.target.closest === "function"
+          ? ev.target.closest("button[data-reset-window]")
+          : null;
+        if (winBtn && !winBtn.disabled) {
+          const nextWindow = winBtn.dataset.resetWindow;
+          if (nextWindow && state.resetCreditForm.window !== nextWindow) {
+            state.resetCreditForm.window = nextWindow;
+            state.resetCreditForm.dirty = true;
+            state.resetCreditForm.syncError = null;
+            renderQuotaSection();
+          }
+        }
+      });
+
+      const quotaToggleEl = byId("reset-credit-quota-toggle");
+      if (quotaToggleEl) {
+        quotaToggleEl.addEventListener("change", function () {
+          state.resetCreditForm.quotaEnabled = quotaToggleEl.checked;
+          state.resetCreditForm.dirty = true;
+          state.resetCreditForm.syncError = null;
+          renderQuotaSection();
+        });
+      }
+
+      const expiryToggleEl = byId("reset-credit-expiry-toggle");
+      if (expiryToggleEl) {
+        expiryToggleEl.addEventListener("change", function () {
+          state.resetCreditForm.expiryEnabled = expiryToggleEl.checked;
+          state.resetCreditForm.dirty = true;
+          state.resetCreditForm.syncError = null;
+          renderQuotaSection();
+        });
+      }
+
+      for (const [id, field] of [["reset-credit-percent-input", "percent"], ["reset-credit-minutes-input", "minutes"]]) {
+        const input = byId(id);
+        if (!input) continue;
+        input.addEventListener("input", function () {
+          state.resetCreditForm[field] = input.value;
+          state.resetCreditForm.dirty = true;
+          state.resetCreditForm.syncError = null;
+          const writable = !(state.resetCreditPolicy && state.resetCreditPolicy.writable === false);
+          const hintEl = byId("reset-credit-control-hint");
+          if (hintEl && writable) {
+            hintEl.textContent = "未应用";
+            hintEl.hidden = false;
+          }
+        });
+      }
+
+      resetCreditFormEl.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        submitResetCreditPolicy();
       });
     }
     byId("topbar-range-select").addEventListener("change", (event) => {

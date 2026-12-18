@@ -73,6 +73,7 @@ type upstreamCredential struct {
 	ID               int64  `json:"credential_id"`
 	Name             string `json:"name"`
 	ConfiguredStatus string `json:"configured_status"`
+	AuthState        string `json:"auth_state"`
 	EffectiveStatus  string `json:"effective_status"`
 	Weight           *int   `json:"weight"`
 	WeightManual     *int   `json:"weight_manual"`
@@ -83,18 +84,25 @@ type upstreamCredential struct {
 	Observation *upstreamObservation `json:"observation"`
 }
 
+type upstreamResetCredit struct {
+	ExpiresAtMS *int64 `json:"expires_at_ms,omitempty"`
+}
+
 type upstreamObservation struct {
-	State      string `json:"state"`
-	ObservedAt int64  `json:"observed_at_ms"`
-	Snapshot   *struct {
+	LastAttemptAt *int64 `json:"last_attempt_at_ms"`
+	LastErrorCode string `json:"last_error_code"`
+	State         string `json:"state"`
+	ObservedAt    int64  `json:"observed_at_ms"`
+	Snapshot      *struct {
 		Plan *struct {
 			Name string `json:"name"`
 		} `json:"plan_summary"`
 		Account *struct {
 			Email string `json:"email"`
 		} `json:"account_summary"`
-		Windows               []quotaWindow `json:"quota_windows"`
-		ResetCreditsAvailable *int64        `json:"reset_credits_available"`
+		Windows               []quotaWindow         `json:"quota_windows"`
+		ResetCreditsAvailable *int64                `json:"reset_credits_available"`
+		ResetCredits          []upstreamResetCredit `json:"reset_credits"`
 	} `json:"snapshot"`
 }
 
@@ -455,7 +463,10 @@ func sanitizeObservation(src *upstreamObservation) *observation {
 		}
 		if len(src.Snapshot.Windows) > 0 {
 			snap.Windows = make([]quotaWindow, len(src.Snapshot.Windows))
-			copy(snap.Windows, src.Snapshot.Windows)
+			for i, window := range src.Snapshot.Windows {
+				window.LabelKey = ""
+				snap.Windows[i] = window
+			}
 		}
 		dst.Snapshot = snap
 	}

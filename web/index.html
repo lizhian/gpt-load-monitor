@@ -115,47 +115,129 @@
         <div class="section-meta" id="quota-meta">等待数据</div>
       </div>
 
-      <form class="fast-mode-bar" id="quota-fast-mode-controls" hidden novalidate>
-        <div class="fast-mode-bar-group">
-          <span class="fast-mode-label" id="fast-mode-policy-label">Fast 策略</span>
-          <div class="range-group" id="fast-mode-policy-group" role="group" aria-labelledby="fast-mode-policy-label">
-            <button type="button" class="btn btn--segment btn--sm" data-fast-mode="auto" aria-pressed="true">安全额度自动</button>
-            <button type="button" class="btn btn--segment btn--sm" data-fast-mode="reset_credits" aria-pressed="false">重置卡自动</button>
-            <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_on" aria-pressed="false">始终开启</button>
-            <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_off" aria-pressed="false">始终关闭</button>
-          </div>
+      <details class="strategy-accordion" id="quota-strategy-accordion" hidden>
+        <summary class="strategy-accordion-summary">
+          <span class="strategy-accordion-title">策略配置</span>
+          <span class="strategy-accordion-overview measured" id="quota-strategy-summary">等待配置</span>
+        </summary>
+        <div class="strategy-accordion-body">
+          <form class="fast-mode-bar strategy-panel" id="quota-fast-mode-controls" hidden novalidate>
+            <div class="fast-mode-bar-group">
+              <span class="fast-mode-label" id="fast-mode-policy-label">Fast 策略</span>
+              <div class="range-group" id="fast-mode-policy-group" role="group" aria-labelledby="fast-mode-policy-label">
+                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="auto" aria-pressed="true">安全额度自动</button>
+                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="reset_credits" aria-pressed="false">重置卡自动</button>
+                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_on" aria-pressed="false">始终开启</button>
+                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_off" aria-pressed="false">始终关闭</button>
+              </div>
+            </div>
+            <div class="fast-mode-bar-group" id="fast-mode-threshold-group">
+              <label class="fast-mode-label" for="fast-mode-threshold-input">安全额度临界值 ($)</label>
+              <input
+                type="number"
+                id="fast-mode-threshold-input"
+                class="fast-mode-input measured"
+                min="0"
+                step="0.01"
+                inputmode="decimal"
+                value="100"
+              >
+              <div class="fast-mode-presets" role="group" aria-label="快捷临界值">
+                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="50" aria-pressed="false">$50</button>
+                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="100" aria-pressed="true">$100</button>
+                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="150" aria-pressed="false">$150</button>
+                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="200" aria-pressed="false">$200</button>
+              </div>
+            </div>
+            <div class="fast-mode-bar-group" id="fast-mode-credit-group" hidden>
+              <label class="fast-mode-label" for="fast-mode-credit-input">开启所需重置卡（张）</label>
+              <input type="number" id="fast-mode-credit-input" class="fast-mode-input measured" min="1" step="1" inputmode="numeric" value="1">
+            </div>
+            <div class="fast-mode-bar-actions">
+              <button type="submit" class="btn btn--primary btn--sm" id="fast-mode-apply-btn">应用</button>
+              <span class="fast-mode-hint" id="fast-mode-control-hint" hidden></span>
+            </div>
+          </form>
+
+          <form class="strategy-panel reset-credit-bar" id="quota-reset-credit-controls" hidden novalidate>
+            <div class="reset-credit-header">
+              <div class="fast-mode-bar-group">
+                <span class="fast-mode-label" id="reset-credit-policy-label">重置卡使用策略</span>
+                <div class="range-group reset-credit-mode-indicator" aria-labelledby="reset-credit-policy-label">
+                  <span class="visually-hidden" id="reset-credit-mode-status" aria-live="polite">当前模式：手动</span>
+                  <span class="reset-credit-mode-item" data-reset-mode-indicator="manual" data-active="true" aria-hidden="true">手动</span>
+                  <span class="reset-credit-mode-item" data-reset-mode-indicator="auto" data-active="false" aria-hidden="true">自动</span>
+                </div>
+              </div>
+              <div class="fast-mode-bar-actions">
+                <button type="submit" class="btn btn--primary btn--sm" id="reset-credit-apply-btn">应用</button>
+                <span class="fast-mode-hint" id="reset-credit-control-hint" hidden></span>
+              </div>
+            </div>
+
+            <div class="reset-credit-conditions">
+              <div class="reset-credit-condition">
+                <label class="reset-credit-switch" for="reset-credit-quota-toggle">
+                  <input type="checkbox" role="switch" switch id="reset-credit-quota-toggle">
+                  <span>按窗口剩余百分比重置</span>
+                </label>
+                <div class="reset-credit-condition-fields" id="reset-credit-quota-fields" hidden>
+                  <div class="fast-mode-bar-group">
+                    <span class="fast-mode-label" id="reset-credit-window-label">统计窗口</span>
+                    <div class="range-group" id="reset-credit-window-group" role="group" aria-labelledby="reset-credit-window-label">
+                      <button type="button" class="btn btn--segment btn--sm" data-reset-window="weekly" aria-pressed="true">周额度</button>
+                      <button type="button" class="btn btn--segment btn--sm" data-reset-window="five_hour" aria-pressed="false">5 小时额度</button>
+                      <button type="button" class="btn btn--segment btn--sm" data-reset-window="both" aria-pressed="false">任一满足</button>
+                    </div>
+                  </div>
+                  <div class="fast-mode-bar-group">
+                    <label class="fast-mode-label" for="reset-credit-percent-input">剩余阈值 (%)</label>
+                    <input
+                      type="number"
+                      id="reset-credit-percent-input"
+                      class="fast-mode-input measured"
+                      min="0"
+                      max="99"
+                      step="1"
+                      inputmode="numeric"
+                      value="1"
+                    >
+                  </div>
+                </div>
+              </div>
+
+              <div class="reset-credit-condition">
+                <label class="reset-credit-switch" for="reset-credit-expiry-toggle">
+                  <input type="checkbox" role="switch" switch id="reset-credit-expiry-toggle">
+                  <span>按到期倒计时重置</span>
+                </label>
+                <div class="reset-credit-condition-fields" id="reset-credit-expiry-fields" hidden>
+                  <div class="fast-mode-bar-group">
+                    <label class="fast-mode-label" for="reset-credit-minutes-input">到期前触发 (分钟)</label>
+                    <input
+                      type="number"
+                      id="reset-credit-minutes-input"
+                      class="fast-mode-input measured"
+                      min="1"
+                      max="153722867"
+                      step="1"
+                      inputmode="numeric"
+                      value="10"
+                    >
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <p class="reset-credit-note">任一已开启条件满足时自动使用一张重置卡，两个条件同时满足时只使用一张卡。</p>
+          </form>
         </div>
-        <div class="fast-mode-bar-group" id="fast-mode-threshold-group">
-          <label class="fast-mode-label" for="fast-mode-threshold-input">安全额度临界值 ($)</label>
-          <input
-            type="number"
-            id="fast-mode-threshold-input"
-            class="fast-mode-input measured"
-            min="0"
-            step="0.01"
-            inputmode="decimal"
-            value="100"
-          >
-          <div class="fast-mode-presets" role="group" aria-label="快捷临界值">
-            <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="50" aria-pressed="false">$50</button>
-            <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="100" aria-pressed="true">$100</button>
-            <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="150" aria-pressed="false">$150</button>
-            <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="200" aria-pressed="false">$200</button>
-          </div>
-        </div>
-        <div class="fast-mode-bar-group" id="fast-mode-credit-group" hidden>
-          <label class="fast-mode-label" for="fast-mode-credit-input">开启所需重置卡（张）</label>
-          <input type="number" id="fast-mode-credit-input" class="fast-mode-input measured" min="1" step="1" inputmode="numeric" value="1">
-        </div>
-        <div class="fast-mode-bar-actions">
-          <button type="submit" class="btn btn--primary btn--sm" id="fast-mode-apply-btn">应用</button>
-          <span class="fast-mode-hint" id="fast-mode-control-hint" hidden></span>
-        </div>
-      </form>
+      </details>
 
       <div class="alert alert--warn" id="quota-error" role="alert" hidden></div>
       <div class="alert alert--warn" id="quota-weight-error" role="alert" hidden></div>
       <div class="alert alert--warn" id="quota-fast-mode-error" role="alert" hidden></div>
+      <div class="alert alert--warn" id="quota-reset-credit-error" role="alert" hidden></div>
 
       <div class="empty-state" id="quota-empty">正在加载订阅额度…</div>
       <div class="quota-grid" id="quota-list" hidden></div>

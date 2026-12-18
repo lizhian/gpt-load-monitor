@@ -13,6 +13,7 @@ services:
       AUTO_WEIGHT_ENABLED: ${AUTO_WEIGHT_ENABLED:-true}
       AUTO_WEIGHT_INTERVAL: ${AUTO_WEIGHT_INTERVAL:-30m}
       FAST_MODE_CONFIG_FILE: ${FAST_MODE_CONFIG_FILE:-/data/fast-mode.json}
+      RESET_CREDIT_POLICY_FILE: ${RESET_CREDIT_POLICY_FILE:-/data/reset-credit-policy.json}
     volumes:
       - dashboard-data:/data
     ports:

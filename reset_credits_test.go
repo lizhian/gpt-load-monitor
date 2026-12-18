@@ -1,0 +1,720 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestResetCreditPolicyStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data", "policy.json")
+	t.Setenv("GPT_LOAD_BASE_URL", "https://gpt-load.example.com")
+	t.Setenv("GPT_LOAD_AUTH_KEY", "admin-key")
+	t.Setenv("VIEWER_PASSWORD", "viewer")
+	t.Setenv("SESSION_SECRET", strings.Repeat("k", 32))
+	t.Setenv("RESET_CREDIT_POLICY_FILE", " "+path+" ")
+	cfg, err := loadConfig()
+	if err != nil || cfg.resetCreditPolicyFile != path {
+		t.Fatalf("reset credit path = %q, err = %v", cfg.resetCreditPolicyFile, err)
+	}
+	store, err := newResetCreditPolicyStore(path)
+	if err != nil || store.Get() != (resetCreditPolicy{"manual", 1, "weekly", 10}) {
+		t.Fatalf("defaults = %+v, err = %v", store, err)
+	}
+	percent, window, minutes := 0, "both", 153722867
+	if err := store.Save(resetCreditPolicyInput{"either", &percent, &window, &minutes}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := newResetCreditPolicyStore(path)
+	if err != nil || reloaded.Get() != (resetCreditPolicy{"either", 0, "both", 153722867}) {
+		t.Fatalf("reloaded = %+v, err = %v", reloaded, err)
+	}
+	const valid = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1}`
+	for _, invalid := range []string{
+		"", "null", "{}", valid + " {}", valid + " x", strings.Replace(valid, "99", "null", 1),
+		strings.Replace(valid, `"percent":99,`, "", 1), strings.Replace(valid, "quota", "auto", 1),
+		strings.Replace(valid, "99", "100", 1), strings.Replace(valid, "five_hour", "daily", 1),
+		strings.Replace(valid, ":1}", ":0}", 1), strings.Replace(valid, "}", `,"extra":true}`, 1),
+	} {
+		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := newAppChecked(cfg, time.Now); err == nil {
+			t.Errorf("startup accepted %q", invalid)
+		}
+	}
+}
+
+const creditObservation = `{"state":"fresh","last_attempt_at_ms":1000000,"snapshot":{"reset_credits_available":2,
+	"quota_windows":[{"scope":"account","unit":"percent","remaining":1,"window_seconds":604800}],
+	"reset_credits":[{},{"expires_at_ms":1600001},{"expires_at_ms":1000000},{"expires_at_ms":1600000}]}}`
+
+func TestResetCreditTrigger(t *testing.T) {
+	now := time.UnixMilli(1000000)
+	for _, tc := range []struct {
+		name, mode, window, old, replacement, want string
+	}{
+		{"manual", "manual", "weekly", "", "", ""},
+		{"weekly inclusive", "quota", "weekly", "", "", "quota:weekly:0"},
+		{"both weekly", "quota", "both", "", "", "quota:weekly:0"},
+		{"five hours", "quota", "five_hour", "604800", "18000", "quota:five_hour:0"},
+		{"both session", "quota", "both", "604800", `0,"label_key":"session"`, "quota:five_hour:0"},
+		{"weekly label", "quota", "weekly", "604800", `0,"label_key":"weekly"`, "quota:weekly:0"},
+		{"unknown seconds", "quota", "both", "604800", `42,"label_key":"weekly"`, ""},
+		{"unknown label", "quota", "both", "604800", `0,"label_key":"daily"`, ""},
+		{"wrong window", "quota", "five_hour", "", "", ""},
+		{"wrong scope", "quota", "weekly", "account", "", ""},
+		{"wrong unit", "quota", "weekly", "percent", "usd", ""},
+		{"above", "quota", "weekly", `"remaining":1`, `"remaining":1.01`, ""},
+		{"missing remaining", "quota", "weekly", `"remaining":1`, `"remaining":null`, ""},
+		{"expired window", "quota", "weekly", "604800", `604800,"reset_at_ms":1000000`, ""},
+		{"future reset", "quota", "weekly", "604800", `604800,"reset_at_ms":1000001`, "quota:weekly:1000001"},
+		{"nearest inclusive", "expiry", "weekly", "", "", "expiry:1600000"},
+		{"expired cards", "expiry", "weekly", "1600000", "999999", ""},
+		{"either prioritizes expiry", "either", "weekly", "", "", "expiry:1600000"},
+		{"either falls back", "either", "weekly", "1600000", "1600001", "quota:weekly:0"},
+		{"stale", "either", "both", "fresh", "stale", ""},
+		{"last error", "either", "both", `"fresh"`, `"fresh","last_error_code":"failed"`, ""},
+		{"zero", "either", "both", "available\":2", "available\":0", ""},
+		{"missing count", "either", "both", "available\":2", "available\":null", ""},
+		{"missing snapshot", "either", "both", "snapshot", "absent", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var obs upstreamObservation
+			if err := json.Unmarshal([]byte(strings.Replace(creditObservation, tc.old, tc.replacement, 1)), &obs); err != nil {
+				t.Fatal(err)
+			}
+			p := resetCreditPolicy{tc.mode, 1, tc.window, 10}
+			if got := resetCreditTrigger(p, &obs, now); got != tc.want {
+				t.Errorf("trigger = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if resetCreditTrigger(resetCreditPolicy{Mode: "quota"}, nil, now) != "" {
+		t.Fatal("nil observation triggered")
+	}
+}
+
+type creditTransport func(*http.Request) (*http.Response, error)
+
+func (f creditTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func creditResponse(status int, body string) (*http.Response, error) {
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func creditData(data string) (*http.Response, error) {
+	return creditResponse(200, `{"code":0,"data":`+data+`}`)
+}
+
+func testCreditRunner(t *testing.T, now func() time.Time, mode string, transport creditTransport) *resetCreditRunner {
+	t.Helper()
+	store, err := newResetCreditPolicyStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(resetCreditPolicyInput{Mode: mode}); err != nil {
+		t.Fatal(err)
+	}
+	u := upstream{baseURL: "https://upstream.test", key: "test-key", slots: make(chan struct{}, 1), client: &http.Client{Transport: transport}}
+	return newResetCreditRunner(u, store, now)
+}
+
+const oneCreditGroup = `{"items":[{"id":1,"connection_type":"subscription","enabled":true,"channel_id":"codex"}]}`
+
+func TestResetCreditAccountsAndSiblings(t *testing.T) {
+	var posts, keys []string
+	runner := testCreditRunner(t, func() time.Time { return time.UnixMilli(1000000) }, "either", func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("invalid authorization for %s", req.URL)
+		}
+		if req.Method == http.MethodPost {
+			body, err := io.ReadAll(req.Body)
+			if string(body) != "{}" || err != nil || req.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("unexpected POST %s: %s, %v", req.URL, body, err)
+			}
+			posts = append(posts, req.URL.Path)
+		}
+		switch req.URL.Path {
+		case "/api/modern/groups":
+			return creditData(`{"items":[
+				{"id":2,"enabled":true,"connection_type":" Subscription ","channel_id":" CODEX "},
+				{"id":1,"enabled":true,"connection_type":"subscription","channel_id":"codex"},
+				{"id":3,"enabled":true,"connection_type":"subscription","channel_id":"Claude"},
+				{"id":4,"enabled":false,"connection_type":"subscription","channel_id":"codex"},
+				{"id":5,"enabled":true,"connection_type":"api_key","channel_id":"claude"},
+				{"id":6,"enabled":true,"connection_type":"subscription","channel_id":"other"}]}`)
+		case "/api/modern/groups/2/credentials":
+			return creditData(`{"items":[{"credential_id":4,"auth_state":"ready","account":{"email":"USER@example.com"}}]}`)
+		case "/api/modern/groups/1/credentials":
+			if req.URL.Query().Get("page") == "1" {
+				return creditData(`{"pagination":{"total_pages":2},"items":[
+					{"credential_id":12,"auth_state":"ready","account":{"email":"user@example.com"}},
+					{"credential_id":8,"auth_state":"reauthorization_required"},
+					{"credential_id":9,"auth_state":"ready","configured_status":"disabled"},
+					{"credential_id":10,"auth_state":"ready","effective_status":"disabled"}]}`)
+			}
+			return creditData(`{"items":[{"credential_id":11,"auth_state":" Ready ","account":{"email":" user@example.com "},"observation":` + creditObservation + `}]}`)
+		case "/api/modern/groups/3/credentials":
+			return creditData(`{"items":[{"credential_id":3,"auth_state":"ready","account":{"email":"user@example.com"}}]}`)
+		case "/api/groups/1/credentials/11/observation-refresh":
+			return creditData(creditObservation)
+		case "/api/groups/1/credentials/11/reset-credits/consume":
+			keys = append(keys, req.Header.Get("Idempotency-Key"))
+			return creditData(`{"status":"succeeded"}`)
+		case "/api/groups/1/credentials/12/observation-refresh":
+			return creditResponse(503, "unavailable")
+		case "/api/groups/2/credentials/4/observation-refresh", "/api/groups/3/credentials/3/observation-refresh":
+			return creditData(`{"state":"stale"}`)
+		default:
+			t.Errorf("unexpected request %s", req.URL)
+			return creditResponse(404, "")
+		}
+	})
+	for range 2 {
+		posts = nil
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		claude := "/api/groups/3/credentials/3/observation-refresh"
+		if !slices.Contains(posts, claude) {
+			t.Fatal("Claude account missing")
+		}
+		posts = slices.DeleteFunc(posts, func(path string) bool { return path == claude })
+		if !slices.Equal(posts, []string{
+			"/api/groups/1/credentials/11/observation-refresh",
+			"/api/groups/1/credentials/11/reset-credits/consume",
+			"/api/groups/1/credentials/12/observation-refresh",
+			"/api/groups/2/credentials/4/observation-refresh",
+		}) {
+			t.Fatalf("unexpected POST order: %v", posts)
+		}
+	}
+	const wantKey = "d79a3aec-5dd2-4c2e-b3d6-15da6b14cecf"
+	if !slices.Equal(keys, []string{wantKey, wantKey}) {
+		t.Fatalf("keys = %v", keys)
+	}
+}
+
+type creditScenario struct {
+	now          time.Time
+	local, fresh string
+	refreshes    int
+	keys         []string
+	consume      func() (*http.Response, error)
+}
+
+func (s *creditScenario) runner(t *testing.T) *resetCreditRunner {
+	t.Helper()
+	return testCreditRunner(t, func() time.Time { return s.now }, "quota", func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/modern/groups":
+			return creditData(oneCreditGroup)
+		case "/api/modern/groups/1/credentials":
+			return creditData(`{"items":[{"credential_id":11,"auth_state":"ready","observation":` + s.local + `}]}`)
+		case "/api/groups/1/credentials/11/observation-refresh":
+			s.refreshes++
+			return creditData(s.fresh)
+		case "/api/groups/1/credentials/11/reset-credits/consume":
+			s.keys = append(s.keys, req.Header.Get("Idempotency-Key"))
+			if s.consume != nil {
+				return s.consume()
+			}
+			return creditResponse(200, `{"code":0}`)
+		default:
+			t.Errorf("unexpected request %s", req.URL)
+			return creditResponse(404, "")
+		}
+	})
+}
+
+func TestResetCreditRefreshThrottle(t *testing.T) {
+	s := creditScenario{now: time.UnixMilli(1000000), local: `{"last_attempt_at_ms":400001}`, fresh: creditObservation}
+	runner := s.runner(t)
+	run := func(wantRefreshes, wantKeys int) {
+		t.Helper()
+		if err := runner.RunOnce(t.Context()); err != nil || s.refreshes != wantRefreshes || len(s.keys) != wantKeys {
+			t.Fatalf("refreshes=%d keys=%v err=%v", s.refreshes, s.keys, err)
+		}
+	}
+	run(0, 0)
+	s.now = s.now.Add(time.Millisecond)
+	run(1, 1)
+	s.local = creditObservation
+	s.fresh = `{"state":"stale"}`
+	run(2, 1)
+	s.local = "null"
+	run(3, 1)
+	s.fresh = "null"
+	if err := runner.RunOnce(t.Context()); err == nil || len(s.keys) != 1 {
+		t.Fatalf("missing refresh data: %v, keys=%v", err, s.keys)
+	}
+}
+
+func TestResetCreditRetries(t *testing.T) {
+	const initial = "6143f392-7b29-4f79-b2be-87cd74bc859d"
+	const second = "bb056f36-bf36-4f0f-8640-b590ac6ea45e"
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		rejected bool
+	}{
+		{"rate limit", 429, "too many requests", true},
+		{"conflict", 409, `{}`, true},
+		{"rejected", 502, `{"code":"RESET_CREDIT_REJECTED"}`, true},
+		{"unavailable", 400, `{"error_code":"reset_credit_unavailable"}`, true},
+		{"message", 200, `{"code":1,"message":"reset_credit_rejected"}`, true},
+		{"unknown", 409, `{"error_code":"reset_credit_outcome_unknown"}`, false},
+		{"preparation", 503, `{"code":"RESET_CREDIT_PREPARATION_FAILED"}`, false},
+		{"reauthorization", 409, `{"code":"CREDENTIAL_REAUTHORIZATION_REQUIRED"}`, true},
+		{"unauthorized", 401, "", false},
+		{"forbidden", 403, "", false},
+		{"unavailable server", 502, "", false},
+		{"timeout", 0, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := creditScenario{now: time.UnixMilli(1000000), local: creditObservation, fresh: creditObservation}
+			s.consume = func() (*http.Response, error) {
+				if tc.status == 0 {
+					return nil, context.DeadlineExceeded
+				}
+				return creditResponse(tc.status, tc.body)
+			}
+			runner := s.runner(t)
+			if err := runner.RunOnce(t.Context()); err == nil || runner.store.Status(true).Error == "" {
+				t.Fatal("missing error")
+			}
+			want := initial
+			s.consume = nil
+			wantRefreshes := 1
+			if tc.rejected || tc.status == 401 || tc.status == 403 {
+				wantRefreshes++
+				s.now = s.now.Add(time.Minute - time.Millisecond)
+				if err := runner.RunOnce(t.Context()); err != nil || s.refreshes != 1 || len(s.keys) != 1 {
+					t.Fatalf("cooldown: err=%v refreshes=%d keys=%v", err, s.refreshes, s.keys)
+				}
+				s.local = `{"last_attempt_at_ms":1000000}`
+				s.now = s.now.Add(time.Millisecond)
+				if tc.rejected {
+					want = second
+				}
+			} else {
+				s.now = s.now.Add(time.Minute)
+			}
+			if err := runner.RunOnce(t.Context()); err != nil || s.refreshes != wantRefreshes || !slices.Equal(s.keys, []string{initial, want}) {
+				t.Fatalf("retry: err=%v refreshes=%d keys=%v", err, s.refreshes, s.keys)
+			}
+			status := runner.store.Status(true)
+			if len(runner.retries) != 0 || status.Error != "" || status.LastRunAt != s.now.UnixMilli() {
+				t.Fatalf("retry state=%v status=%+v", runner.retries, status)
+			}
+		})
+	}
+}
+
+func TestResetCreditPendingObservationChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, old, replacement string
+	}{
+		{"cards changed", "quota", `"reset_credits_available":2`, `"reset_credits_available":1`},
+		{"window changed", "quota", "604800", `604800,"reset_at_ms":2000000`},
+		{"expiry changed", "expiry", "1600000", "1500000"},
+		{"trigger disappeared", "quota", `"remaining":1`, `"remaining":90`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := creditScenario{now: time.UnixMilli(1000000), local: creditObservation, fresh: creditObservation,
+				consume: func() (*http.Response, error) {
+					return creditResponse(409, `{"error_code":"reset_credit_outcome_unknown"}`)
+				}}
+			runner := s.runner(t)
+			if err := runner.Save(resetCreditPolicyInput{Mode: tc.mode}); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.RunOnce(t.Context()); err == nil || len(s.keys) != 1 {
+				t.Fatalf("initial: err=%v keys=%v", err, s.keys)
+			}
+			key := s.keys[0]
+			s.now = s.now.Add(time.Minute)
+			s.local = strings.Replace(creditObservation, tc.old, tc.replacement, 1)
+			s.fresh = s.local
+			if err := runner.RunOnce(t.Context()); err == nil || !slices.Equal(s.keys, []string{key, key}) {
+				t.Fatalf("still unknown: err=%v keys=%v", err, s.keys)
+			}
+			s.now = s.now.Add(time.Minute)
+			s.consume = nil
+			if err := runner.RunOnce(t.Context()); err != nil || s.refreshes != 1 || len(runner.retries) != 0 ||
+				!slices.Equal(s.keys, []string{key, key, key}) {
+				t.Fatalf("confirmation: err=%v keys=%v refreshes=%d retries=%v", err, s.keys, s.refreshes, runner.retries)
+			}
+		})
+	}
+}
+
+func TestResetCreditPendingReauthorization(t *testing.T) {
+	s := creditScenario{now: time.UnixMilli(1000000), local: creditObservation, fresh: creditObservation}
+	runner := s.runner(t)
+	for _, failure := range []struct {
+		status int
+		body   string
+	}{
+		{409, `{"code":"RESET_CREDIT_OUTCOME_UNKNOWN"}`},
+		{401, ""},
+		{401, `{"error_code":"credential_reauthorization_required"}`},
+	} {
+		s.consume = func() (*http.Response, error) { return creditResponse(failure.status, failure.body) }
+		if err := runner.RunOnce(t.Context()); err == nil {
+			t.Fatalf("expected failure for %+v", failure)
+		}
+		s.now = s.now.Add(time.Minute)
+	}
+	s.consume = nil
+	first := resetCreditIdempotencyKey(1, 11, "quota:weekly:0", 2, 0)
+	second := resetCreditIdempotencyKey(1, 11, "quota:weekly:0", 2, 1)
+	if err := runner.RunOnce(t.Context()); err != nil || s.refreshes != 2 || len(runner.retries) != 0 ||
+		!slices.Equal(s.keys, []string{first, first, first, second}) {
+		t.Fatalf("reauthorized: err=%v keys=%v refreshes=%d retries=%v", err, s.keys, s.refreshes, runner.retries)
+	}
+}
+
+func TestResetCreditPendingTarget(t *testing.T) {
+	var posts []string
+	const original = "/api/groups/2/credentials/11/"
+	const sibling = "/api/groups/1/credentials/7/"
+	runner := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+		posts = append(posts, req.URL.Path)
+		if strings.HasSuffix(req.URL.Path, "/observation-refresh") {
+			return creditData(creditObservation)
+		}
+		if len(posts) == 2 {
+			return creditResponse(409, `{"code":"RESET_CREDIT_OUTCOME_UNKNOWN"}`)
+		}
+		return creditData(`{}`)
+	})
+	key := accountKey{channel: "codex", email: "user@example.com"}
+	members := []activeCredentialMember{
+		{groupID: 1, cred: upstreamCredential{ID: 7}},
+		{groupID: 2, cred: upstreamCredential{ID: 11}},
+	}
+	p := runner.store.Get()
+	if err := runner.processAccount(t.Context(), p, key, members[1:]); err == nil {
+		t.Fatal("expected unknown outcome")
+	}
+	if err := runner.processAccount(t.Context(), p, key, members); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(posts, []string{original + "observation-refresh", original + "reset-credits/consume",
+		original + "reset-credits/consume", sibling + "observation-refresh"}) {
+		t.Fatalf("unexpected requests: %v", posts)
+	}
+}
+
+func TestResetCreditRecheckAfterRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name, fresh, trigger string
+		available            int64
+	}{
+		{"cards changed", strings.Replace(creditObservation, `"reset_credits_available":2`, `"reset_credits_available":1`, 1), "quota:weekly:0", 1},
+		{"window changed", strings.Replace(creditObservation, "604800", `604800,"reset_at_ms":2000000`, 1), "quota:weekly:2000000", 2},
+		{"no longer triggered", `{"state":"stale"}`, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := creditScenario{now: time.UnixMilli(1000000), local: creditObservation, fresh: creditObservation,
+				consume: func() (*http.Response, error) { return creditResponse(429, "") }}
+			runner := s.runner(t)
+			if err := runner.RunOnce(t.Context()); err == nil {
+				t.Fatal("expected rejection")
+			}
+			s.now = s.now.Add(time.Minute)
+			s.fresh, s.consume = tc.fresh, nil
+			if err := runner.RunOnce(t.Context()); err != nil || len(runner.retries) != 0 {
+				t.Fatalf("recheck: err=%v state=%v", err, runner.retries)
+			}
+			if tc.trigger == "" {
+				if len(s.keys) != 1 {
+					t.Fatalf("unexpected retry %v", s.keys)
+				}
+			} else if len(s.keys) != 2 || s.keys[1] != resetCreditIdempotencyKey(1, 11, tc.trigger, tc.available, 0) {
+				t.Fatalf("attempt did not reset: %v", s.keys)
+			}
+		})
+	}
+}
+
+func TestResetCreditManualStopsScan(t *testing.T) {
+	var runner *resetCreditRunner
+	var calls, refreshes int
+	runner = testCreditRunner(t, time.Now, "manual", func(req *http.Request) (*http.Response, error) {
+		calls++
+		switch req.URL.Path {
+		case "/api/modern/groups":
+			return creditData(oneCreditGroup)
+		case "/api/modern/groups/1/credentials":
+			return creditData(`{"items":[{"credential_id":1,"auth_state":"ready"},{"credential_id":2,"auth_state":"ready"}]}`)
+		default:
+			if !strings.HasSuffix(req.URL.Path, "/observation-refresh") {
+				t.Errorf("unexpected call %s", req.URL)
+			}
+			refreshes++
+			if err := runner.Save(resetCreditPolicyInput{Mode: "manual"}); err != nil {
+				t.Error(err)
+			}
+			return creditData(creditObservation)
+		}
+	})
+	if err := runner.RunOnce(t.Context()); err != nil || calls != 0 {
+		t.Fatalf("manual: calls=%d err=%v", calls, err)
+	}
+	if err := runner.Save(resetCreditPolicyInput{Mode: "quota"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.RunOnce(t.Context()); err != nil || refreshes != 1 || calls != 3 {
+		t.Fatalf("interrupted run: calls=%d refreshes=%d err=%v", calls, refreshes, err)
+	}
+}
+
+func TestResetCreditManualCancelsQueuedConsume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		refreshing, release := make(chan struct{}), make(chan struct{})
+		s := creditScenario{now: time.Now(), local: creditObservation, fresh: creditObservation}
+		runner := s.runner(t)
+		transport := runner.upstream.client.Transport
+		runner.upstream.client.Transport = creditTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/observation-refresh") {
+				close(refreshing)
+				<-release
+			}
+			return transport.RoundTrip(req)
+		})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = runner.RunOnce(t.Context())
+		}()
+		<-refreshing
+		// Take the only slot as soon as refresh releases it, ahead of consume.
+		go func() { runner.upstream.slots <- struct{}{} }()
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+
+		a := &app{autoWeightEnabled: true, resetCredits: runner}
+		req := httptest.NewRequest(http.MethodPut, "/api/reset-credit-policy", strings.NewReader(`{"mode":"manual"}`))
+		req.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600))
+		rec := httptest.NewRecorder()
+		a.updateResetCreditPolicy(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("manual update: %d %s", rec.Code, rec.Body.String())
+		}
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("scan still waiting for a slot after manual update")
+		}
+		<-runner.upstream.slots
+		<-done
+		if len(s.keys) != 0 || len(runner.retries) != 0 {
+			t.Fatalf("keys=%v retries=%v", s.keys, runner.retries)
+		}
+	})
+}
+
+func TestResetCreditRunnerSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		runner := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return creditData(`{"items":[]}`)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go runner.Start(ctx)
+		synctest.Wait()
+		if calls.Load() != 1 {
+			t.Fatalf("startup calls = %d", calls.Load())
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if calls.Load() != 2 {
+			t.Fatalf("minute calls = %d", calls.Load())
+		}
+		cancel()
+		synctest.Wait()
+		time.Sleep(time.Minute)
+		if calls.Load() != 2 {
+			t.Fatalf("calls after cancellation = %d", calls.Load())
+		}
+	})
+}
+
+func TestResetCreditPolicyAPI(t *testing.T) {
+	now := time.UnixMilli(1000000)
+	path := filepath.Join(t.TempDir(), "policy.json")
+	cfg := config{baseURL: "https://upstream.test", resetCreditPolicyFile: path, sessionKey: strings.Repeat("k", 32)}
+	put := func(a *app, body string, auth bool, want int) resetCreditPolicyStatus {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/api/reset-credit-policy", strings.NewReader(body))
+		if auth {
+			req.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600))
+		}
+		rec := httptest.NewRecorder()
+		a.handler().ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("PUT %q: %d, want %d: %s", body, rec.Code, want, rec.Body.String())
+		}
+		var result struct {
+			Policy    resetCreditPolicyStatus `json:"reset_credit_policy"`
+			Error     string                  `json:"error"`
+			SyncError string                  `json:"sync_error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if want == 200 && (!result.Policy.Writable || result.SyncError != result.Policy.Error || strings.Contains(rec.Body.String(), "private")) {
+			t.Fatalf("bad policy response %s", rec.Body.String())
+		}
+		if want != 200 && result.Error == "" {
+			t.Fatalf("missing error %s", rec.Body.String())
+		}
+		return result.Policy
+	}
+	const body = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1}`
+	readOnly := newApp(cfg, time.Now)
+	put(readOnly, body, false, 401)
+	put(readOnly, body, true, 403)
+	cfg.autoWeightEnabled = true
+	a := newApp(cfg, func() time.Time { return now })
+	var calls int
+	a.upstream.client.Transport = creditTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return creditResponse(500, `{"code":"private"}`)
+		}
+		return creditData(`{"items":[]}`)
+	})
+	for _, invalid := range []string{
+		"{}", "null", body + " {}", body + strings.Repeat(" ", 4096), `{"mode":"invalid"}`, `{"mode":"manual","group_id":1}`,
+		`{"mode":"quota","percent":-1}`, `{"mode":"quota","percent":100}`, `{"mode":"quota","percent":0.5}`,
+		`{"mode":"manual","window":"daily"}`, `{"mode":"expiry","minutes":153722868}`, `{"mode":"expiry","minutes":0}`,
+	} {
+		put(a, invalid, true, 400)
+	}
+	if calls != 0 || a.resetCredits.store.Get() != defaultResetCreditPolicy() {
+		t.Fatal("invalid update had side effects")
+	}
+	got := put(a, body, true, 200)
+	if calls != 1 || got.Error == "" || got.LastRunAt != now.UnixMilli() || got.resetCreditPolicy != (resetCreditPolicy{"quota", 99, "five_hour", 1}) {
+		t.Fatalf("sync failure: calls=%d status=%+v", calls, got)
+	}
+	reloaded, err := newResetCreditPolicyStore(path)
+	if err != nil || reloaded.Get() != got.resetCreditPolicy {
+		t.Fatalf("save rolled back: %v %v", reloaded, err)
+	}
+	got = put(a, `{"mode":"manual"}`, true, 200)
+	if got.Error != "" || got.resetCreditPolicy != (resetCreditPolicy{"manual", 99, "five_hour", 1}) || calls != 1 {
+		t.Fatalf("manual update: calls=%d status=%+v", calls, got)
+	}
+	got = put(a, `{"mode":"either","percent":0}`, true, 200)
+	if got.Error != "" || got.Percent != 0 || calls != 2 {
+		t.Fatalf("successful sync: calls=%d status=%+v", calls, got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(a, body, true, 500)
+	if calls != 2 || a.resetCredits.store.Get() != got.resetCreditPolicy {
+		t.Fatal("failed save changed settings or initiated a scan")
+	}
+}
+
+func TestResetCreditConcurrentRunDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		calls := 0
+		runner := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+			calls++
+			<-release
+			return creditData(oneCreditGroup)
+		})
+		go runner.RunOnce(t.Context())
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), 13*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- runner.RunOnce(ctx) }()
+		time.Sleep(13 * time.Second)
+		synctest.Wait()
+		if calls != 1 {
+			t.Errorf("concurrent scans: calls = %d", calls)
+		}
+		select {
+		case err := <-done:
+			if err != context.DeadlineExceeded {
+				t.Errorf("deadline error = %v", err)
+			}
+		default:
+			t.Error("waiting scan exceeded its timeout")
+		}
+		close(release)
+		synctest.Wait()
+	})
+}
+
+func TestResetCreditAccordionMarkup(t *testing.T) {
+	cfg := config{
+		addr: "127.0.0.1:8080", baseURL: "https://gpt-load.example.com",
+		upstreamKey: "k", password: "pw", sessionKey: strings.Repeat("s", 32), autoWeightEnabled: true,
+	}
+	a := newApp(cfg, time.Now)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600))
+	rec := httptest.NewRecorder()
+	a.handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	html := rec.Body.String()
+	accordionStart := strings.Index(html, `<details class="strategy-accordion" id="quota-strategy-accordion"`)
+	if accordionStart < 0 {
+		t.Fatal("missing quota-strategy-accordion")
+	}
+	accordionTagEnd := strings.Index(html[accordionStart:], ">")
+	if accordionTagEnd < 0 || strings.Contains(html[accordionStart:accordionStart+accordionTagEnd], " open") {
+		t.Fatal("quota-strategy-accordion should be collapsed by default")
+	}
+	accordionClose := strings.Index(html[accordionStart:], "</details>")
+	if accordionClose < 0 {
+		t.Fatal("unclosed quota-strategy-accordion")
+	}
+	accordionBody := html[accordionStart : accordionStart+accordionClose]
+	for _, id := range []string{
+		`id="quota-fast-mode-controls"`,
+		`id="quota-reset-credit-controls"`,
+		`id="reset-credit-quota-toggle"`,
+		`id="reset-credit-expiry-toggle"`,
+	} {
+		if !strings.Contains(accordionBody, id) {
+			t.Errorf("accordion missing %s", id)
+		}
+	}
+	if strings.Contains(accordionBody, `id="quota-reset-credit-error"`) {
+		t.Error("quota-reset-credit-error should remain outside accordion")
+	}
+	if !strings.Contains(html[accordionStart+accordionClose:], `id="quota-reset-credit-error"`) {
+		t.Error("missing quota-reset-credit-error below accordion")
+	}
+}

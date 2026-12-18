@@ -33,28 +33,30 @@ const (
 )
 
 type config struct {
-	addr               string
-	baseURL            string
-	upstreamKey        string
-	password           string
-	sessionKey         string
-	secureCookie       bool
-	autoWeightEnabled  bool
-	autoWeightInterval time.Duration
-	fastModeConfigFile string
-	monthlyPrices      map[string]float64
+	addr                  string
+	baseURL               string
+	upstreamKey           string
+	password              string
+	sessionKey            string
+	secureCookie          bool
+	autoWeightEnabled     bool
+	autoWeightInterval    time.Duration
+	fastModeConfigFile    string
+	resetCreditPolicyFile string
+	monthlyPrices         map[string]float64
 }
 
 func loadConfig() (config, error) {
 	cfg := config{
-		addr:               os.Getenv("ADDR"),
-		baseURL:            os.Getenv("GPT_LOAD_BASE_URL"),
-		upstreamKey:        strings.TrimSpace(os.Getenv("GPT_LOAD_AUTH_KEY")),
-		password:           os.Getenv("VIEWER_PASSWORD"),
-		sessionKey:         os.Getenv("SESSION_SECRET"),
-		autoWeightEnabled:  true,
-		autoWeightInterval: defaultAutoWeightInterval,
-		fastModeConfigFile: strings.TrimSpace(os.Getenv("FAST_MODE_CONFIG_FILE")),
+		addr:                  os.Getenv("ADDR"),
+		baseURL:               os.Getenv("GPT_LOAD_BASE_URL"),
+		upstreamKey:           strings.TrimSpace(os.Getenv("GPT_LOAD_AUTH_KEY")),
+		password:              os.Getenv("VIEWER_PASSWORD"),
+		sessionKey:            os.Getenv("SESSION_SECRET"),
+		autoWeightEnabled:     true,
+		autoWeightInterval:    defaultAutoWeightInterval,
+		fastModeConfigFile:    strings.TrimSpace(os.Getenv("FAST_MODE_CONFIG_FILE")),
+		resetCreditPolicyFile: strings.TrimSpace(os.Getenv("RESET_CREDIT_POLICY_FILE")),
 	}
 	if cfg.addr == "" {
 		cfg.addr = "127.0.0.1:8080"
@@ -129,6 +131,7 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		go application.adjuster.Start(ctx)
+		go application.resetCredits.Start(ctx)
 	}
 	server := &http.Server{
 		Addr:              cfg.addr,
@@ -148,6 +151,7 @@ type app struct {
 	modelCache        modelCacheStore
 	adjuster          *weightAdjuster
 	fastMode          *fastModeStore
+	resetCredits      *resetCreditRunner
 	autoWeightEnabled bool
 	now               func() time.Time
 	loginPage         *template.Template
@@ -172,6 +176,10 @@ func newApp(cfg config, now func() time.Time) *app {
 
 func newAppChecked(cfg config, now func() time.Time) (*app, error) {
 	store, err := newFastModeStore(cfg.fastModeConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := newResetCreditPolicyStore(cfg.resetCreditPolicyFile)
 	if err != nil {
 		return nil, err
 	}
@@ -200,6 +208,7 @@ func newAppChecked(cfg config, now func() time.Time) (*app, error) {
 		modelCache:        modelCacheStore{byRange: make(map[string]*modelCacheBatch), slots: make(chan struct{}, 2)},
 		adjuster:          adjuster,
 		fastMode:          store,
+		resetCredits:      newResetCreditRunner(up, policy, now),
 		autoWeightEnabled: cfg.autoWeightEnabled,
 		loginPage:         template.Must(template.ParseFS(web, "web/login.html")),
 		indexPage:         indexPage.Bytes(),
@@ -221,6 +230,7 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("GET /api/dashboard", a.dashboard)
 	mux.HandleFunc("GET /api/model-cache-rates", a.modelCacheRates)
 	mux.HandleFunc("PUT /api/fast-mode", a.updateFastMode)
+	mux.HandleFunc("PUT /api/reset-credit-policy", a.updateResetCreditPolicy)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
