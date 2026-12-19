@@ -28,18 +28,25 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		t.Fatalf("reset credit path = %q, err = %v", cfg.resetCreditPolicyFile, err)
 	}
 	store, err := newResetCreditPolicyStore(path)
-	if err != nil || store.Get() != (resetCreditPolicy{"manual", 1, "weekly", 10}) {
+	if err != nil || store.Get() != (resetCreditPolicy{"manual", 1, "weekly", 10, 180}) {
 		t.Fatalf("defaults = %+v, err = %v", store, err)
 	}
-	percent, window, minutes := 0, "both", 153722867
-	if err := store.Save(resetCreditPolicyInput{"either", &percent, &window, &minutes}); err != nil {
+	percent, window, minutes, guard := 0, "both", 153722867, 0
+	if err := store.Save(resetCreditPolicyInput{"either", &percent, &window, &minutes, &guard}); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := newResetCreditPolicyStore(path)
-	if err != nil || reloaded.Get() != (resetCreditPolicy{"either", 0, "both", 153722867}) {
+	if err != nil || reloaded.Get() != (resetCreditPolicy{"either", 0, "both", 153722867, 0}) {
 		t.Fatalf("reloaded = %+v, err = %v", reloaded, err)
 	}
 	const valid = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1}`
+	if err := os.WriteFile(path, []byte(valid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := newResetCreditPolicyStore(path)
+	if err != nil || legacy.Get().WeeklyResetGuardMinutes != 180 {
+		t.Fatalf("legacy policy = %+v, err = %v", legacy, err)
+	}
 	for _, invalid := range []string{
 		"", "null", "{}", valid + " {}", valid + " x", strings.Replace(valid, "99", "null", 1),
 		strings.Replace(valid, `"percent":99,`, "", 1), strings.Replace(valid, "quota", "auto", 1),
@@ -94,7 +101,7 @@ func TestResetCreditTrigger(t *testing.T) {
 			if err := json.Unmarshal([]byte(strings.Replace(creditObservation, tc.old, tc.replacement, 1)), &obs); err != nil {
 				t.Fatal(err)
 			}
-			p := resetCreditPolicy{tc.mode, 1, tc.window, 10}
+			p := resetCreditPolicy{tc.mode, 1, tc.window, 10, 0}
 			if got := resetCreditTrigger(p, &obs, now); got != tc.want {
 				t.Errorf("trigger = %q, want %q", got, tc.want)
 			}
@@ -102,6 +109,44 @@ func TestResetCreditTrigger(t *testing.T) {
 	}
 	if resetCreditTrigger(resetCreditPolicy{Mode: "quota"}, nil, now) != "" {
 		t.Fatal("nil observation triggered")
+	}
+}
+
+func TestWeeklyResetGuard(t *testing.T) {
+	now := time.UnixMilli(1000000)
+	for _, tc := range []struct {
+		name, mode, window string
+		guard, left        int
+		want               string
+	}{
+		{"outside", "quota", "weekly", 180, 181, "quota:weekly:11860000"},
+		{"inclusive", "quota", "weekly", 180, 180, ""},
+		{"five hour first", "quota", "both", 180, 5, ""},
+		{"five hour only", "quota", "five_hour", 60, 60, ""},
+		{"ignore session reset", "quota", "five_hour", 180, 4320, "quota:five_hour:1300000"},
+		{"disabled", "quota", "weekly", 0, 5, "quota:weekly:1300000"},
+		{"expiry wins", "either", "both", 180, 5, "expiry:1600000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var obs upstreamObservation
+			if err := json.Unmarshal([]byte(creditObservation), &obs); err != nil {
+				t.Fatal(err)
+			}
+			weekly := obs.Snapshot.Windows[0]
+			session := weekly
+			session.Seconds = 5 * 3600
+			sessionReset := now.Add(5 * time.Minute).UnixMilli()
+			weeklyReset := now.Add(time.Duration(tc.left) * time.Minute).UnixMilli()
+			session.ResetAt, weekly.ResetAt = &sessionReset, &weeklyReset
+			if tc.window == "five_hour" {
+				weekly.Seconds, weekly.LabelKey, weekly.Remaining = 0, "weekly", nil
+			}
+			obs.Snapshot.Windows = []quotaWindow{session, weekly}
+			p := resetCreditPolicy{tc.mode, 1, tc.window, 10, tc.guard}
+			if got := resetCreditTrigger(p, &obs, now); got != tc.want {
+				t.Errorf("trigger = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -425,7 +470,8 @@ func TestResetCreditRecheckAfterRejection(t *testing.T) {
 		available            int64
 	}{
 		{"cards changed", strings.Replace(creditObservation, `"reset_credits_available":2`, `"reset_credits_available":1`, 1), "quota:weekly:0", 1},
-		{"window changed", strings.Replace(creditObservation, "604800", `604800,"reset_at_ms":2000000`, 1), "quota:weekly:2000000", 2},
+		{"window changed", strings.Replace(creditObservation, "604800", `604800,"reset_at_ms":20000000`, 1), "quota:weekly:20000000", 2},
+		{"weekly reset near", strings.Replace(creditObservation, "604800", `604800,"reset_at_ms":2000000`, 1), "", 0},
 		{"no longer triggered", `{"state":"stale"}`, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -589,7 +635,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 		}
 		return result.Policy
 	}
-	const body = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1}`
+	const body = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1,"weekly_reset_guard_minutes":60}`
 	readOnly := newApp(cfg, time.Now)
 	put(readOnly, body, false, 401)
 	put(readOnly, body, true, 403)
@@ -605,6 +651,8 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 	})
 	for _, invalid := range []string{
 		"{}", "null", body + " {}", body + strings.Repeat(" ", 4096), `{"mode":"invalid"}`, `{"mode":"manual","group_id":1}`,
+		`{"mode":"quota","weekly_reset_guard_minutes":-1}`, `{"mode":"quota","weekly_reset_guard_minutes":153722868}`,
+		`{"mode":"quota","weekly_reset_guard_minutes":1.5}`,
 		`{"mode":"quota","percent":-1}`, `{"mode":"quota","percent":100}`, `{"mode":"quota","percent":0.5}`,
 		`{"mode":"manual","window":"daily"}`, `{"mode":"expiry","minutes":153722868}`, `{"mode":"expiry","minutes":0}`,
 	} {
@@ -614,7 +662,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 		t.Fatal("invalid update had side effects")
 	}
 	got := put(a, body, true, 200)
-	if calls != 1 || got.Error == "" || got.LastRunAt != now.UnixMilli() || got.resetCreditPolicy != (resetCreditPolicy{"quota", 99, "five_hour", 1}) {
+	if calls != 1 || got.Error == "" || got.LastRunAt != now.UnixMilli() || got.resetCreditPolicy != (resetCreditPolicy{"quota", 99, "five_hour", 1, 60}) {
 		t.Fatalf("sync failure: calls=%d status=%+v", calls, got)
 	}
 	reloaded, err := newResetCreditPolicyStore(path)
@@ -622,7 +670,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 		t.Fatalf("save rolled back: %v %v", reloaded, err)
 	}
 	got = put(a, `{"mode":"manual"}`, true, 200)
-	if got.Error != "" || got.resetCreditPolicy != (resetCreditPolicy{"manual", 99, "five_hour", 1}) || calls != 1 {
+	if got.Error != "" || got.resetCreditPolicy != (resetCreditPolicy{"manual", 99, "five_hour", 1, 60}) || calls != 1 {
 		t.Fatalf("manual update: calls=%d status=%+v", calls, got)
 	}
 	got = put(a, `{"mode":"either","percent":0}`, true, 200)

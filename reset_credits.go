@@ -19,14 +19,15 @@ import (
 )
 
 type resetCreditPolicy struct {
-	Mode    string `json:"mode"`
-	Percent int    `json:"percent"`
-	Window  string `json:"window"`
-	Minutes int    `json:"minutes"`
+	Mode                    string `json:"mode"`
+	Percent                 int    `json:"percent"`
+	Window                  string `json:"window"`
+	Minutes                 int    `json:"minutes"`
+	WeeklyResetGuardMinutes int    `json:"weekly_reset_guard_minutes"`
 }
 
 func defaultResetCreditPolicy() resetCreditPolicy {
-	return resetCreditPolicy{Mode: "manual", Percent: 1, Window: "weekly", Minutes: 10}
+	return resetCreditPolicy{Mode: "manual", Percent: 1, Window: "weekly", Minutes: 10, WeeklyResetGuardMinutes: 180}
 }
 
 func (p resetCreditPolicy) validate() error {
@@ -42,6 +43,9 @@ func (p resetCreditPolicy) validate() error {
 	case "weekly", "five_hour", "both":
 	default:
 		return errors.New("请选择周窗口、5 小时窗口或两者。")
+	}
+	if p.WeeklyResetGuardMinutes < 0 || p.WeeklyResetGuardMinutes > int(math.MaxInt64/time.Minute) {
+		return errors.New("周额度重置前停用时间须为 0 到 153722867 分钟。")
 	}
 	if p.Minutes < 1 || p.Minutes > int(math.MaxInt64/time.Minute) {
 		return errors.New("到期时间须为 1 到 153722867 分钟。")
@@ -63,10 +67,27 @@ type resetCreditPolicyStore struct {
 }
 
 type resetCreditPolicyInput struct {
-	Mode    string  `json:"mode"`
-	Percent *int    `json:"percent"`
-	Window  *string `json:"window"`
-	Minutes *int    `json:"minutes"`
+	Mode                    string  `json:"mode"`
+	Percent                 *int    `json:"percent"`
+	Window                  *string `json:"window"`
+	Minutes                 *int    `json:"minutes"`
+	WeeklyResetGuardMinutes *int    `json:"weekly_reset_guard_minutes"`
+}
+
+func (p *resetCreditPolicy) apply(input resetCreditPolicyInput) {
+	p.Mode = input.Mode
+	if input.Percent != nil {
+		p.Percent = *input.Percent
+	}
+	if input.Window != nil {
+		p.Window = *input.Window
+	}
+	if input.Minutes != nil {
+		p.Minutes = *input.Minutes
+	}
+	if input.WeeklyResetGuardMinutes != nil {
+		p.WeeklyResetGuardMinutes = *input.WeeklyResetGuardMinutes
+	}
 }
 
 func decodeResetCreditPolicy(r io.Reader) (resetCreditPolicyInput, error) {
@@ -103,7 +124,8 @@ func newResetCreditPolicyStore(path string) (*resetCreditPolicyStore, error) {
 	if input.Percent == nil || input.Window == nil || input.Minutes == nil {
 		return nil, fmt.Errorf("incomplete reset credit policy %q", s.path)
 	}
-	p := resetCreditPolicy{Mode: input.Mode, Percent: *input.Percent, Window: *input.Window, Minutes: *input.Minutes}
+	p := defaultResetCreditPolicy()
+	p.apply(input)
 	if err := p.validate(); err != nil {
 		return nil, fmt.Errorf("invalid reset credit policy %q: %w", s.path, err)
 	}
@@ -129,16 +151,7 @@ func (s *resetCreditPolicyStore) Save(input resetCreditPolicyInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p := s.status.resetCreditPolicy
-	p.Mode = input.Mode
-	if input.Percent != nil {
-		p.Percent = *input.Percent
-	}
-	if input.Window != nil {
-		p.Window = *input.Window
-	}
-	if input.Minutes != nil {
-		p.Minutes = *input.Minutes
-	}
+	p.apply(input)
 	if err := p.validate(); err != nil {
 		return err
 	}
@@ -192,6 +205,10 @@ func (a *app) updateResetCreditPolicy(w http.ResponseWriter, req *http.Request) 
 	}{runner.store.Status(a.autoWeightEnabled), syncError})
 }
 
+func isResetCreditWeeklyWindow(w quotaWindow) bool {
+	return w.Seconds == weekSeconds || (w.Seconds == 0 && w.LabelKey == "weekly")
+}
+
 func resetCreditTrigger(p resetCreditPolicy, obs *upstreamObservation, now time.Time) string {
 	if obs == nil || obs.State != "fresh" || obs.LastErrorCode != "" || obs.Snapshot == nil ||
 		obs.Snapshot.ResetCreditsAvailable == nil || *obs.Snapshot.ResetCreditsAvailable <= 0 {
@@ -209,13 +226,23 @@ func resetCreditTrigger(p resetCreditPolicy, obs *upstreamObservation, now time.
 		}
 	}
 	if p.Mode == "quota" || p.Mode == "either" {
+		// Check the weekly reset before a five-hour window can trigger redemption.
+		if p.WeeklyResetGuardMinutes > 0 {
+			cutoff := now.Add(time.Duration(p.WeeklyResetGuardMinutes) * time.Minute).UnixMilli()
+			for _, w := range obs.Snapshot.Windows {
+				if w.Scope == "account" && w.Unit == "percent" && isResetCreditWeeklyWindow(w) &&
+					w.ResetAt != nil && *w.ResetAt > now.UnixMilli() && *w.ResetAt <= cutoff {
+					return ""
+				}
+			}
+		}
 		for _, w := range obs.Snapshot.Windows {
 			if w.Scope != "account" || w.Remaining == nil || w.Unit != "percent" || *w.Remaining > float64(p.Percent) {
 				continue
 			}
 			var period string
 			switch {
-			case w.Seconds == weekSeconds || (w.Seconds == 0 && w.LabelKey == "weekly"):
+			case isResetCreditWeeklyWindow(w):
 				period = "weekly"
 			case w.Seconds == 5*3600 || (w.Seconds == 0 && w.LabelKey == "session"):
 				period = "five_hour"

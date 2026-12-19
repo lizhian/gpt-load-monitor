@@ -70,6 +70,7 @@
       expiryEnabled: false,
       window: "weekly",
       percent: "1",
+      guardMinutes: "180",
       minutes: "10",
       dirty: false,
       saving: false,
@@ -1505,6 +1506,7 @@
       state.resetCreditForm.expiryEnabled = mode === "expiry" || mode === "either";
       state.resetCreditForm.window = ["weekly", "five_hour", "both"].includes(policy.window) ? policy.window : "weekly";
       state.resetCreditForm.percent = String(toFiniteNum(policy.percent) ?? 1);
+      state.resetCreditForm.guardMinutes = String(toFiniteNum(policy.weekly_reset_guard_minutes) ?? 180);
       state.resetCreditForm.minutes = String(toFiniteNum(policy.minutes) ?? 10);
     }
 
@@ -1527,6 +1529,7 @@
     const expiryToggleEl = byId("reset-credit-expiry-toggle");
     const quotaFieldsEl = byId("reset-credit-quota-fields");
     const expiryFieldsEl = byId("reset-credit-expiry-fields");
+    const guardInputEl = byId("reset-credit-guard-input");
     const percentInputEl = byId("reset-credit-percent-input");
     const minutesInputEl = byId("reset-credit-minutes-input");
     const applyBtnEl = byId("reset-credit-apply-btn");
@@ -1555,6 +1558,12 @@
         percentInputEl.value = state.resetCreditForm.percent;
       }
       percentInputEl.disabled = disabled || !quotaEnabled;
+    }
+    if (guardInputEl) {
+      if (guardInputEl.value !== state.resetCreditForm.guardMinutes) {
+        guardInputEl.value = state.resetCreditForm.guardMinutes;
+      }
+      guardInputEl.disabled = disabled || !quotaEnabled;
     }
     if (minutesInputEl) {
       if (minutesInputEl.value !== state.resetCreditForm.minutes) {
@@ -3222,6 +3231,15 @@
         renderQuotaSection();
         return;
       }
+      const rawGuard = state.resetCreditForm.guardMinutes.trim();
+      const guard = /^\d+$/.test(rawGuard) ? Number(rawGuard) : NaN;
+      if (!Number.isSafeInteger(guard) || guard < 0 || guard > 153722867) {
+        state.resetCreditForm.syncError = "周额度重置前停用时间须为 0 到 153722867 之间的整数分钟。";
+        renderTopStatus();
+        renderQuotaSection();
+        return;
+      }
+      payload.weekly_reset_guard_minutes = guard;
       payload.window = state.resetCreditForm.window;
       payload.percent = percent;
     }
@@ -3508,7 +3526,11 @@
         });
       }
 
-      for (const [id, field] of [["reset-credit-percent-input", "percent"], ["reset-credit-minutes-input", "minutes"]]) {
+      for (const [id, field] of [
+        ["reset-credit-percent-input", "percent"],
+        ["reset-credit-guard-input", "guardMinutes"],
+        ["reset-credit-minutes-input", "minutes"],
+      ]) {
         const input = byId(id);
         if (!input) continue;
         input.addEventListener("input", function () {
