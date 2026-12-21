@@ -1372,6 +1372,23 @@
     }
   }
 
+  function setControlHint(hintEl, writable, dirty) {
+    if (!hintEl) return;
+    if (!writable) {
+      hintEl.textContent = "只读模式（AUTO_WEIGHT_ENABLED=false）";
+      hintEl.dataset.state = "readonly";
+      hintEl.hidden = false;
+    } else if (dirty) {
+      hintEl.textContent = "未应用";
+      hintEl.dataset.state = "dirty";
+      hintEl.hidden = false;
+    } else {
+      hintEl.textContent = "";
+      delete hintEl.dataset.state;
+      hintEl.hidden = true;
+    }
+  }
+
   function renderFastModeControls(fastMode) {
     const controlsEl = byId("quota-fast-mode-controls");
     if (!controlsEl) return;
@@ -1422,18 +1439,7 @@
       applyBtnEl.disabled = disabled;
       applyBtnEl.textContent = state.fastModeForm.saving ? "应用中…" : "应用";
     }
-    if (hintEl) {
-      if (!writable) {
-        hintEl.textContent = "只读模式（AUTO_WEIGHT_ENABLED=false）";
-        hintEl.hidden = false;
-      } else if (state.fastModeForm.dirty) {
-        hintEl.textContent = "未应用";
-        hintEl.hidden = false;
-      } else {
-        hintEl.textContent = "";
-        hintEl.hidden = true;
-      }
-    }
+    setControlHint(hintEl, writable, state.fastModeForm.dirty);
     controlsEl.hidden = false;
   }
 
@@ -1575,18 +1581,7 @@
       applyBtnEl.disabled = disabled;
       applyBtnEl.textContent = state.resetCreditForm.saving ? "应用中…" : "应用";
     }
-    if (hintEl) {
-      if (!writable) {
-        hintEl.textContent = "只读模式（AUTO_WEIGHT_ENABLED=false）";
-        hintEl.hidden = false;
-      } else if (state.resetCreditForm.dirty) {
-        hintEl.textContent = "未应用";
-        hintEl.hidden = false;
-      } else {
-        hintEl.textContent = "";
-        hintEl.hidden = true;
-      }
-    }
+    setControlHint(hintEl, writable, state.resetCreditForm.dirty);
     controlsEl.hidden = false;
   }
 
@@ -3475,11 +3470,7 @@
           state.fastModeForm.syncError = null;
           const writable = !(state.sections.quota.data && state.sections.quota.data.fast_mode && state.sections.quota.data.fast_mode.writable === false);
           updateFastModePresetStates(!writable || state.fastModeForm.saving || state.fastModeForm.mode !== "auto");
-          const hintEl = byId("fast-mode-control-hint");
-          if (hintEl && writable) {
-            hintEl.textContent = "未应用";
-            hintEl.hidden = false;
-          }
+          setControlHint(byId("fast-mode-control-hint"), writable, true);
         });
       }
 
@@ -3538,11 +3529,7 @@
           state.resetCreditForm.dirty = true;
           state.resetCreditForm.syncError = null;
           const writable = !(state.resetCreditPolicy && state.resetCreditPolicy.writable === false);
-          const hintEl = byId("reset-credit-control-hint");
-          if (hintEl && writable) {
-            hintEl.textContent = "未应用";
-            hintEl.hidden = false;
-          }
+          setControlHint(byId("reset-credit-control-hint"), writable, true);
         });
       }
 
