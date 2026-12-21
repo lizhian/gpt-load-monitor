@@ -78,17 +78,28 @@ func validateFastModeConfig(cfg fastModeConfig) (fastModeConfig, error) {
 }
 
 type fastModeStore struct {
-	mu   sync.RWMutex
-	path string
-	cfg  fastModeConfig
+	mu     sync.RWMutex
+	path   string
+	shared *monitorStateStore
+	cfg    fastModeConfig
 }
 
 func newFastModeStore(path string) (*fastModeStore, error) {
+	return newFastModeStoreWithState(path, nil)
+}
+
+func newFastModeStoreWithState(path string, shared *monitorStateStore) (*fastModeStore, error) {
 	store := &fastModeStore{
 		path: strings.TrimSpace(path),
 		cfg:  defaultFastModeConfig(),
 	}
 	if store.path == "" {
+		if shared != nil {
+			store.shared = shared
+			if cfg, ok := shared.FastMode(); ok {
+				store.cfg = cfg
+			}
+		}
 		return store, nil
 	}
 	raw, err := os.ReadFile(store.path)
@@ -143,6 +154,10 @@ func (s *fastModeStore) Save(cfg fastModeConfig) error {
 	defer s.mu.Unlock()
 	if s.path != "" {
 		if err := writeJSONAtomically(s.path, validated); err != nil {
+			return err
+		}
+	} else if s.shared != nil {
+		if err := s.shared.SaveFastMode(validated); err != nil {
 			return err
 		}
 	}

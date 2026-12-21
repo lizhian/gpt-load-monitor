@@ -36,11 +36,12 @@ Compose 默认绑定 `127.0.0.1:8080`，可用 `DASHBOARD_PORT` 调整宿主机�
 | `ADDR` | Go 服务监听地址，本地默认 `127.0.0.1:8080`，Docker 内为 `:8080` |
 | `AUTO_WEIGHT_ENABLED` | 是否启用自动调权、Fast 模式切换与重置卡自动使用（含页面在线修改），默认 `true`，设为 `false` 可保持全站纯只读 |
 | `AUTO_WEIGHT_INTERVAL` | 自动调权与 Fast 模式巡检间隔，默认 `30m`，需为正数时长（如 `30m`、`1h`） |
-| `FAST_MODE_CONFIG_FILE` | 可选，Fast 模式策略 JSON 持久化路径；Compose 默认挂载 `dashboard-data:/data` 并写入 `/data/fast-mode.json`，未设置时仅存内存 |
-| `RESET_CREDIT_POLICY_FILE` | 可选，全局重置卡使用策略的 JSON 文件路径。Compose 默认写入同一数据卷的 `/data/reset-credit-policy.json`。直接运行时留空仅存内存，重启恢复默认值 |
+| `CONFIG_FILE` | 可选，统一 JSON 配置文件路径，合并保存 Fast 模式策略、重置卡使用策略及模型检测配置/托管 AccessKey ID（不含明文）/最近 30 条历史；Compose 默认挂载 `dashboard-data:/data` 并写入 `/data/config.json`（同时将 `lmfpd-data.bin` 缓存到同目录）。留空时仅存内存 |
+| `FAST_MODE_CONFIG_FILE` | 可选（旧环境变量覆盖），单独指定 Fast 模式策略 JSON 文件路径；未设置时跟随 `CONFIG_FILE` |
+| `RESET_CREDIT_POLICY_FILE` | 可选（旧环境变量覆盖），单独指定重置卡使用策略 JSON 文件路径；未设置时跟随 `CONFIG_FILE` |
 | `MODEL_DETECT_ENDPOINT_URL` | 可选，模型检测请求的 GPT-Load 基址（如 Docker 内部地址 `http://gpt-load:3001`）。留空时默认回退到 `GPT_LOAD_BASE_URL`，页面只读展示 |
-| `MODEL_DETECT_CONFIG_FILE` | 可选，模型检测配置、托管 AccessKey ID（不含明文）与最近 30 条检测历史的 JSON 持久化路径。Compose 默认 `/data/model-detect.json` |
-| `MODEL_DETECT_DATA_CACHE_FILE` | 可选，`lmfpd` 指纹库缓存文件路径。Compose 默认 `/data/lmfpd-data.bin` |
+| `MODEL_DETECT_CONFIG_FILE` | 可选（旧环境变量覆盖），单独指定模型检测配置与历史的 JSON 文件路径；未设置时跟随 `CONFIG_FILE` |
+| `MODEL_DETECT_DATA_CACHE_FILE` | 可选，`lmfpd` 指纹库缓存文件路径；未设置时默认放在 `MODEL_DETECT_CONFIG_FILE` 或 `CONFIG_FILE` 同目录下的 `lmfpd-data.bin` |
 | `MODEL_DETECT_DATA_DIR` | 可选，本地离线 `lmfpd` 指纹库目录；设置后不访问外网下载 |
 
 AccessKey 和整体用量共用顶部时间筛选，支持近 6 小时、近 12 小时、近 24 小时、今天、昨天、近 7 天和近 30 天，默认近 24 小时。今天和昨天按北京时间零点划分，其余范围滚动计算。
@@ -76,7 +77,7 @@ AccessKey 用量趋势默认显示估算费用，也可切换到请求数、Toke
 - `重置卡自动` 按目标分组跨组去重后的订阅账号统计可用重置卡。总数达到临界值（正整数，默认 1 张）时开启，低于时关闭。部分账号缺少数据时只累加已知数量，全部未知时保持原状。此策略只读取卡数，不消耗重置卡。
 - `始终开启` 与 `始终关闭` 则直接强制对齐目标分组。
 
-关闭时通过 `remove: ["/service_tier"]` 删除客户端传入的 `service_tier`，重新开启时撤销该删除规则。页面「订阅额度」板块可在线配置策略并实时查看上游状态，保存后立即同步一次（配置可选通过 `FAST_MODE_CONFIG_FILE` 原子落盘持久化）。
+关闭时通过 `remove: ["/service_tier"]` 删除客户端传入的 `service_tier`，重新开启时撤销该删除规则。页面「订阅额度」板块可在线配置策略并实时查看上游状态，保存后立即同步一次（配置通过 `CONFIG_FILE` 或 `FAST_MODE_CONFIG_FILE` 原子落盘持久化）。
 
 ## 重置卡使用策略
 
@@ -99,7 +100,7 @@ AccessKey 用量趋势默认显示估算费用，也可切换到请求数、Toke
 
 - **检测窗口与调度**：定时检测仅在北京时间（UTC+8）08:00–21:00 运行。容器重启时按历史记录续算间隔；保存配置仅更新排程，不会自动触发探测。「立即检测」按钮不受时间窗口限制，同一时刻仅允许运行一轮。
 - **检测专用 AccessKey**：首次执行检测时自动在 GPT-Load 创建名为 `模型检测` 的 AccessKey（初始停用并限定 `filters.models` 为目标模型）。仅在探测期间临时启用，通过 `reveal` 在内存读取明文且不落盘；探测结束（含失败/超时）立即置回停用（失败最多重试 3 次并告警）。服务启动时若发现该 Key 仍处于启用状态会自动停用兜底。
-- **漂移告警与历史**：保留最近 30 条检测记录并原子写入 `MODEL_DETECT_CONFIG_FILE`。同一目标模型相邻两次有效检测（`scored`）识别出的 Top-1 模型发生变化时标记 **指纹漂移**。设置 `AUTO_WEIGHT_ENABLED=false` 时，模型检测配置修改、定时调度和手动触发全部禁用。
+- **漂移告警与历史**：保留最近 30 条检测记录并原子写入 `CONFIG_FILE`（或独立指定的 `MODEL_DETECT_CONFIG_FILE`）。同一目标模型相邻两次有效检测（`scored`）识别出的 Top-1 模型发生变化时标记 **指纹漂移**。设置 `AUTO_WEIGHT_ENABLED=false` 时，模型检测配置修改、定时调度和手动触发全部禁用。
 
 ## License
 

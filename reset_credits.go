@@ -63,6 +63,7 @@ type resetCreditPolicyStatus struct {
 type resetCreditPolicyStore struct {
 	mu     sync.RWMutex
 	path   string
+	shared *monitorStateStore
 	status resetCreditPolicyStatus
 }
 
@@ -104,9 +105,19 @@ func decodeResetCreditPolicy(r io.Reader) (resetCreditPolicyInput, error) {
 }
 
 func newResetCreditPolicyStore(path string) (*resetCreditPolicyStore, error) {
+	return newResetCreditPolicyStoreWithState(path, nil)
+}
+
+func newResetCreditPolicyStoreWithState(path string, shared *monitorStateStore) (*resetCreditPolicyStore, error) {
 	s := &resetCreditPolicyStore{path: strings.TrimSpace(path)}
 	s.status.resetCreditPolicy = defaultResetCreditPolicy()
 	if s.path == "" {
+		if shared != nil {
+			s.shared = shared
+			if p, ok := shared.ResetCreditPolicy(); ok {
+				s.status.resetCreditPolicy = p
+			}
+		}
 		return s, nil
 	}
 	file, err := os.Open(s.path)
@@ -157,6 +168,11 @@ func (s *resetCreditPolicyStore) Save(input resetCreditPolicyInput) error {
 	}
 	if s.path != "" {
 		if err := writeJSONAtomically(s.path, p); err != nil {
+			log.Printf("GPT-Load save reset credit policy: %v", err)
+			return errResetCreditSave
+		}
+	} else if s.shared != nil {
+		if err := s.shared.SaveResetCreditPolicy(p); err != nil {
 			log.Printf("GPT-Load save reset credit policy: %v", err)
 			return errResetCreditSave
 		}

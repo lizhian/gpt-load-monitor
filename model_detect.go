@@ -223,17 +223,28 @@ func cloneModelDetectHistory(history []modelDetectRecord) []modelDetectRecord {
 }
 
 type modelDetectStore struct {
-	mu   sync.RWMutex
-	path string
-	data modelDetectPersisted
+	mu     sync.RWMutex
+	path   string
+	shared *monitorStateStore
+	data   modelDetectPersisted
 }
 
 func newModelDetectStore(path string) (*modelDetectStore, error) {
+	return newModelDetectStoreWithState(path, nil)
+}
+
+func newModelDetectStoreWithState(path string, shared *monitorStateStore) (*modelDetectStore, error) {
 	s := &modelDetectStore{
 		path: strings.TrimSpace(path),
 		data: modelDetectPersisted{Config: defaultModelDetectConfig()},
 	}
 	if s.path == "" {
+		if shared != nil {
+			s.shared = shared
+			if data, ok := shared.ModelDetect(); ok {
+				s.data = data
+			}
+		}
 		return s, nil
 	}
 	file, err := os.Open(s.path)
@@ -289,6 +300,16 @@ func (s *modelDetectStore) Snapshot() modelDetectPersisted {
 	}
 }
 
+func (s *modelDetectStore) persist(next modelDetectPersisted) error {
+	if s.path != "" {
+		return writeJSONAtomically(s.path, next)
+	}
+	if s.shared != nil {
+		return s.shared.SaveModelDetect(next)
+	}
+	return nil
+}
+
 func (s *modelDetectStore) SaveConfig(input modelDetectConfigInput) (modelDetectConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -298,11 +319,9 @@ func (s *modelDetectStore) SaveConfig(input modelDetectConfigInput) (modelDetect
 	}
 	next := s.data
 	next.Config = nextCfg
-	if s.path != "" {
-		if err := writeJSONAtomically(s.path, next); err != nil {
-			log.Printf("GPT-Load save model detect config: %v", err)
-			return modelDetectConfig{}, errModelDetectSave
-		}
+	if err := s.persist(next); err != nil {
+		log.Printf("GPT-Load save model detect config: %v", err)
+		return modelDetectConfig{}, errModelDetectSave
 	}
 	s.data = next
 	return nextCfg, nil
@@ -316,10 +335,8 @@ func (s *modelDetectStore) SetAccessKeyID(id int64) error {
 	}
 	next := s.data
 	next.AccessKeyID = id
-	if s.path != "" {
-		if err := writeJSONAtomically(s.path, next); err != nil {
-			return err
-		}
+	if err := s.persist(next); err != nil {
+		return err
 	}
 	s.data = next
 	return nil
@@ -350,10 +367,8 @@ func (s *modelDetectStore) AppendRecord(rec modelDetectRecord) (modelDetectRecor
 	history = append(history, s.data.History[:limit]...)
 	next := s.data
 	next.History = history
-	if s.path != "" {
-		if err := writeJSONAtomically(s.path, next); err != nil {
-			return rec, err
-		}
+	if err := s.persist(next); err != nil {
+		return rec, err
 	}
 	s.data = next
 	return rec, nil
@@ -566,14 +581,22 @@ type modelDetectRunner struct {
 }
 
 func newModelDetectRunner(up upstream, endpointURL, configFile, cacheFile, dataDir string, writable bool, now func() time.Time) (*modelDetectRunner, error) {
-	store, err := newModelDetectStore(configFile)
+	return newModelDetectRunnerWithState(up, endpointURL, configFile, "", cacheFile, dataDir, writable, nil, now)
+}
+
+func newModelDetectRunnerWithState(up upstream, endpointURL, configFile, sharedStatePath, cacheFile, dataDir string, writable bool, shared *monitorStateStore, now func() time.Time) (*modelDetectRunner, error) {
+	store, err := newModelDetectStoreWithState(configFile, shared)
 	if err != nil {
 		return nil, err
 	}
 	if now == nil {
 		now = time.Now
 	}
-	loader := newLMFPDProbeLoader(configFile, cacheFile, dataDir)
+	effectiveConfigPath := strings.TrimSpace(configFile)
+	if effectiveConfigPath == "" {
+		effectiveConfigPath = strings.TrimSpace(sharedStatePath)
+	}
+	loader := newLMFPDProbeLoader(effectiveConfigPath, cacheFile, dataDir)
 	snap := store.Snapshot()
 	keyStatus := "uncreated"
 	if snap.AccessKeyID > 0 {

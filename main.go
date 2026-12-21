@@ -42,6 +42,7 @@ type config struct {
 	secureCookie          bool
 	autoWeightEnabled        bool
 	autoWeightInterval       time.Duration
+	configFile               string
 	fastModeConfigFile       string
 	resetCreditPolicyFile    string
 	modelDetectEndpointURL   string
@@ -68,6 +69,7 @@ func loadConfig() (config, error) {
 		sessionKey:               os.Getenv("SESSION_SECRET"),
 		autoWeightEnabled:        true,
 		autoWeightInterval:       defaultAutoWeightInterval,
+		configFile:               strings.TrimSpace(os.Getenv("CONFIG_FILE")),
 		fastModeConfigFile:       strings.TrimSpace(os.Getenv("FAST_MODE_CONFIG_FILE")),
 		resetCreditPolicyFile:    strings.TrimSpace(os.Getenv("RESET_CREDIT_POLICY_FILE")),
 		modelDetectEndpointURL:   strings.TrimSpace(os.Getenv("MODEL_DETECT_ENDPOINT_URL")),
@@ -203,11 +205,15 @@ func newApp(cfg config, now func() time.Time) *app {
 }
 
 func newAppChecked(cfg config, now func() time.Time) (*app, error) {
-	store, err := newFastModeStore(cfg.fastModeConfigFile)
+	sharedState, err := newMonitorStateStore(cfg.configFile)
 	if err != nil {
 		return nil, err
 	}
-	policy, err := newResetCreditPolicyStore(cfg.resetCreditPolicyFile)
+	store, err := newFastModeStoreWithState(cfg.fastModeConfigFile, sharedState)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := newResetCreditPolicyStoreWithState(cfg.resetCreditPolicyFile, sharedState)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +239,7 @@ func newAppChecked(cfg config, now func() time.Time) (*app, error) {
 	if detectEndpoint == "" {
 		detectEndpoint = cfg.baseURL
 	}
-	modelDetect, err := newModelDetectRunner(up, detectEndpoint, cfg.modelDetectConfigFile, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir, cfg.autoWeightEnabled, now)
+	modelDetect, err := newModelDetectRunnerWithState(up, detectEndpoint, cfg.modelDetectConfigFile, cfg.configFile, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir, cfg.autoWeightEnabled, sharedState, now)
 	if err != nil {
 		return nil, err
 	}
