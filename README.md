@@ -38,6 +38,10 @@ Compose 默认绑定 `127.0.0.1:8080`，可用 `DASHBOARD_PORT` 调整宿主机�
 | `AUTO_WEIGHT_INTERVAL` | 自动调权与 Fast 模式巡检间隔，默认 `30m`，需为正数时长（如 `30m`、`1h`） |
 | `FAST_MODE_CONFIG_FILE` | 可选，Fast 模式策略 JSON 持久化路径；Compose 默认挂载 `dashboard-data:/data` 并写入 `/data/fast-mode.json`，未设置时仅存内存 |
 | `RESET_CREDIT_POLICY_FILE` | 可选，全局重置卡使用策略的 JSON 文件路径。Compose 默认写入同一数据卷的 `/data/reset-credit-policy.json`。直接运行时留空仅存内存，重启恢复默认值 |
+| `MODEL_DETECT_ENDPOINT_URL` | 可选，模型检测请求的 GPT-Load 基址（如 Docker 内部地址 `http://gpt-load:3001`）。留空时默认回退到 `GPT_LOAD_BASE_URL`，页面只读展示 |
+| `MODEL_DETECT_CONFIG_FILE` | 可选，模型检测配置、托管 AccessKey ID（不含明文）与最近 30 条检测历史的 JSON 持久化路径。Compose 默认 `/data/model-detect.json` |
+| `MODEL_DETECT_DATA_CACHE_FILE` | 可选，`lmfpd` 指纹库缓存文件路径。Compose 默认 `/data/lmfpd-data.bin` |
+| `MODEL_DETECT_DATA_DIR` | 可选，本地离线 `lmfpd` 指纹库目录；设置后不访问外网下载 |
 
 AccessKey 和整体用量共用顶部时间筛选，支持近 6 小时、近 12 小时、近 24 小时、今天、昨天、近 7 天和近 30 天，默认近 24 小时。今天和昨天按北京时间零点划分，其余范围滚动计算。
 
@@ -87,7 +91,15 @@ AccessKey 用量趋势默认显示估算费用，也可切换到请求数、Toke
 
 策略文件不存在时使用默认值，保存时原子写入。已有文件必须包含完整有效的配置，例如 `{"mode":"manual","percent":1,"window":"weekly","minutes":10}`，否则服务启动报错。
 
-运行 `go test ./...` 验证登录保护、上游部分失败处理、北京时间日界、额度及 AccessKey 计算、自动调权、Fast 模式切换与重置卡使用逻辑。
+运行 `go test ./...` 验证登录保护、上游部分失败处理、北京时间日界、额度及 AccessKey 计算、自动调权、Fast 模式切换、重置卡使用与模型检测逻辑。
+
+## 模型检测
+
+看板支持基于 `lmfpd` 指纹库的周期性 **模型检测**，可在「模型检测」面板配置启用开关、单个目标模型 ID、检测间隔（默认 30 分钟，范围 1–10080 分钟）和协议（默认自动推断：`claude` → `messages`、`gemini` → `gemini`、其余 → `responses`）。
+
+- **检测窗口与调度**：定时检测仅在北京时间（UTC+8）08:00–21:00 运行。容器重启时按历史记录续算间隔；保存配置仅更新排程，不会自动触发探测。「立即检测」按钮不受时间窗口限制，同一时刻仅允许运行一轮。
+- **检测专用 AccessKey**：首次执行检测时自动在 GPT-Load 创建名为 `gpt-load-monitor-model-detect` 的 AccessKey（初始停用并限定 `filters.models` 为目标模型）。仅在探测期间临时启用，通过 `reveal` 在内存读取明文且不落盘；探测结束（含失败/超时）立即置回停用（失败最多重试 3 次并告警）。服务启动时若发现该 Key 仍处于启用状态会自动停用兜底。
+- **漂移告警与历史**：保留最近 30 条检测记录并原子写入 `MODEL_DETECT_CONFIG_FILE`。同一目标模型相邻两次有效检测（`scored`）识别出的 Top-1 模型发生变化时标记 **指纹漂移**。设置 `AUTO_WEIGHT_ENABLED=false` 时，模型检测配置修改、定时调度和手动触发全部禁用。
 
 ## License
 

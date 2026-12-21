@@ -2241,6 +2241,119 @@ html:not(.show-relative-cost) .relative-cost {
 }
 
 /* ==========================================================================
+   Model Fingerprint Detection Panel
+   ========================================================================== */
+
+.model-detect-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: 12px 14px;
+  background-color: var(--color-paper-3);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-control);
+}
+
+.model-detect-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.model-detect-form .range-group {
+  padding: 2px;
+  gap: 2px;
+  background-color: var(--color-paper);
+}
+
+.model-detect-switch {
+  width: auto;
+  flex: none;
+}
+
+.strategy-input-wrap--model {
+  width: 240px;
+  max-width: 100%;
+}
+
+.model-detect-form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-md);
+  padding-top: var(--space-xs);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+
+.model-detect-info {
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+  font-family: var(--font-outlier);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.model-detect-actions {
+  flex: none;
+}
+
+.model-detect-metrics-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.model-detect-metric-val {
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.model-detect-top1-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.model-detect-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--color-ink-2);
+}
+
+.model-detect-candidate-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.model-detect-candidate-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.model-detect-candidate-prob {
+  flex: none;
+  color: var(--color-muted);
+}
+
+.model-detect-status-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ==========================================================================
    Container-Adaptive Component Rules (form-factor-adaptation)
    ========================================================================== */
 
@@ -2255,6 +2368,10 @@ html:not(.show-relative-cost) .relative-cost {
 @container panel (inline-size < 820px) {
   .reset-credit-conditions {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .model-detect-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -2271,8 +2388,13 @@ html:not(.show-relative-cost) .relative-cost {
 
 @container panel (inline-size < 520px) {
   .strategy-accordion-summary,
-  .strategy-panel {
+  .strategy-panel,
+  .model-detect-form {
     padding-inline: var(--space-sm);
+  }
+
+  .strategy-input-wrap--model {
+    width: 100%;
   }
 
   .fast-mode-bar-actions {
@@ -2309,7 +2431,8 @@ html:not(.show-relative-cost) .relative-cost {
 
 @container panel (inline-size < 310px) {
   .health-metrics-grid,
-  .usage-metrics-grid {
+  .usage-metrics-grid,
+  .model-detect-metrics-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -2514,6 +2637,7 @@ html:not(.show-relative-cost) .relative-cost {
   .quota-item,
   .strategy-accordion,
   .strategy-panel,
+  .model-detect-form,
   .reset-credit-condition,
   .strategy-input-wrap,
   .hairline-grid,

@@ -1,6 +1,8 @@
 FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
 WORKDIR /src
-COPY go.mod *.go ./
+COPY go.mod go.sum ./
+RUN go mod download
+COPY *.go ./
 COPY web ./web
 RUN go test ./...
 ARG TARGETOS

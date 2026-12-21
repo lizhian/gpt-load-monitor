@@ -57,6 +57,9 @@
     weightAdjust: null,
     resetCreditPolicy: null,
     resetCreditPolicyVersion: 0,
+    modelDetect: null,
+    modelDetectVersion: 0,
+    modelDetectPollTimerId: null,
     fastModeForm: {
       mode: "auto",
       threshold: "100",
@@ -74,6 +77,16 @@
       minutes: "10",
       dirty: false,
       saving: false,
+      syncError: null,
+    },
+    modelDetectForm: {
+      enabled: false,
+      modelId: "",
+      intervalMinutes: "30",
+      protocol: "auto",
+      dirty: false,
+      saving: false,
+      triggering: false,
       syncError: null,
     },
     usageByRange: createRangeCache(),
@@ -3042,6 +3055,7 @@
     state.abortController = controller;
     const seq = ++state.requestSeq;
     const policyVersionAtStart = state.resetCreditPolicyVersion;
+    const modelDetectVersionAtStart = state.modelDetectVersion;
     let refreshModelCache = false;
 
     state.isLoading = true;
@@ -3085,6 +3099,10 @@
         state.resetCreditPolicy = body.reset_credit_policy && typeof body.reset_credit_policy === "object" ? body.reset_credit_policy : null;
         state.resetCreditForm.syncError = null;
       }
+      if (modelDetectVersionAtStart === state.modelDetectVersion) {
+        state.modelDetect = body.model_detect && typeof body.model_detect === "object" ? body.model_detect : null;
+        state.modelDetectForm.syncError = null;
+      }
       state.fastModeForm.syncError = null;
 
       expireCalendarCache(requestedRange);
@@ -3121,9 +3139,451 @@
   function renderAll() {
     renderTopStatus();
     renderQuotaSection();
+    renderModelDetectSection();
     renderAccessKeysSection();
     renderHealthSection();
     renderUsageSection();
+  }
+
+  function formatModelDetectProtocol(protocol) {
+    const map = {
+      auto: "自动",
+      responses: "Responses",
+      chat_completions: "Chat",
+      messages: "Messages",
+      gemini: "Gemini",
+    };
+    return map[protocol] || protocol || "—";
+  }
+
+  function formatModelDetectDecision(decision) {
+    const map = {
+      scored: { label: "已完成", tone: "ok" },
+      partial: { label: "部分样本", tone: "warn" },
+      unscorable: { label: "无法打分", tone: "warn" },
+      not_model: { label: "非模型序列", tone: "bad" },
+      error: { label: "失败", tone: "bad" },
+    };
+    return map[decision] || { label: decision || "未知", tone: "neutral" };
+  }
+
+  function formatModelDetectKeyStatus(status) {
+    const map = {
+      uncreated: "未创建",
+      disabled: "已停用",
+      active: "临时启用中",
+      unknown: "状态未知",
+    };
+    return map[status] || status || "未知";
+  }
+
+  function formatModelDetectDuration(ms) {
+    const n = toFiniteNum(ms);
+    if (n === null || n < 0) return "—";
+    if (n < 1000) return `${Math.round(n)} ms`;
+    return `${(n / 1000).toFixed(1)} s`;
+  }
+
+  function stopModelDetectPoll() {
+    if (state.modelDetectPollTimerId !== null) {
+      window.clearTimeout(state.modelDetectPollTimerId);
+      state.modelDetectPollTimerId = null;
+    }
+  }
+
+  function scheduleModelDetectPoll() {
+    stopModelDetectPoll();
+    const md = state.modelDetect;
+    if (!md || !md.running || document.hidden) return;
+    state.modelDetectPollTimerId = window.setTimeout(function () {
+      state.modelDetectPollTimerId = null;
+      void pollModelDetectStatus();
+    }, 2000);
+  }
+
+  async function pollModelDetectStatus() {
+    if (document.hidden) return;
+    const versionAtStart = state.modelDetectVersion;
+    try {
+      const response = await fetch("/api/model-detect", {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (response.status === 401) {
+        window.location.assign("/");
+        return;
+      }
+      if (!response.ok) return;
+      const body = await response.json();
+      if (versionAtStart === state.modelDetectVersion && body && typeof body === "object") {
+        state.modelDetect = body;
+        renderModelDetectSection();
+      }
+    } catch (_err) {
+      // Next poll or regular dashboard refresh will retry.
+    } finally {
+      scheduleModelDetectPoll();
+    }
+  }
+
+  function renderModelDetectSection() {
+    const sectionEl = byId("section-model-detect");
+    const statusBadgeEl = byId("model-detect-status-badge");
+    const driftBadgeEl = byId("model-detect-drift-badge");
+    const metaEl = byId("model-detect-meta");
+    const keyErrorEl = byId("model-detect-key-error");
+    const errorEl = byId("model-detect-error");
+    const formEl = byId("model-detect-form");
+    const enabledToggleEl = byId("model-detect-enabled-toggle");
+    const modelInputEl = byId("model-detect-model-input");
+    const intervalInputEl = byId("model-detect-interval-input");
+    const infoEl = byId("model-detect-endpoint-info");
+    const hintEl = byId("model-detect-control-hint");
+    const saveBtnEl = byId("model-detect-save-btn");
+    const runBtnEl = byId("model-detect-run-btn");
+    const emptyEl = byId("model-detect-empty");
+    const latestEl = byId("model-detect-latest");
+    const historyPanelEl = byId("model-detect-history-panel");
+    const historyCountEl = byId("model-detect-history-count");
+    const historyTbodyEl = byId("model-detect-history-tbody");
+    const bankMetaEl = byId("model-detect-bank-meta");
+
+    const md = state.modelDetect;
+    if (sectionEl) {
+      sectionEl.setAttribute("aria-busy", String(state.isLoading && !md));
+    }
+
+    if (!md) {
+      setAlert(keyErrorEl, null);
+      setAlert(errorEl, state.modelDetectForm.syncError);
+      if (statusBadgeEl) {
+        statusBadgeEl.className = "badge badge--neutral";
+        statusBadgeEl.textContent = "等待数据";
+      }
+      if (driftBadgeEl) driftBadgeEl.hidden = true;
+      if (latestEl) latestEl.hidden = true;
+      if (historyPanelEl) historyPanelEl.hidden = true;
+      if (emptyEl) {
+        emptyEl.textContent = state.isLoading ? "正在加载模型检测状态…" : "暂无可用检测状态";
+        emptyEl.hidden = false;
+      }
+      stopModelDetectPoll();
+      return;
+    }
+
+    const cfg = md.config && typeof md.config === "object" ? md.config : {};
+    if (!state.modelDetectForm.dirty && !state.modelDetectForm.saving) {
+      state.modelDetectForm.enabled = Boolean(cfg.enabled);
+      state.modelDetectForm.modelId = typeof cfg.model_id === "string" ? cfg.model_id : "";
+      state.modelDetectForm.intervalMinutes = String(toFiniteNum(cfg.interval_minutes) ?? 30);
+      state.modelDetectForm.protocol = typeof cfg.protocol === "string" && cfg.protocol ? cfg.protocol : "auto";
+    }
+
+    const writable = md.writable !== false;
+    const running = Boolean(md.running);
+    const saving = state.modelDetectForm.saving;
+    const triggering = state.modelDetectForm.triggering;
+    const inputsDisabled = !writable || saving;
+    const latest = md.latest && typeof md.latest === "object" ? md.latest : null;
+    const history = Array.isArray(md.history) ? md.history : [];
+
+    if (statusBadgeEl) {
+      if (running) {
+        statusBadgeEl.className = "badge badge--cool";
+        statusBadgeEl.textContent = "检测中…";
+      } else if (cfg.enabled && cfg.model_id) {
+        statusBadgeEl.className = "badge badge--ok";
+        statusBadgeEl.textContent = "监听中";
+      } else {
+        statusBadgeEl.className = "badge badge--neutral";
+        statusBadgeEl.textContent = "未启用";
+      }
+    }
+    if (driftBadgeEl) {
+      driftBadgeEl.hidden = !(latest && latest.drifted);
+    }
+    if (metaEl) {
+      const parts = [md.window_text || "北京时间 08:00–21:00"];
+      if (toFiniteNum(md.next_run_at_ms)) {
+        parts.push(`下次 ${formatLocalShortTime(md.next_run_at_ms)}`);
+      }
+      if (latest && toFiniteNum(latest.finished_at_ms)) {
+        parts.push(`上次 ${formatLocalDateTime(latest.finished_at_ms)}`);
+      }
+      metaEl.textContent = parts.join("  |  ");
+    }
+
+    setAlert(keyErrorEl, md.key_error || null);
+    const errs = [];
+    if (state.modelDetectForm.syncError) errs.push(state.modelDetectForm.syncError);
+    if (md.error && md.error !== state.modelDetectForm.syncError) errs.push(md.error);
+    setAlert(errorEl, errs.length > 0 ? errs.join("；") : null);
+
+    if (enabledToggleEl) {
+      enabledToggleEl.checked = state.modelDetectForm.enabled;
+      enabledToggleEl.disabled = inputsDisabled;
+    }
+    if (modelInputEl) {
+      if (modelInputEl.value !== state.modelDetectForm.modelId) {
+        modelInputEl.value = state.modelDetectForm.modelId;
+      }
+      modelInputEl.disabled = inputsDisabled;
+    }
+    if (intervalInputEl) {
+      if (intervalInputEl.value !== state.modelDetectForm.intervalMinutes) {
+        intervalInputEl.value = state.modelDetectForm.intervalMinutes;
+      }
+      intervalInputEl.disabled = inputsDisabled;
+    }
+    if (formEl) {
+      for (const btn of formEl.querySelectorAll("[data-detect-protocol]")) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.detectProtocol === state.modelDetectForm.protocol));
+        btn.disabled = inputsDisabled;
+      }
+    }
+    if (infoEl) {
+      const keyName = md.access_key_name || "gpt-load-monitor-model-detect";
+      const keyState = formatModelDetectKeyStatus(md.access_key_status);
+      const endpoint = md.endpoint_url || "未配置";
+      infoEl.textContent = `端点 ${endpoint}  ·  密钥 ${keyName}（${keyState}）  ·  ${md.window_text || "北京时间 08:00–21:00"}`;
+    }
+    setControlHint(hintEl, writable, state.modelDetectForm.dirty);
+    if (saveBtnEl) {
+      saveBtnEl.disabled = inputsDisabled;
+      saveBtnEl.textContent = saving ? "应用中…" : "应用";
+    }
+    if (runBtnEl) {
+      const hasSavedModel = Boolean(typeof cfg.model_id === "string" && cfg.model_id.trim());
+      runBtnEl.disabled = !writable || running || triggering || !hasSavedModel;
+      runBtnEl.textContent = running ? "检测中…" : triggering ? "启动中…" : "立即检测";
+      runBtnEl.title = !writable
+        ? "只读模式下不可触发"
+        : !hasSavedModel
+          ? "请先填写并应用模型 ID"
+          : "不受 08:00–21:00 时间窗口限制";
+    }
+
+    if (!latest) {
+      if (emptyEl) {
+        emptyEl.textContent = cfg.model_id ? "暂无检测记录，可点击「立即检测」运行首轮探测。" : "请先填写模型 ID 并点击「应用」，之后即可启用定时或手动检测。";
+        emptyEl.hidden = false;
+      }
+      if (latestEl) latestEl.hidden = true;
+    } else {
+      if (emptyEl) emptyEl.hidden = true;
+      if (latestEl) latestEl.hidden = false;
+
+      const targetEl = byId("model-detect-latest-target");
+      const latestMetaEl = byId("model-detect-latest-meta");
+      const predEl = byId("model-detect-latest-prediction");
+      const latestDriftEl = byId("model-detect-latest-drift-badge");
+      const probEl = byId("model-detect-latest-prob");
+      const candsEl = byId("model-detect-latest-candidates");
+      const samplesEl = byId("model-detect-latest-samples");
+      const schedEl = byId("model-detect-latest-schedule");
+
+      if (targetEl) targetEl.textContent = latest.model_id || "—";
+      if (latestMetaEl) {
+        const triggerText = latest.trigger === "manual" ? "手动" : "定时";
+        latestMetaEl.textContent = `${formatModelDetectProtocol(latest.protocol)} · ${triggerText} · ${formatLocalDateTime(latest.finished_at_ms || latest.started_at_ms)}`;
+      }
+      if (predEl) {
+        predEl.textContent = latest.prediction_name || latest.prediction || formatModelDetectDecision(latest.decision).label;
+      }
+      if (latestDriftEl) {
+        latestDriftEl.hidden = !latest.drifted;
+      }
+      if (probEl) {
+        const prob = toFiniteNum(latest.probability);
+        if (latest.drifted && (latest.previous_prediction_name || latest.previous_prediction)) {
+          const prevLabel = latest.previous_prediction_name || latest.previous_prediction;
+          const probText = prob !== null ? `置信度 ${formatPercent(prob)}` : "暂无置信度";
+          probEl.textContent = `${probText} · 上次为 ${prevLabel}`;
+        } else if (prob !== null) {
+          probEl.textContent = `置信度 ${formatPercent(prob)}${latest.family_name ? ` · ${latest.family_name}` : ""}`;
+        } else if (latest.decision === "partial") {
+          probEl.textContent = "部分样本，暂不提供置信度";
+        } else {
+          probEl.textContent = latest.error || "—";
+        }
+      }
+      if (candsEl) {
+        clearChildren(candsEl);
+        const candidates = Array.isArray(latest.candidates) ? latest.candidates : [];
+        if (candidates.length === 0) {
+          candsEl.appendChild(createEl("span", { className: "metric-sub", text: "暂无候选排名" }));
+        } else {
+          candidates.forEach(function (cand, idx) {
+            const p = toFiniteNum(cand.probability);
+            const rightText = p !== null ? formatPercent(p) : toFiniteNum(cand.score) !== null ? cand.score.toFixed(2) : "—";
+            candsEl.appendChild(
+              createEl("div", { className: "model-detect-candidate-row" }, [
+                createEl("span", { className: "model-detect-candidate-name", text: `${idx + 1}. ${cand.display_name || cand.model}` }),
+                createEl("span", { className: "model-detect-candidate-prob measured", text: rightText }),
+              ])
+            );
+          });
+        }
+      }
+      if (samplesEl) {
+        const usable = toFiniteNum(latest.usable_samples) ?? 0;
+        const total = toFiniteNum(latest.total_samples) ?? 0;
+        samplesEl.textContent = total > 0 ? `${usable}/${total} · ${formatModelDetectDuration(latest.duration_ms)}` : formatModelDetectDuration(latest.duration_ms);
+      }
+      if (schedEl) {
+        if (running) {
+          schedEl.textContent = "本轮检测运行中…";
+        } else if (toFiniteNum(md.next_run_at_ms)) {
+          schedEl.textContent = `下次计划 ${formatLocalDateTime(md.next_run_at_ms)}`;
+        } else {
+          schedEl.textContent = cfg.enabled ? "等待窗口内排程" : "定时检测未开启";
+        }
+      }
+    }
+
+    if (historyPanelEl && historyTbodyEl) {
+      clearChildren(historyTbodyEl);
+      if (history.length === 0) {
+        historyPanelEl.hidden = true;
+      } else {
+        historyPanelEl.hidden = false;
+        if (historyCountEl) historyCountEl.textContent = `${history.length} 条`;
+        if (bankMetaEl) {
+          bankMetaEl.textContent = md.bank_built_at ? `指纹库 ${md.bank_built_at}` : "";
+        }
+        for (const rec of history) {
+          const decisionMeta = formatModelDetectDecision(rec.decision);
+          const prob = toFiniteNum(rec.probability);
+          const statusChildren = [
+            createEl("span", { className: `badge badge--${decisionMeta.tone}`, text: decisionMeta.label }),
+          ];
+          if (rec.drifted) {
+            statusChildren.push(createEl("span", { className: "badge badge--bad", text: "漂移" }));
+          }
+          const usable = toFiniteNum(rec.usable_samples) ?? 0;
+          const total = toFiniteNum(rec.total_samples) ?? 0;
+          const sampleText = total > 0
+            ? `${usable}/${total} · ${formatModelDetectDuration(rec.duration_ms)}`
+            : formatModelDetectDuration(rec.duration_ms);
+          const row = createEl("tr", rec.decision === "error" || rec.drifted ? { className: "row--error" } : null, [
+            createEl("td", { className: "measured", text: formatLocalDateTime(rec.finished_at_ms || rec.started_at_ms) }),
+            createEl("td", { text: rec.trigger === "manual" ? "手动" : "定时" }),
+            createEl("td", { className: "measured", text: rec.model_id || "—" }),
+            createEl("td", { text: formatModelDetectProtocol(rec.protocol) }),
+            createEl("td", {
+              text: rec.prediction_name || rec.prediction || (rec.error ? rec.error : "—"),
+              attrs: rec.error ? { title: rec.error } : null,
+            }),
+            createEl("td", { className: "num", text: prob !== null ? formatPercent(prob) : "—" }),
+            createEl("td", null, [createEl("div", { className: "model-detect-status-cell" }, statusChildren)]),
+            createEl("td", { className: "num", text: sampleText }),
+          ]);
+          historyTbodyEl.appendChild(row);
+        }
+      }
+    }
+
+    scheduleModelDetectPoll();
+  }
+
+  async function submitModelDetectConfig() {
+    if (state.modelDetectForm.saving) return;
+    const enabled = state.modelDetectForm.enabled;
+    const modelId = String(state.modelDetectForm.modelId || "").trim();
+    const rawInterval = String(state.modelDetectForm.intervalMinutes || "").trim();
+    const interval = /^\d+$/.test(rawInterval) ? Number(rawInterval) : NaN;
+    if (enabled && !modelId) {
+      state.modelDetectForm.syncError = "启用模型检测前请先输入需要检测的模型 ID。";
+      renderModelDetectSection();
+      return;
+    }
+    if (!Number.isSafeInteger(interval) || interval < 1 || interval > 10080) {
+      state.modelDetectForm.syncError = "检测间隔须为 1 到 10080 分钟的整数。";
+      renderModelDetectSection();
+      return;
+    }
+
+    state.modelDetectForm.saving = true;
+    state.modelDetectForm.syncError = null;
+    renderModelDetectSection();
+
+    try {
+      const response = await fetch("/api/model-detect/config", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          enabled,
+          model_id: modelId,
+          interval_minutes: interval,
+          protocol: state.modelDetectForm.protocol,
+        }),
+      });
+      if (response.status === 401) {
+        window.location.assign("/");
+        return;
+      }
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (_err) {
+        body = null;
+      }
+      if (!response.ok) {
+        throw new Error(body && body.error ? String(body.error) : `保存模型检测配置失败（HTTP ${response.status}）`);
+      }
+      state.modelDetectForm.dirty = false;
+      state.modelDetectVersion += 1;
+      if (body && body.model_detect && typeof body.model_detect === "object") {
+        state.modelDetect = body.model_detect;
+      }
+    } catch (err) {
+      state.modelDetectForm.syncError = err && err.message ? err.message : "保存模型检测配置失败。";
+    } finally {
+      state.modelDetectForm.saving = false;
+      renderModelDetectSection();
+    }
+  }
+
+  async function triggerModelDetectRun() {
+    if (state.modelDetectForm.triggering) return;
+    state.modelDetectForm.triggering = true;
+    state.modelDetectForm.syncError = null;
+    renderModelDetectSection();
+
+    try {
+      const response = await fetch("/api/model-detect/run", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (response.status === 401) {
+        window.location.assign("/");
+        return;
+      }
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (_err) {
+        body = null;
+      }
+      if (!response.ok) {
+        throw new Error(body && body.error ? String(body.error) : `触发模型检测失败（HTTP ${response.status}）`);
+      }
+      state.modelDetectVersion += 1;
+      if (body && body.model_detect && typeof body.model_detect === "object") {
+        state.modelDetect = body.model_detect;
+      }
+    } catch (err) {
+      state.modelDetectForm.syncError = err && err.message ? err.message : "触发模型检测失败。";
+    } finally {
+      state.modelDetectForm.triggering = false;
+      renderModelDetectSection();
+    }
   }
 
   async function submitFastModeConfig() {
@@ -3538,6 +3998,60 @@
         submitResetCreditPolicy();
       });
     }
+
+    const modelDetectFormEl = byId("model-detect-form");
+    if (modelDetectFormEl) {
+      modelDetectFormEl.addEventListener("click", function (ev) {
+        const protoBtn = ev.target && typeof ev.target.closest === "function"
+          ? ev.target.closest("button[data-detect-protocol]")
+          : null;
+        if (protoBtn && !protoBtn.disabled) {
+          const nextProto = protoBtn.dataset.detectProtocol;
+          if (nextProto && state.modelDetectForm.protocol !== nextProto) {
+            state.modelDetectForm.protocol = nextProto;
+            state.modelDetectForm.dirty = true;
+            state.modelDetectForm.syncError = null;
+            renderModelDetectSection();
+          }
+        }
+      });
+
+      const enabledToggleEl = byId("model-detect-enabled-toggle");
+      if (enabledToggleEl) {
+        enabledToggleEl.addEventListener("change", function () {
+          state.modelDetectForm.enabled = enabledToggleEl.checked;
+          state.modelDetectForm.dirty = true;
+          state.modelDetectForm.syncError = null;
+          renderModelDetectSection();
+        });
+      }
+
+      for (const [id, field] of [
+        ["model-detect-model-input", "modelId"],
+        ["model-detect-interval-input", "intervalMinutes"],
+      ]) {
+        const input = byId(id);
+        if (!input) continue;
+        input.addEventListener("input", function () {
+          state.modelDetectForm[field] = input.value;
+          state.modelDetectForm.dirty = true;
+          state.modelDetectForm.syncError = null;
+          const writable = !(state.modelDetect && state.modelDetect.writable === false);
+          setControlHint(byId("model-detect-control-hint"), writable, true);
+        });
+      }
+
+      modelDetectFormEl.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        submitModelDetectConfig();
+      });
+    }
+    const modelDetectRunBtn = byId("model-detect-run-btn");
+    if (modelDetectRunBtn) {
+      modelDetectRunBtn.addEventListener("click", function () {
+        void triggerModelDetectRun();
+      });
+    }
     byId("topbar-range-select").addEventListener("change", (event) => {
       selectRange(event.currentTarget.value, true);
     });
@@ -3742,10 +4256,14 @@
     document.addEventListener("visibilitychange", function () {
       if (document.hidden) {
         cancelModelCacheRequest();
-      } else if (state.lastSyncMs && (Date.now() - state.lastSyncMs) >= REFRESH_INTERVAL_MS) {
-        fetchDashboard({ range: state.range });
+        stopModelDetectPoll();
       } else {
-        void fetchModelCacheRates();
+        scheduleModelDetectPoll();
+        if (state.lastSyncMs && (Date.now() - state.lastSyncMs) >= REFRESH_INTERVAL_MS) {
+          fetchDashboard({ range: state.range });
+        } else {
+          void fetchModelCacheRates();
+        }
       }
     });
   }

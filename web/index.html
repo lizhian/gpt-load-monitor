@@ -401,7 +401,146 @@
       </div>
     </section>
 
-    <!-- 3. 服务健康 -->
+    <!-- 3. 模型检测 -->
+    <section class="panel-section" id="section-model-detect" aria-labelledby="heading-model-detect" aria-busy="true">
+      <div class="section-header">
+        <div class="section-heading-group">
+          <h2 id="heading-model-detect" class="section-title">模型检测</h2>
+          <span class="badge badge--neutral" id="model-detect-status-badge">等待数据</span>
+          <span class="badge badge--bad" id="model-detect-drift-badge" hidden>指纹漂移</span>
+        </div>
+        <div class="section-meta" id="model-detect-meta">北京时间 08:00–21:00</div>
+      </div>
+
+      <div class="alert alert--error" id="model-detect-key-error" role="alert" hidden></div>
+      <div class="alert alert--warn" id="model-detect-error" role="alert" hidden></div>
+
+      <form class="model-detect-form" id="model-detect-form" novalidate>
+        <div class="model-detect-form-row">
+          <label class="reset-credit-switch model-detect-switch" for="model-detect-enabled-toggle">
+            <input type="checkbox" role="switch" id="model-detect-enabled-toggle">
+            <span>启用定时检测</span>
+          </label>
+
+          <div class="fast-mode-bar-group">
+            <label class="fast-mode-label" for="model-detect-model-input">模型 ID</label>
+            <div class="strategy-input-wrap strategy-input-wrap--model">
+              <input
+                type="text"
+                id="model-detect-model-input"
+                class="fast-mode-input measured"
+                autocomplete="off"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                maxlength="200"
+                placeholder="例如 claude-opus-4-6"
+              >
+            </div>
+          </div>
+
+          <div class="fast-mode-bar-group">
+            <label class="fast-mode-label" for="model-detect-interval-input">检测间隔</label>
+            <div class="strategy-input-wrap strategy-input-wrap--mins">
+              <input
+                type="number"
+                id="model-detect-interval-input"
+                class="fast-mode-input measured"
+                min="1"
+                max="10080"
+                step="1"
+                inputmode="numeric"
+                value="30"
+                aria-describedby="model-detect-interval-unit"
+              >
+              <span class="strategy-input-affix" id="model-detect-interval-unit">分钟</span>
+            </div>
+          </div>
+
+          <div class="fast-mode-bar-group">
+            <span class="fast-mode-label" id="model-detect-protocol-label">协议</span>
+            <div class="range-group" id="model-detect-protocol-group" role="group" aria-labelledby="model-detect-protocol-label">
+              <button type="button" class="btn btn--segment btn--sm" data-detect-protocol="auto" aria-pressed="true">自动</button>
+              <button type="button" class="btn btn--segment btn--sm" data-detect-protocol="responses" aria-pressed="false">Responses</button>
+              <button type="button" class="btn btn--segment btn--sm" data-detect-protocol="chat_completions" aria-pressed="false">Chat</button>
+              <button type="button" class="btn btn--segment btn--sm" data-detect-protocol="messages" aria-pressed="false">Messages</button>
+              <button type="button" class="btn btn--segment btn--sm" data-detect-protocol="gemini" aria-pressed="false">Gemini</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="model-detect-form-footer">
+          <div class="model-detect-info" id="model-detect-endpoint-info">等待加载检测端点与密钥状态…</div>
+          <div class="fast-mode-bar-actions model-detect-actions">
+            <span class="fast-mode-hint" id="model-detect-control-hint" hidden></span>
+            <button type="submit" class="btn btn--outline btn--sm" id="model-detect-save-btn">应用</button>
+            <button type="button" class="btn btn--primary btn--sm" id="model-detect-run-btn">立即检测</button>
+          </div>
+        </div>
+      </form>
+
+      <div class="empty-state" id="model-detect-empty">暂无检测记录</div>
+
+      <div class="hairline-grid model-detect-metrics-grid" id="model-detect-latest" hidden>
+        <div class="metric-cell">
+          <span class="metric-label">目标模型</span>
+          <span class="metric-primary measured model-detect-metric-val" id="model-detect-latest-target">—</span>
+          <span class="metric-sub" id="model-detect-latest-meta">—</span>
+        </div>
+        <div class="metric-cell metric-cell--hero">
+          <span class="metric-label">识别结果 (Top-1)</span>
+          <div class="model-detect-top1-row">
+            <span class="metric-primary model-detect-metric-val" id="model-detect-latest-prediction">—</span>
+            <span class="badge badge--bad" id="model-detect-latest-drift-badge" hidden>指纹漂移</span>
+          </div>
+          <span class="metric-sub measured" id="model-detect-latest-prob">—</span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-label">Top-3 候选</span>
+          <div class="model-detect-candidates" id="model-detect-latest-candidates"></div>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-label">样本与调度</span>
+          <span class="metric-primary measured model-detect-metric-val" id="model-detect-latest-samples">—</span>
+          <span class="metric-sub" id="model-detect-latest-schedule">—</span>
+        </div>
+      </div>
+
+      <div class="subpanel" id="model-detect-history-panel" hidden>
+        <div class="subpanel-bar">
+          <div class="section-heading-group">
+            <h3 class="subpanel-title">检测历史</h3>
+            <span class="badge badge--neutral measured" id="model-detect-history-count">0 条</span>
+          </div>
+          <span class="subpanel-meta" id="model-detect-bank-meta"></span>
+        </div>
+        <div
+          class="table-scroll table-scroll--compact"
+          role="region"
+          aria-label="模型检测历史"
+          tabindex="0"
+        >
+          <table class="data-table">
+            <caption class="visually-hidden">最近 30 条模型检测记录</caption>
+            <thead>
+              <tr>
+                <th scope="col">时间</th>
+                <th scope="col">触发</th>
+                <th scope="col">目标模型</th>
+                <th scope="col">协议</th>
+                <th scope="col">识别结果</th>
+                <th scope="col" class="num">置信度</th>
+                <th scope="col">状态</th>
+                <th scope="col" class="num">样本 / 耗时</th>
+              </tr>
+            </thead>
+            <tbody id="model-detect-history-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 服务健康 -->
     <section class="panel-section" id="section-health" aria-labelledby="heading-health" aria-busy="true">
       <div class="section-header">
         <div class="section-heading-group">
@@ -474,7 +613,7 @@
       </div>
     </section>
 
-    <!-- 4. 用量统计 -->
+    <!-- 5. 用量统计 -->
     <section class="panel-section" id="section-usage" aria-labelledby="heading-usage" aria-busy="true">
       <div class="section-header">
         <div class="section-heading-group">

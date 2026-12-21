@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -39,24 +40,40 @@ type config struct {
 	password              string
 	sessionKey            string
 	secureCookie          bool
-	autoWeightEnabled     bool
-	autoWeightInterval    time.Duration
-	fastModeConfigFile    string
-	resetCreditPolicyFile string
-	monthlyPrices         map[string]float64
+	autoWeightEnabled        bool
+	autoWeightInterval       time.Duration
+	fastModeConfigFile       string
+	resetCreditPolicyFile    string
+	modelDetectEndpointURL   string
+	modelDetectConfigFile    string
+	modelDetectDataCacheFile string
+	modelDetectDataDir       string
+	monthlyPrices            map[string]float64
+}
+
+func normalizeHTTPBaseURL(raw, envName string) (string, error) {
+	base, err := url.Parse(raw)
+	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
+		return "", errors.New(envName + " must be an HTTP(S) base URL")
+	}
+	return strings.TrimRight(base.String(), "/"), nil
 }
 
 func loadConfig() (config, error) {
 	cfg := config{
-		addr:                  os.Getenv("ADDR"),
-		baseURL:               os.Getenv("GPT_LOAD_BASE_URL"),
-		upstreamKey:           strings.TrimSpace(os.Getenv("GPT_LOAD_AUTH_KEY")),
-		password:              os.Getenv("VIEWER_PASSWORD"),
-		sessionKey:            os.Getenv("SESSION_SECRET"),
-		autoWeightEnabled:     true,
-		autoWeightInterval:    defaultAutoWeightInterval,
-		fastModeConfigFile:    strings.TrimSpace(os.Getenv("FAST_MODE_CONFIG_FILE")),
-		resetCreditPolicyFile: strings.TrimSpace(os.Getenv("RESET_CREDIT_POLICY_FILE")),
+		addr:                     os.Getenv("ADDR"),
+		baseURL:                  os.Getenv("GPT_LOAD_BASE_URL"),
+		upstreamKey:              strings.TrimSpace(os.Getenv("GPT_LOAD_AUTH_KEY")),
+		password:                 os.Getenv("VIEWER_PASSWORD"),
+		sessionKey:               os.Getenv("SESSION_SECRET"),
+		autoWeightEnabled:        true,
+		autoWeightInterval:       defaultAutoWeightInterval,
+		fastModeConfigFile:       strings.TrimSpace(os.Getenv("FAST_MODE_CONFIG_FILE")),
+		resetCreditPolicyFile:    strings.TrimSpace(os.Getenv("RESET_CREDIT_POLICY_FILE")),
+		modelDetectEndpointURL:   strings.TrimSpace(os.Getenv("MODEL_DETECT_ENDPOINT_URL")),
+		modelDetectConfigFile:    strings.TrimSpace(os.Getenv("MODEL_DETECT_CONFIG_FILE")),
+		modelDetectDataCacheFile: strings.TrimSpace(os.Getenv("MODEL_DETECT_DATA_CACHE_FILE")),
+		modelDetectDataDir:       strings.TrimSpace(os.Getenv("MODEL_DETECT_DATA_DIR")),
 	}
 	if cfg.addr == "" {
 		cfg.addr = "127.0.0.1:8080"
@@ -64,11 +81,19 @@ func loadConfig() (config, error) {
 	if cfg.baseURL == "" {
 		return cfg, errors.New("set GPT_LOAD_BASE_URL")
 	}
-	base, err := url.Parse(cfg.baseURL)
-	if err != nil || (base.Scheme != "https" && base.Scheme != "http") || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
-		return cfg, errors.New("GPT_LOAD_BASE_URL must be an HTTP(S) base URL")
+	var err error
+	cfg.baseURL, err = normalizeHTTPBaseURL(cfg.baseURL, "GPT_LOAD_BASE_URL")
+	if err != nil {
+		return cfg, err
 	}
-	cfg.baseURL = strings.TrimRight(base.String(), "/")
+	if cfg.modelDetectEndpointURL != "" {
+		cfg.modelDetectEndpointURL, err = normalizeHTTPBaseURL(cfg.modelDetectEndpointURL, "MODEL_DETECT_ENDPOINT_URL")
+		if err != nil {
+			return cfg, err
+		}
+	} else {
+		cfg.modelDetectEndpointURL = cfg.baseURL
+	}
 	if cfg.upstreamKey == "" || cfg.password == "" || len(cfg.sessionKey) < 32 {
 		return cfg, errors.New("set GPT_LOAD_AUTH_KEY, VIEWER_PASSWORD, and SESSION_SECRET (at least 32 characters)")
 	}
@@ -127,11 +152,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	application.modelDetect.SetBaseContext(ctx)
 	if cfg.autoWeightEnabled {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
 		go application.adjuster.Start(ctx)
 		go application.resetCredits.Start(ctx)
+		go application.modelDetect.Start(ctx)
 	}
 	server := &http.Server{
 		Addr:              cfg.addr,
@@ -152,6 +179,7 @@ type app struct {
 	adjuster          *weightAdjuster
 	fastMode          *fastModeStore
 	resetCredits      *resetCreditRunner
+	modelDetect       *modelDetectRunner
 	autoWeightEnabled bool
 	now               func() time.Time
 	loginPage         *template.Template
@@ -201,6 +229,14 @@ func newAppChecked(cfg config, now func() time.Time) (*app, error) {
 	}
 	adjuster := newWeightAdjuster(up, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
 	adjuster.fastMode = store
+	detectEndpoint := strings.TrimSpace(cfg.modelDetectEndpointURL)
+	if detectEndpoint == "" {
+		detectEndpoint = cfg.baseURL
+	}
+	modelDetect, err := newModelDetectRunner(up, detectEndpoint, cfg.modelDetectConfigFile, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir, cfg.autoWeightEnabled, now)
+	if err != nil {
+		return nil, err
+	}
 	return &app{
 		monthlyPrices:     cfg.monthlyPrices,
 		now:               now,
@@ -209,6 +245,7 @@ func newAppChecked(cfg config, now func() time.Time) (*app, error) {
 		adjuster:          adjuster,
 		fastMode:          store,
 		resetCredits:      newResetCreditRunner(up, policy, now),
+		modelDetect:       modelDetect,
 		autoWeightEnabled: cfg.autoWeightEnabled,
 		loginPage:         template.Must(template.ParseFS(web, "web/login.html")),
 		indexPage:         indexPage.Bytes(),
@@ -231,6 +268,9 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("GET /api/model-cache-rates", a.modelCacheRates)
 	mux.HandleFunc("PUT /api/fast-mode", a.updateFastMode)
 	mux.HandleFunc("PUT /api/reset-credit-policy", a.updateResetCreditPolicy)
+	mux.HandleFunc("GET /api/model-detect", a.getModelDetect)
+	mux.HandleFunc("PUT /api/model-detect/config", a.updateModelDetectConfig)
+	mux.HandleFunc("POST /api/model-detect/run", a.runModelDetect)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)

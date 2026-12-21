@@ -35,6 +35,7 @@ type dashboardResponse struct {
 	AccessKeys        section[accessKeyData]   `json:"access_keys"`
 	WeightAdjust      *weightAdjustStatus      `json:"weight_adjust,omitempty"`
 	ResetCreditPolicy *resetCreditPolicyStatus `json:"reset_credit_policy,omitempty"`
+	ModelDetect       *modelDetectStatus       `json:"model_detect,omitempty"`
 }
 
 func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -121,6 +122,10 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	status := a.resetCredits.store.Status(a.autoWeightEnabled)
 	response.ResetCreditPolicy = &status
+	if a.modelDetect != nil {
+		mdStatus := a.modelDetect.Status(a.autoWeightEnabled)
+		response.ModelDetect = &mdStatus
+	}
 	writeJSON(w, http.StatusOK, response)
 }
 

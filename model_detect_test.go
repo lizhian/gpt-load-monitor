@@ -1,0 +1,637 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+)
+
+type fakeAccessKeyUpstream struct {
+	mu                 sync.Mutex
+	keys               []managedAccessKeyOption
+	nextID             int64
+	plaintext          map[int64]string
+	actions            []string
+	createBodies       []map[string]any
+	updateBodies       []map[string]any
+	disableFailCount   int
+	disableErr         error
+	createIdempHeaders []string
+}
+
+func newFakeAccessKeyUpstream() *fakeAccessKeyUpstream {
+	return &fakeAccessKeyUpstream{
+		nextID:    10,
+		plaintext: make(map[int64]string),
+	}
+}
+
+func (f *fakeAccessKeyUpstream) server(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		writeOK := func(data any) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/access-keys/options":
+			f.actions = append(f.actions, "list")
+			out := make([]managedAccessKeyOption, len(f.keys))
+			copy(out, f.keys)
+			writeOK(out)
+
+		case r.Method == http.MethodPost && r.URL.Path == "/api/access-keys":
+			f.actions = append(f.actions, "create")
+			f.createIdempHeaders = append(f.createIdempHeaders, r.Header.Get("Idempotency-Key"))
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.createBodies = append(f.createBodies, body)
+			id := f.nextID
+			f.nextID++
+			name, _ := body["name"].(string)
+			status, _ := body["status"].(string)
+			f.keys = append(f.keys, managedAccessKeyOption{ID: id, Name: name, Status: status, KeySuffix: "demo"})
+			f.plaintext[id] = fmt.Sprintf("sk-gl-secret-plaintext-%d", id)
+			writeOK(map[string]any{"id": id, "status": status, "key": f.plaintext[id]})
+
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/access-keys/"):
+			idStr := strings.TrimPrefix(r.URL.Path, "/api/access-keys/")
+			var id int64
+			_, _ = fmt.Sscanf(idStr, "%d", &id)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.updateBodies = append(f.updateBodies, body)
+			status, _ := body["status"].(string)
+			f.actions = append(f.actions, "update:"+status)
+			if status == "disabled" && f.disableFailCount > 0 {
+				f.disableFailCount--
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 1, "message": "boom"})
+				return
+			}
+			for i := range f.keys {
+				if f.keys[i].ID == id {
+					f.keys[i].Status = status
+				}
+			}
+			writeOK(map[string]any{"id": id, "status": status})
+
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reveal"):
+			trimmed := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/access-keys/"), "/reveal")
+			var id int64
+			_, _ = fmt.Sscanf(trimmed, "%d", &id)
+			f.actions = append(f.actions, "reveal")
+			writeOK(map[string]any{"id": id, "key": f.plaintext[id]})
+
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 1, "message": "not found"})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func testUpstreamForURL(baseURL string) upstream {
+	return upstream{
+		baseURL: baseURL,
+		key:     "admin-key",
+		client:  &http.Client{Timeout: 5 * time.Second},
+		slots:   make(chan struct{}, 8),
+	}
+}
+
+func floatPtr(v float64) *float64 { return &v }
+func strPtr(v string) *string     { return &v }
+func boolPtr(v bool) *bool        { return &v }
+func intPtr(v int) *int           { return &v }
+
+func scoredResult(model, name string, prob float64) *lmfpd.DetectResult {
+	return &lmfpd.DetectResult{
+		Samples: []lmfpd.Sample{
+			{State: "complete"},
+			{State: "complete"},
+			{State: "complete"},
+		},
+		Analysis: &lmfpd.Analysis{
+			Decision:             "scored",
+			Prediction:           model,
+			PredictionName:       name,
+			FamilyPredictionName: "Family",
+			Probability:          floatPtr(prob),
+			UsedOutputs:          3,
+			Results: []lmfpd.AnalysisResult{
+				{Model: model, DisplayName: name, Score: 3.5, Probability: floatPtr(prob)},
+				{Model: "alt-1", DisplayName: "Alt 1", Score: 2.1, Probability: floatPtr(0.1)},
+				{Model: "alt-2", DisplayName: "Alt 2", Score: 1.5, Probability: floatPtr(0.05)},
+			},
+		},
+	}
+}
+
+func TestModelDetectAccessKeyLifecycle(t *testing.T) {
+	fake := newFakeAccessKeyUpstream()
+	srv := fake.server(t)
+	cfgPath := filepath.Join(t.TempDir(), "model-detect.json")
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, shanghai)
+
+	runner, err := newModelDetectRunner(testUpstreamForURL(srv.URL), "http://gpt-load:3001", cfgPath, "", "", true, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("newModelDetectRunner: %v", err)
+	}
+	runner.disableRetryDelay = 0
+
+	var seenKey string
+	var seenBaseURL string
+	var seenAPI lmfpd.API
+	runner.probe = func(_ context.Context, cfg lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+		seenKey = cfg.APIKey
+		seenBaseURL = cfg.BaseURL
+		seenAPI = cfg.API
+		return scoredResult("claude-opus-4-6", "Claude Opus 4.6", 0.85), "2026-12-14", nil
+	}
+
+	if _, err := runner.SaveConfig(modelDetectConfigInput{
+		Enabled:  boolPtr(true),
+		ModelID:  strPtr("claude-opus-4-6"),
+		Protocol: strPtr("auto"),
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	if !runner.tryClaimRun() {
+		t.Fatal("failed to claim run")
+	}
+	runner.executeRun(context.Background(), "manual", runner.store.Snapshot().Config)
+
+	if seenKey != "sk-gl-secret-plaintext-10" {
+		t.Fatalf("probe saw key %q, want revealed plaintext", seenKey)
+	}
+	if seenBaseURL != "http://gpt-load:3001" {
+		t.Fatalf("probe base URL = %q, want http://gpt-load:3001", seenBaseURL)
+	}
+	if seenAPI != lmfpd.APIMessages {
+		t.Fatalf("probe API = %q, want messages", seenAPI)
+	}
+
+	wantActions := []string{"list", "create", "update:active", "reveal", "update:disabled"}
+	if !slices.Equal(fake.actions, wantActions) {
+		t.Fatalf("actions = %v, want %v", fake.actions, wantActions)
+	}
+	if len(fake.createIdempHeaders) != 1 || fake.createIdempHeaders[0] == "" {
+		t.Fatalf("expected non-empty Idempotency-Key header on create, got %v", fake.createIdempHeaders)
+	}
+	createBody := fake.createBodies[0]
+	if createBody["status"] != "disabled" || createBody["name"] != modelDetectAccessKeyName {
+		t.Fatalf("unexpected create body: %#v", createBody)
+	}
+	createFilters := createBody["filters"].(map[string]any)
+	if models := createFilters["models"].([]any); len(models) != 1 || models[0] != "claude-opus-4-6" {
+		t.Fatalf("unexpected create filters.models: %#v", models)
+	}
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read persisted file: %v", err)
+	}
+	if strings.Contains(string(raw), "sk-gl-secret-plaintext") {
+		t.Fatalf("persisted JSON leaked plaintext key: %s", string(raw))
+	}
+	status := runner.Status(true)
+	if status.AccessKeyStatus != "disabled" || status.KeyError != "" || status.BankBuiltAt != "2026-12-14" {
+		t.Fatalf("unexpected status after success: %+v", status)
+	}
+
+	// Probe error still disables key via defer using fresh context.
+	fake.actions = nil
+	runner.probe = func(ctx context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+		return nil, "", errors.New("upstream timeout")
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !runner.tryClaimRun() {
+		t.Fatal("failed to claim run")
+	}
+	// Run with active context for enable/reveal, cancel inside probe.
+	var probeCanceled bool
+	runner.probe = func(ctx context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+		probeCanceled = true
+		return nil, "", context.Canceled
+	}
+	_ = canceledCtx
+	runner.executeRun(context.Background(), "manual", runner.store.Snapshot().Config)
+	if !probeCanceled {
+		t.Fatal("probe was not invoked")
+	}
+	if !slices.Equal(fake.actions, []string{"list", "update:active", "reveal", "update:disabled"}) {
+		t.Fatalf("actions after probe error = %v", fake.actions)
+	}
+	if got := runner.Status(true); got.AccessKeyStatus != "disabled" || got.Error == "" {
+		t.Fatalf("expected disabled key and status error after probe error, got %+v", got)
+	}
+
+	// Disable failure retries 3 times and sets key_error.
+	fake.actions = nil
+	fake.disableFailCount = 3
+	runner.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+		return scoredResult("claude-opus-4-6", "Claude Opus 4.6", 0.9), "2026-12-14", nil
+	}
+	if !runner.tryClaimRun() {
+		t.Fatal("failed to claim run")
+	}
+	runner.executeRun(context.Background(), "manual", runner.store.Snapshot().Config)
+	disableCalls := 0
+	for _, a := range fake.actions {
+		if a == "update:disabled" {
+			disableCalls++
+		}
+	}
+	if disableCalls != 3 {
+		t.Fatalf("disable calls = %d, want 3 (actions=%v)", disableCalls, fake.actions)
+	}
+	if got := runner.Status(true); got.AccessKeyStatus != "active" || !strings.Contains(got.KeyError, "重试 3 次") {
+		t.Fatalf("expected active key alert after 3 failed disables, got %+v", got)
+	}
+
+	// Startup safeguard disables leftover active key.
+	fake.actions = nil
+	fake.disableFailCount = 0
+	runner.ensureAccessKeyDisabled(context.Background())
+	if !slices.Equal(fake.actions, []string{"list", "update:disabled"}) {
+		t.Fatalf("startup safeguard actions = %v", fake.actions)
+	}
+	if got := runner.Status(true); got.AccessKeyStatus != "disabled" || got.KeyError != "" {
+		t.Fatalf("expected clean disabled state after startup safeguard, got %+v", got)
+	}
+}
+
+func TestModelDetectSchedule(t *testing.T) {
+	t.Run("BeijingWindowBoundaries", func(t *testing.T) {
+		cases := []struct {
+			hour, min int
+			wantIn    bool
+		}{
+			{7, 59, false},
+			{8, 0, true},
+			{20, 59, true},
+			{21, 0, false},
+			{23, 30, false},
+		}
+		for _, tc := range cases {
+			ts := time.Date(2026, 12, 21, tc.hour, tc.min, 0, 0, shanghai)
+			if got := inModelDetectWindow(ts); got != tc.wantIn {
+				t.Errorf("%02d:%02d inModelDetectWindow = %v, want %v", tc.hour, tc.min, got, tc.wantIn)
+			}
+		}
+
+		early := time.Date(2026, 12, 21, 7, 59, 0, 0, shanghai)
+		wantToday8 := time.Date(2026, 12, 21, 8, 0, 0, 0, shanghai)
+		if got := nextModelDetectTime(early, time.Time{}, 30*time.Minute); !got.Equal(wantToday8) {
+			t.Fatalf("early next = %v, want %v", got, wantToday8)
+		}
+		late := time.Date(2026, 12, 21, 21, 0, 0, 0, shanghai)
+		wantNext8 := time.Date(2026, 12, 22, 8, 0, 0, 0, shanghai)
+		if got := nextModelDetectTime(late, time.Time{}, 30*time.Minute); !got.Equal(wantNext8) {
+			t.Fatalf("late next = %v, want %v", got, wantNext8)
+		}
+		mid := time.Date(2026, 12, 21, 10, 0, 0, 0, shanghai)
+		lastRecent := time.Date(2026, 12, 21, 9, 45, 0, 0, shanghai)
+		if got := nextModelDetectTime(mid, lastRecent, 30*time.Minute); !got.Equal(lastRecent.Add(30 * time.Minute)) {
+			t.Fatalf("resume next = %v, want %v", got, lastRecent.Add(30*time.Minute))
+		}
+		lastOld := time.Date(2026, 12, 21, 9, 0, 0, 0, shanghai)
+		if got := nextModelDetectTime(mid, lastOld, 30*time.Minute); !got.Equal(mid) {
+			t.Fatalf("overdue next = %v, want %v", got, mid)
+		}
+	})
+
+	t.Run("SaveDoesNotRunAndManualBypassesWindowWithSingleFlight", func(t *testing.T) {
+		fake := newFakeAccessKeyUpstream()
+		srv := fake.server(t)
+		outside := time.Date(2026, 12, 21, 22, 30, 0, 0, shanghai)
+		runner, err := newModelDetectRunner(testUpstreamForURL(srv.URL), srv.URL, "", "", "", true, func() time.Time { return outside })
+		if err != nil {
+			t.Fatalf("newModelDetectRunner: %v", err)
+		}
+		runner.disableRetryDelay = 0
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var runs atomic.Int32
+		runner.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+			runs.Add(1)
+			close(started)
+			<-release
+			return scoredResult("gpt-5", "GPT-5", 0.8), "2026-12-14", nil
+		}
+
+		if _, err := runner.SaveConfig(modelDetectConfigInput{
+			Enabled:         boolPtr(true),
+			ModelID:         strPtr("gpt-5"),
+			IntervalMinutes: intPtr(30),
+		}); err != nil {
+			t.Fatalf("SaveConfig: %v", err)
+		}
+		if runs.Load() != 0 {
+			t.Fatalf("SaveConfig triggered unexpected probe run (%d)", runs.Load())
+		}
+
+		// Manual run succeeds outside 08:00-21:00.
+		if st, err := runner.StartManualRun(); err != nil || !st.Running {
+			t.Fatalf("StartManualRun failed: status=%+v err=%v", st, err)
+		}
+		<-started
+
+		// Second concurrent manual run returns errModelDetectRunning.
+		if _, err := runner.StartManualRun(); !errors.Is(err, errModelDetectRunning) {
+			t.Fatalf("concurrent StartManualRun err = %v, want errModelDetectRunning", err)
+		}
+		close(release)
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && runner.Status(true).Running {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if runner.Status(true).Running || runs.Load() != 1 {
+			t.Fatalf("expected 1 completed run, running=%v runs=%d", runner.Status(true).Running, runs.Load())
+		}
+	})
+}
+
+func TestModelDetectConfigAndProtocol(t *testing.T) {
+	cases := []struct {
+		proto, model string
+		want         lmfpd.API
+	}{
+		{"auto", "claude-opus-4-6", lmfpd.APIMessages},
+		{"auto", "anthropic/CLAUDE-sonnet-4", lmfpd.APIMessages},
+		{"auto", "gemini-2.5-pro", lmfpd.APIGemini},
+		{"auto", "gpt-5.2", lmfpd.APIResponses},
+		{"auto", "custom-alias", lmfpd.APIResponses},
+		{"chat_completions", "claude-opus-4-6", lmfpd.APIChatCompletions},
+		{"responses", "gemini-2.5-pro", lmfpd.APIResponses},
+		{"messages", "gpt-5", lmfpd.APIMessages},
+		{"gemini", "gpt-5", lmfpd.APIGemini},
+	}
+	for _, tc := range cases {
+		if got := resolveModelDetectProtocol(tc.proto, tc.model); got != tc.want {
+			t.Errorf("resolveModelDetectProtocol(%q, %q) = %q, want %q", tc.proto, tc.model, got, tc.want)
+		}
+	}
+
+	// Env URL fallback & invalid rejection.
+	t.Setenv("GPT_LOAD_BASE_URL", "https://gateway.example.com")
+	t.Setenv("GPT_LOAD_AUTH_KEY", "k")
+	t.Setenv("VIEWER_PASSWORD", "pw")
+	t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
+	t.Setenv("MODEL_DETECT_ENDPOINT_URL", "")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig fallback failed: %v", err)
+	}
+	if cfg.modelDetectEndpointURL != "https://gateway.example.com" {
+		t.Fatalf("fallback endpoint = %q, want GPT_LOAD_BASE_URL", cfg.modelDetectEndpointURL)
+	}
+
+	t.Setenv("MODEL_DETECT_ENDPOINT_URL", "http://user:pass@gpt-load:3001")
+	if _, err := loadConfig(); err == nil {
+		t.Fatal("expected error for endpoint URL with credentials")
+	}
+
+	t.Setenv("MODEL_DETECT_ENDPOINT_URL", "http://gpt-load:3001/")
+	cfg, err = loadConfig()
+	if err != nil {
+		t.Fatalf("loadConfig valid internal URL failed: %v", err)
+	}
+	if cfg.modelDetectEndpointURL != "http://gpt-load:3001" {
+		t.Fatalf("endpoint = %q, want http://gpt-load:3001", cfg.modelDetectEndpointURL)
+	}
+
+	// Config validation edge cases.
+	for _, bad := range []modelDetectConfig{
+		{Enabled: true, ModelID: " ", IntervalMinutes: 30, Protocol: "auto"},
+		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 0, Protocol: "auto"},
+		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 10081, Protocol: "auto"},
+		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 30, Protocol: "invalid"},
+	} {
+		if _, err := validateModelDetectConfig(bad); err == nil {
+			t.Errorf("expected validation error for %+v", bad)
+		}
+	}
+}
+
+func TestModelDetectHistoryAndDrift(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model-detect.json")
+	store, err := newModelDetectStore(path)
+	if err != nil {
+		t.Fatalf("newModelDetectStore: %v", err)
+	}
+
+	r1, err := store.AppendRecord(modelDetectRecord{
+		ID: "1", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-5", PredictionName: "GPT-5", FinishedAt: 1000,
+	})
+	if err != nil || r1.Drifted {
+		t.Fatalf("r1 = %+v, err = %v", r1, err)
+	}
+
+	// Non-scored record should not trigger drift.
+	rPartial, err := store.AppendRecord(modelDetectRecord{
+		ID: "2", ModelID: "alias-a", Decision: "partial", Prediction: "gpt-4o", PredictionName: "GPT-4o", FinishedAt: 2000,
+	})
+	if err != nil || rPartial.Drifted {
+		t.Fatalf("partial record should not drift: %+v err=%v", rPartial, err)
+	}
+
+	// Same top-1 scored model should not drift.
+	rSame, err := store.AppendRecord(modelDetectRecord{
+		ID: "3", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-5", PredictionName: "GPT-5", FinishedAt: 3000,
+	})
+	if err != nil || rSame.Drifted {
+		t.Fatalf("same model should not drift: %+v err=%v", rSame, err)
+	}
+
+	// Different top-1 scored model for same target model triggers drift.
+	rDrift, err := store.AppendRecord(modelDetectRecord{
+		ID: "4", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-4.1", PredictionName: "GPT-4.1", FinishedAt: 4000,
+	})
+	if err != nil || !rDrift.Drifted || rDrift.PreviousPrediction != "gpt-5" {
+		t.Fatalf("expected drift from gpt-5 -> gpt-4.1, got %+v err=%v", rDrift, err)
+	}
+
+	// Different target model starts fresh (no drift against alias-a).
+	rOther, err := store.AppendRecord(modelDetectRecord{
+		ID: "5", ModelID: "alias-b", Decision: "scored", Prediction: "claude-opus-4-6", PredictionName: "Claude Opus 4.6", FinishedAt: 5000,
+	})
+	if err != nil || rOther.Drifted {
+		t.Fatalf("other target model should not drift: %+v err=%v", rOther, err)
+	}
+
+	// Append 35 more records and confirm cap at 30 + persistence reload.
+	for i := 6; i <= 40; i++ {
+		if _, err := store.AppendRecord(modelDetectRecord{
+			ID: fmt.Sprintf("%d", i), ModelID: "alias-b", Decision: "scored", Prediction: "claude-opus-4-6", FinishedAt: int64(i * 1000),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	reloaded, err := newModelDetectStore(path)
+	if err != nil {
+		t.Fatalf("reload store: %v", err)
+	}
+	hist := reloaded.Snapshot().History
+	if len(hist) != maxModelDetectHistory {
+		t.Fatalf("history len = %d, want %d", len(hist), maxModelDetectHistory)
+	}
+	if hist[0].ID != "40" || hist[len(hist)-1].ID != "11" {
+		t.Fatalf("unexpected history bounds: first=%s last=%s", hist[0].ID, hist[len(hist)-1].ID)
+	}
+}
+
+func TestModelDetectHTTP(t *testing.T) {
+	fake := newFakeAccessKeyUpstream()
+	srv := fake.server(t)
+	newTestApp := func(writable bool) *app {
+		cfg := config{
+			addr:                   "127.0.0.1:8080",
+			baseURL:                srv.URL,
+			modelDetectEndpointURL: "http://gpt-load:3001",
+			upstreamKey:            "admin-key",
+			password:               "pw",
+			sessionKey:             strings.Repeat("s", 32),
+			autoWeightEnabled:      writable,
+			modelDetectConfigFile:  filepath.Join(t.TempDir(), "model-detect.json"),
+		}
+		a := newApp(cfg, time.Now)
+		a.modelDetect.disableRetryDelay = 0
+		a.modelDetect.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+			return scoredResult("gpt-5", "GPT-5", 0.91), "2026-12-14", nil
+		}
+		return a
+	}
+
+	// Unauthenticated 401.
+	a := newTestApp(true)
+	h := a.handler()
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/model-detect", ""},
+		{http.MethodPut, "/api/model-detect/config", `{"model_id":"gpt-5"}`},
+		{http.MethodPost, "/api/model-detect/run", ""},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s unauth status = %d, want 401", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Cross-origin CSRF rejected.
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/model-detect/run", nil)
+	csrfReq.Host = "monitor.example.com"
+	csrfReq.Header.Set("Origin", "https://evil.example.com")
+	csrfReq.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600))
+	csrfRec := httptest.NewRecorder()
+	h.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusForbidden {
+		t.Fatalf("CSRF POST status = %d, want 403", csrfRec.Code)
+	}
+
+	// Readonly mode rejects mutations with 403.
+	ro := newTestApp(false)
+	roCookie := ro.cookie(ro.makeSession(time.Now().Add(time.Hour)), 3600)
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPut, "/api/model-detect/config", `{"model_id":"gpt-5"}`},
+		{http.MethodPost, "/api/model-detect/run", ""},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.AddCookie(roCookie)
+		rec := httptest.NewRecorder()
+		ro.handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("readonly %s %s status = %d, want 403", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Writable flow: config -> run 202 -> poll finished -> dashboard includes model_detect.
+	cookie := a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600)
+	putReq := httptest.NewRequest(http.MethodPut, "/api/model-detect/config", strings.NewReader(`{"enabled":true,"model_id":"gpt-5","interval_minutes":15,"protocol":"auto"}`))
+	putReq.AddCookie(cookie)
+	putRec := httptest.NewRecorder()
+	h.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT config status = %d, body = %s", putRec.Code, putRec.Body.String())
+	}
+
+	runReq := httptest.NewRequest(http.MethodPost, "/api/model-detect/run", nil)
+	runReq.AddCookie(cookie)
+	runRec := httptest.NewRecorder()
+	h.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusAccepted {
+		t.Fatalf("POST run status = %d, body = %s", runRec.Code, runRec.Body.String())
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var finalStatus modelDetectStatus
+	for time.Now().Before(deadline) {
+		getReq := httptest.NewRequest(http.MethodGet, "/api/model-detect", nil)
+		getReq.AddCookie(cookie)
+		getRec := httptest.NewRecorder()
+		h.ServeHTTP(getRec, getReq)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("GET status = %d", getRec.Code)
+		}
+		_ = json.Unmarshal(getRec.Body.Bytes(), &finalStatus)
+		if !finalStatus.Running && finalStatus.Latest != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if finalStatus.Latest == nil || finalStatus.Latest.Prediction != "gpt-5" {
+		t.Fatalf("unexpected final status: %+v", finalStatus)
+	}
+
+	dashReq := httptest.NewRequest(http.MethodGet, "/api/dashboard?range=24h", nil)
+	dashReq.AddCookie(cookie)
+	dashRec := httptest.NewRecorder()
+	h.ServeHTTP(dashRec, dashReq)
+	if dashRec.Code != http.StatusOK {
+		t.Fatalf("GET dashboard status = %d", dashRec.Code)
+	}
+	var dashBody map[string]any
+	if err := json.Unmarshal(dashRec.Body.Bytes(), &dashBody); err != nil {
+		t.Fatalf("decode dashboard: %v", err)
+	}
+	if _, ok := dashBody["model_detect"]; !ok {
+		t.Fatal("dashboard response missing model_detect field")
+	}
+
+	// HTML section ordering check.
+	indexReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	indexReq.AddCookie(cookie)
+	indexRec := httptest.NewRecorder()
+	h.ServeHTTP(indexRec, indexReq)
+	html := indexRec.Body.String()
+	quotaIdx := strings.Index(html, `id="section-quota"`)
+	akIdx := strings.Index(html, `id="section-access-keys"`)
+	detectIdx := strings.Index(html, `id="section-model-detect"`)
+	healthIdx := strings.Index(html, `id="section-health"`)
+	if !(quotaIdx >= 0 && akIdx > quotaIdx && detectIdx > akIdx && healthIdx > detectIdx) {
+		t.Fatalf("unexpected section order: quota=%d access-keys=%d detect=%d health=%d", quotaIdx, akIdx, detectIdx, healthIdx)
+	}
+}
