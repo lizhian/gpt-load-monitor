@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	modelDetectAccessKeyName          = "gpt-load-monitor-model-detect"
+	modelDetectAccessKeyName          = "模型检测"
 	defaultModelDetectIntervalMinutes = 30
 	minModelDetectIntervalMinutes     = 1
 	maxModelDetectIntervalMinutes     = 10080
@@ -535,10 +535,13 @@ func (l *lmfpdProbeLoader) probe(ctx context.Context, cfg lmfpd.DetectConfig) (*
 
 func newModelDetectIdempotencyKey() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err == nil {
-		return "md-key-" + hex.EncodeToString(b[:])
+	if _, err := rand.Read(b[:]); err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("model-detect:%d", time.Now().UnixNano())))
+		copy(b[:], sum[:16])
 	}
-	return fmt.Sprintf("md-key-%d", time.Now().UnixNano())
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 type modelDetectRunner struct {

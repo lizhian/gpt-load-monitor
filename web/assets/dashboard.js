@@ -3343,7 +3343,7 @@
       }
     }
     if (infoEl) {
-      const keyName = md.access_key_name || "gpt-load-monitor-model-detect";
+      const keyName = md.access_key_name || "模型检测";
       const keyState = formatModelDetectKeyStatus(md.access_key_status);
       const endpoint = md.endpoint_url || "未配置";
       infoEl.textContent = `端点 ${endpoint}  ·  密钥 ${keyName}（${keyState}）  ·  ${md.window_text || "北京时间 08:00–21:00"}`;

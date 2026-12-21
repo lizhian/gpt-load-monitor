@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +40,8 @@ func newFakeAccessKeyUpstream() *fakeAccessKeyUpstream {
 	}
 }
 
+var uuidV4Pattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
 func (f *fakeAccessKeyUpstream) server(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +61,13 @@ func (f *fakeAccessKeyUpstream) server(t *testing.T) *httptest.Server {
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/access-keys":
 			f.actions = append(f.actions, "create")
-			f.createIdempHeaders = append(f.createIdempHeaders, r.Header.Get("Idempotency-Key"))
+			idempKey := r.Header.Get("Idempotency-Key")
+			f.createIdempHeaders = append(f.createIdempHeaders, idempKey)
+			if !uuidV4Pattern.MatchString(idempKey) {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 1, "error_code": "INVALID_IDEMPOTENCY_KEY", "message": "idempotency key must be a canonical lowercase UUID v4"})
+				return
+			}
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.createBodies = append(f.createBodies, body)
@@ -194,8 +203,8 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	if !slices.Equal(fake.actions, wantActions) {
 		t.Fatalf("actions = %v, want %v", fake.actions, wantActions)
 	}
-	if len(fake.createIdempHeaders) != 1 || fake.createIdempHeaders[0] == "" {
-		t.Fatalf("expected non-empty Idempotency-Key header on create, got %v", fake.createIdempHeaders)
+	if len(fake.createIdempHeaders) != 1 || !uuidV4Pattern.MatchString(fake.createIdempHeaders[0]) {
+		t.Fatalf("expected canonical lowercase UUID v4 Idempotency-Key header on create, got %v", fake.createIdempHeaders)
 	}
 	createBody := fake.createBodies[0]
 	if createBody["status"] != "disabled" || createBody["name"] != modelDetectAccessKeyName {
