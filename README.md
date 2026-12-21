@@ -88,3 +88,7 @@ AccessKey 用量趋势默认显示估算费用，也可切换到请求数、Toke
 策略文件不存在时使用默认值，保存时原子写入。已有文件必须包含完整有效的配置，例如 `{"mode":"manual","percent":1,"window":"weekly","minutes":10}`，否则服务启动报错。
 
 运行 `go test ./...` 验证登录保护、上游部分失败处理、北京时间日界、额度及 AccessKey 计算、自动调权、Fast 模式切换与重置卡使用逻辑。
+
+## License
+
+[MITNC-1.0](LICENSE)
