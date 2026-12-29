@@ -105,3 +105,7 @@ browser 构建标签开启本机 HTTP、Playwright Core 与 Chromium 联合测�
 ## 25 · 以实际构建上下文验证生产输入
 
 Docker 的反向目录规则也会包含目录内的开发文件。保留默认排除，只放行模块文件、Go 实现及测试、HTML 和静态资源路径。以 Docker 导出的输入清单、构建阶段测试和两个平台的容器行为验证。
+
+## 26 · 发布先复用只读检查
+
+拉取请求和主分支发布复用 checks.yml。前者只构建两个平台的镜像，后者在检查成功后沿用原发布标签和排队方式，只有 publish 任务有 packages 写权限。开发与 CI 的验证入口是 scripts/check。保留现有 queue 设置，语义见 [GitHub Actions 并发文档](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)。

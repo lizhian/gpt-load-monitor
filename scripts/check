@@ -1,0 +1,15 @@
+#!/bin/sh
+# Run after installing web development dependencies and Chromium (see README).
+set -eu
+cd "$(dirname "$0")/.."
+
+unformatted=$(gofmt -l ./*.go internal)
+if [ -n "$unformatted" ]; then
+  printf 'Run gofmt on these files\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+
+go vet -tags browser ./...
+npm --prefix web run check
+npm --prefix web test
+go test -tags browser -race -shuffle=on -count=1 -timeout=2m ./...

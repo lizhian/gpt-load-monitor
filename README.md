@@ -25,7 +25,7 @@ Compose 默认绑定 `127.0.0.1:8080`，可用 `DASHBOARD_PORT` 调整宿主机�
 
 收到 SIGTERM 或 SIGINT 后，服务停止接收请求，取消后台任务并等待检测专用 Key 停用重试和历史保存。Compose 预留 60 秒的停止宽限期。强制终止或上游持续不可用时，请在 GPT-Load 核对专用 Key 状态。
 
-每次推送到 `main` 都会构建并发布 `ghcr.io/lizhian/gpt-load-monitor` 的 Linux amd64 和 arm64 镜像。发布会更新 `latest` 和北京时间的 `YYYYMMDD` 标签。同日再次发布会覆盖同一日期标签。
+每次推送到 `main` 都会先运行与拉取请求相同的工程检查。通过后才会构建并发布 `ghcr.io/lizhian/gpt-load-monitor` 的 Linux amd64 和 arm64 镜像。发布会更新 `latest` 和北京时间的 `YYYYMMDD` 标签。同日再次发布会覆盖同一日期标签。
 
 ## 运行配置
 
@@ -122,6 +122,8 @@ npm --prefix web test
 web/node_modules/.bin/playwright-core install --only-shell --no-remove chromium
 go test -race -tags browser -count=1 -run '^TestBrowser$' .
 ```
+
+依赖和浏览器就绪后，运行 `scripts/check` 即可执行与 CI 相同的格式、类型、架构、浏览器和竞态检查。拉取请求还会在检查通过后试构建两个平台的容器镜像。
 
 ## License
 
