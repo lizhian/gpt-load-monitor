@@ -78,7 +78,7 @@
         </summary>
         <div class="strategy-accordion-body">
           <form class="fast-mode-bar strategy-panel" id="quota-fast-mode-controls" hidden novalidate>
-            <div class="fast-mode-bar-group">
+            <div class="strategy-group">
               <span class="strategy-section-title" id="fast-mode-policy-label">Fast 策略</span>
               <div class="range-group" id="fast-mode-policy-group" role="group" aria-labelledby="fast-mode-policy-label">
                 <button type="button" class="btn btn--segment btn--sm" data-fast-mode="auto" aria-pressed="{{eq .Fast.Mode `auto`}}">安全额度自动</button>
@@ -87,14 +87,14 @@
                 <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_off" aria-pressed="{{eq .Fast.Mode `always_off`}}">始终关闭</button>
               </div>
             </div>
-            <div class="fast-mode-bar-group" id="fast-mode-threshold-group">
-              <label class="fast-mode-label" for="fast-mode-threshold-input">安全额度临界值</label>
+            <div class="strategy-group" id="fast-mode-threshold-group">
+              <label class="strategy-label" for="fast-mode-threshold-input">安全额度临界值</label>
               <div class="strategy-input-wrap strategy-input-wrap--usd">
                 <span class="strategy-input-affix" id="fast-mode-threshold-unit">$</span>
                 <input
                   type="number"
                   id="fast-mode-threshold-input"
-                  class="fast-mode-input measured"
+                  class="strategy-input measured"
                   min="0"
                   max="{{.MaxThresholdUSD}}"
                   step="0.01"
@@ -110,13 +110,13 @@
                 <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="200" aria-pressed="false">$200</button>
               </div>
             </div>
-            <div class="fast-mode-bar-group" id="fast-mode-credit-group" hidden>
-              <label class="fast-mode-label" for="fast-mode-credit-input">开启所需重置卡</label>
+            <div class="strategy-group" id="fast-mode-credit-group" hidden>
+              <label class="strategy-label" for="fast-mode-credit-input">开启所需重置卡</label>
               <div class="strategy-input-wrap strategy-input-wrap--count">
                 <input
                   type="number"
                   id="fast-mode-credit-input"
-                  class="fast-mode-input measured"
+                  class="strategy-input measured"
                   min="1"
                   step="1"
                   inputmode="numeric"
@@ -126,15 +126,15 @@
                 <span class="strategy-input-affix" id="fast-mode-credit-unit">张</span>
               </div>
             </div>
-            <div class="fast-mode-bar-actions">
-              <span class="fast-mode-hint" data-form-hint id="fast-mode-control-hint" hidden></span>
+            <div class="strategy-actions">
+              <span class="strategy-hint" data-form-hint id="fast-mode-control-hint" hidden></span>
               <button type="submit" class="btn btn--primary btn--sm" id="fast-mode-apply-btn">应用</button>
             </div>
           </form>
 
           <form class="strategy-panel reset-credit-bar" id="quota-reset-credit-controls" hidden novalidate>
             <div class="reset-credit-header">
-              <div class="fast-mode-bar-group">
+              <div class="strategy-group">
                 <span class="strategy-section-title" id="reset-credit-policy-label">重置卡使用策略</span>
                 <div class="reset-credit-mode-indicator" aria-labelledby="reset-credit-policy-label">
                   <span class="visually-hidden" id="reset-credit-mode-status" aria-live="polite">当前模式：手动</span>
@@ -142,21 +142,21 @@
                   <span class="reset-credit-mode-item" data-reset-mode-indicator="auto" data-active="false" aria-hidden="true">自动</span>
                 </div>
               </div>
-              <div class="fast-mode-bar-actions">
-                <span class="fast-mode-hint" data-form-hint id="reset-credit-control-hint" hidden></span>
+              <div class="strategy-actions">
+                <span class="strategy-hint" data-form-hint id="reset-credit-control-hint" hidden></span>
                 <button type="submit" class="btn btn--primary btn--sm" id="reset-credit-apply-btn">应用</button>
               </div>
             </div>
 
             <div class="reset-credit-conditions">
               <div class="reset-credit-condition">
-                <label class="reset-credit-switch" for="reset-credit-quota-toggle">
+                <label class="strategy-switch" for="reset-credit-quota-toggle">
                   <input type="checkbox" role="switch" id="reset-credit-quota-toggle">
                   <span>按窗口剩余百分比重置</span>
                 </label>
                 <div class="reset-credit-condition-fields" id="reset-credit-quota-fields" hidden>
                   <div class="strategy-field">
-                    <span class="fast-mode-label" id="reset-credit-window-label">统计窗口</span>
+                    <span class="strategy-label" id="reset-credit-window-label">统计窗口</span>
                     <div class="range-group" id="reset-credit-window-group" role="group" aria-labelledby="reset-credit-window-label">
                       <button type="button" class="btn btn--segment btn--sm" data-reset-window="weekly" aria-pressed="{{eq .Credits.Window `weekly`}}">周额度</button>
                       <button type="button" class="btn btn--segment btn--sm" data-reset-window="five_hour" aria-pressed="{{eq .Credits.Window `five_hour`}}">5 小时额度</button>
@@ -164,12 +164,12 @@
                     </div>
                   </div>
                   <div class="strategy-field">
-                    <label class="fast-mode-label" for="reset-credit-percent-input">剩余阈值</label>
+                    <label class="strategy-label" for="reset-credit-percent-input">剩余阈值</label>
                     <div class="strategy-input-wrap strategy-input-wrap--pct">
                       <input
                         type="number"
                         id="reset-credit-percent-input"
-                        class="fast-mode-input measured"
+                        class="strategy-input measured"
                         min="0"
                         max="{{.MaxCreditPercent}}"
                         step="1"
@@ -181,12 +181,12 @@
                     </div>
                   </div>
                   <div class="strategy-field">
-                    <label class="fast-mode-label" for="reset-credit-guard-input">周额度重置前停用 <span class="strategy-field-note">0 关闭</span></label>
+                    <label class="strategy-label" for="reset-credit-guard-input">周额度重置前停用 <span class="strategy-field-note">0 关闭</span></label>
                     <div class="strategy-input-wrap strategy-input-wrap--mins">
                       <input
                         type="number"
                         id="reset-credit-guard-input"
-                        class="fast-mode-input measured"
+                        class="strategy-input measured"
                         min="0"
                         max="{{.MaxCreditMinutes}}"
                         step="1"
@@ -201,18 +201,18 @@
               </div>
 
               <div class="reset-credit-condition">
-                <label class="reset-credit-switch" for="reset-credit-expiry-toggle">
+                <label class="strategy-switch" for="reset-credit-expiry-toggle">
                   <input type="checkbox" role="switch" id="reset-credit-expiry-toggle">
                   <span>按到期倒计时重置</span>
                 </label>
                 <div class="reset-credit-condition-fields" id="reset-credit-expiry-fields" hidden>
                   <div class="strategy-field">
-                    <label class="fast-mode-label" for="reset-credit-minutes-input">到期前触发</label>
+                    <label class="strategy-label" for="reset-credit-minutes-input">到期前触发</label>
                     <div class="strategy-input-wrap strategy-input-wrap--mins">
                       <input
                         type="number"
                         id="reset-credit-minutes-input"
-                        class="fast-mode-input measured"
+                        class="strategy-input measured"
                         min="1"
                         max="{{.MaxCreditMinutes}}"
                         step="1"
@@ -374,18 +374,18 @@
 
       <form class="model-detect-form" id="model-detect-form" novalidate>
         <div class="model-detect-form-row">
-          <label class="reset-credit-switch model-detect-switch" for="model-detect-enabled-toggle">
+          <label class="strategy-switch model-detect-switch" for="model-detect-enabled-toggle">
             <input type="checkbox" role="switch" id="model-detect-enabled-toggle" disabled{{if .Detection.Enabled}} checked{{end}}>
             <span>启用定时检测</span>
           </label>
 
-          <div class="fast-mode-bar-group">
-            <label class="fast-mode-label" for="model-detect-model-input">模型 ID</label>
+          <div class="strategy-group">
+            <label class="strategy-label" for="model-detect-model-input">模型 ID</label>
             <div class="strategy-input-wrap strategy-input-wrap--model">
               <input
                 type="text"
                 id="model-detect-model-input" disabled
-                class="fast-mode-input measured"
+                class="strategy-input measured"
                 autocomplete="off"
                 autocapitalize="none"
                 autocorrect="off"
@@ -396,13 +396,13 @@
             </div>
           </div>
 
-          <div class="fast-mode-bar-group">
-            <label class="fast-mode-label" for="model-detect-interval-input">检测间隔</label>
+          <div class="strategy-group">
+            <label class="strategy-label" for="model-detect-interval-input">检测间隔</label>
             <div class="strategy-input-wrap strategy-input-wrap--mins">
               <input
                 type="number"
                 id="model-detect-interval-input" disabled
-                class="fast-mode-input measured"
+                class="strategy-input measured"
                 min="{{.MinIntervalMinutes}}"
                 max="{{.MaxIntervalMinutes}}"
                 step="1"
@@ -414,8 +414,8 @@
             </div>
           </div>
 
-          <div class="fast-mode-bar-group">
-            <span class="fast-mode-label" id="model-detect-protocol-label">协议</span>
+          <div class="strategy-group">
+            <span class="strategy-label" id="model-detect-protocol-label">协议</span>
             <div class="range-group" id="model-detect-protocol-group" role="group" aria-labelledby="model-detect-protocol-label">
               <button type="button" class="btn btn--segment btn--sm" disabled data-detect-protocol="auto" aria-pressed="{{eq .Detection.Protocol `auto`}}">自动</button>
               <button type="button" class="btn btn--segment btn--sm" disabled data-detect-protocol="responses" aria-pressed="{{eq .Detection.Protocol `responses`}}">Responses</button>
@@ -428,8 +428,8 @@
 
         <div class="model-detect-form-footer">
           <div class="model-detect-info" id="model-detect-endpoint-info">等待加载检测端点与密钥状态…</div>
-          <div class="fast-mode-bar-actions model-detect-actions">
-            <span class="fast-mode-hint" data-form-hint id="model-detect-control-hint" hidden></span>
+          <div class="strategy-actions model-detect-actions">
+            <span class="strategy-hint" data-form-hint id="model-detect-control-hint" hidden></span>
             <button type="submit" class="btn btn--outline btn--sm" id="model-detect-save-btn" disabled>应用</button>
             <button type="button" class="btn btn--primary btn--sm" id="model-detect-run-btn" disabled>立即检测</button>
           </div>
