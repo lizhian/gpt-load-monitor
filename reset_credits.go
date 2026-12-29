@@ -23,10 +23,10 @@ type resetCreditPolicyStatus struct {
 
 type resetCreditPolicyInput struct {
 	Mode                    *string `json:"mode"`
-	Percent                 *int    `json:"percent"`
-	Window                  *string `json:"window"`
-	Minutes                 *int    `json:"minutes"`
-	WeeklyResetGuardMinutes *int    `json:"weekly_reset_guard_minutes"`
+	Percent                 *int    `json:"percent,omitempty"`
+	Window                  *string `json:"window,omitempty"`
+	Minutes                 *int    `json:"minutes,omitempty"`
+	WeeklyResetGuardMinutes *int    `json:"weekly_reset_guard_minutes,omitempty"`
 }
 
 func (input resetCreditPolicyInput) apply(p subscription.CreditPolicy) (subscription.CreditPolicy, error) {

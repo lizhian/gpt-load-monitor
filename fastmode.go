@@ -14,8 +14,8 @@ import (
 
 type fastModeInput struct {
 	Mode                 *string  `json:"mode"`
-	ThresholdUSD         *float64 `json:"threshold_usd"`
-	ResetCreditThreshold *int64   `json:"reset_credit_threshold"`
+	ThresholdUSD         *float64 `json:"threshold_usd,omitempty"`
+	ResetCreditThreshold *int64   `json:"reset_credit_threshold,omitempty"`
 }
 
 func (input fastModeInput) apply(cfg fastmode.Config) (fastmode.Config, error) {

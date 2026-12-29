@@ -16,10 +16,10 @@ type modelDetectPersisted struct {
 }
 
 type modelDetectConfigInput struct {
-	Enabled         *bool   `json:"enabled"`
-	ModelID         *string `json:"model_id"`
-	IntervalMinutes *int    `json:"interval_minutes"`
-	Protocol        *string `json:"protocol"`
+	Enabled         *bool   `json:"enabled,omitempty"`
+	ModelID         *string `json:"model_id,omitempty"`
+	IntervalMinutes *int    `json:"interval_minutes,omitempty"`
+	Protocol        *string `json:"protocol,omitempty"`
 }
 
 func (input modelDetectConfigInput) apply(next detection.Config) (detection.Config, error) {

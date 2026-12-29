@@ -1,3 +1,5 @@
+/** @import * as Wire from "../contract" */
+
 // The controls themselves hold the draft. Refreshes hydrate only clean forms,
 // and a failed submission leaves both the draft and its error available.
 export function bindPolicyForm(form, save, render) {
@@ -69,6 +71,7 @@ function wholeNumber(input, label, unit = "") {
   return n;
 }
 
+/** @returns {Wire.FastModeInput} */
 export function fastModeInput(mode, threshold, credits) {
   if (mode === "auto") {
     const raw = threshold.value.trim();
@@ -86,6 +89,7 @@ export function fastModeInput(mode, threshold, credits) {
 
 export function resetPolicyInput({ quota, expiry, window, percent, guard, minutes }) {
   const mode = quota && expiry ? "either" : quota ? "quota" : expiry ? "expiry" : "manual";
+  /** @type {Wire.ResetCreditPolicyInput} */
   const patch = { mode };
   if (quota) {
     patch.percent = wholeNumber(percent, "剩余百分比阈值");
@@ -96,6 +100,7 @@ export function resetPolicyInput({ quota, expiry, window, percent, guard, minute
   return patch;
 }
 
+/** @returns {Wire.ModelDetectConfigInput} */
 export function detectionInput(enabled, modelID, interval, protocol) {
   const model = modelID.trim();
   if (enabled && !model) throw new Error("启用模型检测前请先输入需要检测的模型 ID。");

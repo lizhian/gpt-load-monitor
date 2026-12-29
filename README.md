@@ -118,6 +118,8 @@ npm --prefix web run check
 npm --prefix web test
 ```
 
+改动面向浏览器的 Go 请求或响应结构后，运行 `go generate .` 更新 `web/contract.d.ts` 并随代码提交。类型声明仅用于静态检查，不包含在网页或生产镜像中。
+
 使用下列命令验证实际登录、嵌入页面、图表明细、只读模式和配置保存。测试只使用回环地址和模拟上游。首次运行需要安装匹配的 Chromium，也可设置 `CHROME_BIN` 使用已有的浏览器可执行文件并略过安装。
 
 ```sh

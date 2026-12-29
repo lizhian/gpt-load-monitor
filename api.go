@@ -16,6 +16,8 @@ import (
 	"gpt-load-monitor/internal/period"
 )
 
+//go:generate go test -tags browser -run ^TestWebContract$ -count=1 -update-web-contract
+
 func (a *app) handler(serviceCtx context.Context) http.Handler {
 	assets, err := fs.Sub(web, "web/assets")
 	if err != nil {
