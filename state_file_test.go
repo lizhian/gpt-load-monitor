@@ -131,7 +131,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
-			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: ptr(fastmode.Auto), ThresholdUSD: ptr(float64(50 + i))}); err != nil {
+			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: ptr(fastmode.Auto), ThresholdUSD: ptr(exactUSD(50 + i))}); err != nil {
 				t.Error(err)
 			}
 		}

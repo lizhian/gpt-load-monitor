@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
+	"strconv"
 	"sync/atomic"
 
 	"gpt-load-monitor/internal/fastmode"
@@ -12,10 +14,33 @@ import (
 	"gpt-load-monitor/internal/subscription"
 )
 
+// Preserve the submitted decimal value before applying the domain's
+// range and cent checks. A float64 alone could turn 1e-400 into zero.
+type exactUSD float64
+
+func (usd *exactUSD) UnmarshalJSON(raw []byte) error {
+	text := string(raw)
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return errors.New("expected a numeric dollar amount")
+	}
+	// Accept equivalent spellings (1.00, 1e0) if and only if the shortest
+	// round-trip decimal represents the same amount.
+	if canonical := strconv.FormatFloat(value, 'f', -1, 64); text != canonical {
+		input, ok := new(big.Rat).SetString(text)
+		output, _ := new(big.Rat).SetString(canonical)
+		if !ok || input.Cmp(output) != 0 {
+			return errors.New("dollar amount loses precision")
+		}
+	}
+	*usd = exactUSD(value)
+	return nil
+}
+
 type fastModeInput struct {
-	Mode                 *string  `json:"mode"`
-	ThresholdUSD         *float64 `json:"threshold_usd,omitempty"`
-	ResetCreditThreshold *int64   `json:"reset_credit_threshold,omitempty"`
+	Mode                 *string   `json:"mode"`
+	ThresholdUSD         *exactUSD `json:"threshold_usd,omitempty"`
+	ResetCreditThreshold *int64    `json:"reset_credit_threshold,omitempty"`
 }
 
 func (input fastModeInput) apply(cfg fastmode.Config) (fastmode.Config, error) {
@@ -24,7 +49,7 @@ func (input fastModeInput) apply(cfg fastmode.Config) (fastmode.Config, error) {
 		cfg.Mode = *input.Mode
 	}
 	if input.ThresholdUSD != nil {
-		cfg.ThresholdUSD = *input.ThresholdUSD
+		cfg.ThresholdUSD = float64(*input.ThresholdUSD)
 	}
 	if input.ResetCreditThreshold != nil {
 		cfg.ResetCreditThreshold = *input.ResetCreditThreshold

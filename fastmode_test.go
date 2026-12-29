@@ -364,7 +364,35 @@ func TestDashboardFastModeStatus(t *testing.T) {
 }
 
 func fullFastModeInput(cfg fastmode.Config) fastModeInput {
-	return fastModeInput{Mode: &cfg.Mode, ThresholdUSD: &cfg.ThresholdUSD, ResetCreditThreshold: &cfg.ResetCreditThreshold}
+	return fastModeInput{Mode: &cfg.Mode, ThresholdUSD: ptr(exactUSD(cfg.ThresholdUSD)), ResetCreditThreshold: &cfg.ResetCreditThreshold}
+}
+
+func TestThresholdWirePrecision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fast.json")
+	for _, tc := range []struct {
+		raw  string
+		want float64
+	}{
+		{"550000000.05", 550000000.05}, {"1.2500e2", 125}, {"1.0000", 1}, {"1e-2", 0.01}, {"-0", 0},
+	} {
+		body := `{"mode":"auto","threshold_usd":` + tc.raw + `}`
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stores, err := openStores(config{fastModeConfigFile: path})
+		if err != nil || stores.fastMode.Snapshot().Value.ThresholdUSD != tc.want {
+			t.Errorf("valid threshold %s: %v", tc.raw, err)
+		}
+	}
+	for _, raw := range []string{"999999999.99000001", "1000000000.00000001", "550000000.05000001", "-1e-400", "1e-400", "0.0100000000000000001", `"1.25"`} {
+		body := `{"mode":"auto","threshold_usd":` + raw + `}`
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openStores(config{fastModeConfigFile: path}); err == nil {
+			t.Errorf("accepted threshold %s", raw)
+		}
+	}
 }
 
 func TestFastModeStore(t *testing.T) {
@@ -735,6 +763,9 @@ func TestFastModeUpdateAPI(t *testing.T) {
 			`{"mode":"reset_credits","reset_credit_threshold":1.5}`,
 			`{"mode":"auto","threshold_usd":-1}`,
 			`{"mode":"auto","threshold_usd":10.123}`,
+			`{"mode":"auto","threshold_usd":550000000.05000001}`,
+			`{"mode":"auto","threshold_usd":1000000000.00000001}`,
+			`{"mode":"auto","threshold_usd":-1e-400}`,
 		} {
 			req := httptest.NewRequest(http.MethodPut, "/api/fast-mode", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
