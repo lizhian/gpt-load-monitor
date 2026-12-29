@@ -2,8 +2,6 @@ package fingerprint
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,23 +33,6 @@ func scoredResult(model, name string, prob float64) *lmfpd.DetectResult {
 				{Model: "alt-2", DisplayName: "Alt 2", Score: 1.5, Probability: floatPtr(0.05)},
 			},
 		},
-	}
-}
-
-func TestBankLocation(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
-	if got := New(path, "", "").cacheFile; got != filepath.Join(dir, "lmfpd-data.bin") {
-		t.Fatalf("bank cache=%q", got)
-	}
-	if got := New(path, "custom.bin", "").cacheFile; got != "custom.bin" {
-		t.Fatalf("explicit cache=%q", got)
-	}
-	if got := New(path, "", dir); got.dataDir != dir || got.cacheFile != "" {
-		t.Fatal("offline bank must not select the remote cache")
-	}
-	if got := New("", "", "").cacheFile; got != filepath.Join(os.TempDir(), "lmfpd-data.bin") {
-		t.Fatalf("memory-only bank=%q", got)
 	}
 }
 

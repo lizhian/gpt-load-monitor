@@ -459,3 +459,65 @@ func TestConfigLimitsLoadedDetectionHistory(t *testing.T) {
 		t.Fatal("did not detach the newest 30 records from oversized history")
 	}
 }
+
+func TestWritableStorageTargetsAreDistinct(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "alias")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "future", "monitor.json")
+	bank := filepath.Join(dir, "future", "lmfpd-data.bin")
+	for _, tc := range []struct {
+		a, b string
+		cfg  config
+	}{
+		{"CONFIG_FILE", "FAST_MODE_CONFIG_FILE", config{configFile: path, fastModeConfigFile: dir + "/./future/monitor.json"}},
+		{"FAST_MODE_CONFIG_FILE", "RESET_CREDIT_POLICY_FILE", config{fastModeConfigFile: path, resetCreditPolicyFile: filepath.Join(link, "future", "monitor.json")}},
+		{"MODEL_DETECT_CONFIG_FILE", "RESET_CREDIT_POLICY_FILE", config{modelDetectConfigFile: path, resetCreditPolicyFile: path}},
+		{"CONFIG_FILE", "MODEL_DETECT_DATA_CACHE_FILE", config{configFile: path, modelDetectDataCacheFile: path}},
+		{"CONFIG_FILE", "MODEL_DETECT_DATA_CACHE_FILE", config{configFile: bank}},
+		{"FAST_MODE_CONFIG_FILE", "MODEL_DETECT_DATA_CACHE_FILE", config{configFile: filepath.Join(dir, "config.json"), modelDetectConfigFile: path, fastModeConfigFile: bank}},
+	} {
+		t.Run(tc.a+"-"+tc.b, func(t *testing.T) {
+			// Read-only mode never writes an offline copy or launches a detector.
+			if _, err := openStores(tc.cfg); err != nil {
+				t.Fatalf("read only: %v", err)
+			}
+			tc.cfg.autoWeightEnabled = true
+			_, err := openStores(tc.cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.a) || !strings.Contains(err.Error(), tc.b) {
+				t.Errorf("want both conflicting settings, got %v", err)
+			}
+		})
+	}
+	for _, cfg := range []config{
+		{autoWeightEnabled: true, configFile: bank, modelDetectDataDir: dir, modelDetectDataCacheFile: bank},
+		{autoWeightEnabled: true, configFile: bank, modelDetectConfigFile: filepath.Join(dir, "detection.json")},
+		{autoWeightEnabled: true, configFile: bank, modelDetectDataCacheFile: filepath.Join(dir, "bank.bin")},
+	} {
+		if _, err := openStores(cfg); err != nil {
+			t.Errorf("distinct targets: %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Errorf("opening stores must not create paths: %v", err)
+	}
+}
+
+func TestBankLocation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if got := (config{configFile: path}).bankCacheFile(); got != filepath.Join(dir, "lmfpd-data.bin") {
+		t.Fatalf("bank cache=%q", got)
+	}
+	if got := (config{configFile: path, modelDetectDataCacheFile: "custom.bin"}).bankCacheFile(); got != "custom.bin" {
+		t.Fatalf("explicit cache=%q", got)
+	}
+	if got := (config{configFile: path, modelDetectDataDir: dir}).bankCacheFile(); got != "" {
+		t.Fatal("offline bank must not select the remote cache")
+	}
+	if got := (config{}).bankCacheFile(); got != filepath.Join(os.TempDir(), "lmfpd-data.bin") {
+		t.Fatalf("memory-only bank=%q", got)
+	}
+}

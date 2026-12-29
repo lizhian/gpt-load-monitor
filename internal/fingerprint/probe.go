@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -25,14 +23,7 @@ type Loader struct {
 	dataDir   string
 }
 
-func New(configFile, cacheFile, dataDir string) *Loader {
-	if cacheFile == "" && dataDir == "" {
-		if configFile != "" {
-			cacheFile = filepath.Join(filepath.Dir(configFile), "lmfpd-data.bin")
-		} else {
-			cacheFile = filepath.Join(os.TempDir(), "lmfpd-data.bin")
-		}
-	}
+func New(cacheFile, dataDir string) *Loader {
 	return &Loader{cacheFile: cacheFile, dataDir: dataDir}
 }
 

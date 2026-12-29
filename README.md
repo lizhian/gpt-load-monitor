@@ -45,8 +45,10 @@ Compose 默认绑定 `127.0.0.1:8080`，可用 `DASHBOARD_PORT` 调整宿主机�
 | `RESET_CREDIT_POLICY_FILE` | 可选（旧环境变量覆盖），单独指定重置卡使用策略 JSON 文件路径；未设置时跟随 `CONFIG_FILE` |
 | `MODEL_DETECT_ENDPOINT_URL` | 可选，模型检测请求的 GPT-Load 基址（如 Docker 内部地址 `http://gpt-load:3001`）。留空时默认回退到 `GPT_LOAD_BASE_URL`，页面只读展示 |
 | `MODEL_DETECT_CONFIG_FILE` | 可选（旧环境变量覆盖），单独指定模型检测配置与历史的 JSON 文件路径；未设置时跟随 `CONFIG_FILE` |
-| `MODEL_DETECT_DATA_CACHE_FILE` | 可选，`lmfpd` 指纹库缓存文件路径；未设置时默认放在 `MODEL_DETECT_CONFIG_FILE` 或 `CONFIG_FILE` 同目录下的 `lmfpd-data.bin` |
+| `MODEL_DETECT_DATA_CACHE_FILE` | 可选，`lmfpd` 指纹库缓存文件路径；未设置时默认放在 `MODEL_DETECT_CONFIG_FILE` 或 `CONFIG_FILE` 同目录下的 `lmfpd-data.bin`，二者均未设置时使用系统临时目录 |
 | `MODEL_DETECT_DATA_DIR` | 可选，本地离线 `lmfpd` 指纹库目录；设置后不访问外网下载 |
+
+合并保存三种策略时只需设置 `CONFIG_FILE`，其余策略文件变量留空。独立策略文件、统一配置文件和指纹缓存使用不同格式。可写模式下若这些路径重合，服务会在启动时指出冲突的变量，避免覆盖数据。离线指纹目录不使用缓存文件。
 
 AccessKey 和整体用量共用顶部时间筛选，支持近 6 小时、近 12 小时、近 24 小时、今天、昨天、近 7 天和近 30 天，默认近 24 小时。今天和昨天按北京时间零点划分，其余范围滚动计算。
 

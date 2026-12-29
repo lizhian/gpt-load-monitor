@@ -67,6 +67,9 @@ type configDocument struct {
 }
 
 func openStores(cfg config) (policyStores, error) {
+	if err := cfg.validateStoragePaths(); err != nil {
+		return policyStores{}, err
+	}
 	var input struct {
 		FastMode     *fastModeInput          `json:"fast_mode"`
 		ResetCredits *resetCreditPolicyInput `json:"reset_credit_policy"`

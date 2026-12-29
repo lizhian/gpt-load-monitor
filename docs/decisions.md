@@ -109,3 +109,7 @@ Docker 的反向目录规则也会包含目录内的开发文件。保留默认�
 ## 26 · 发布先复用只读检查
 
 拉取请求和主分支发布复用 checks.yml。前者只构建两个平台的镜像，后者在检查成功后沿用原发布标签和排队方式，只有 publish 任务有 packages 写权限。开发与 CI 的验证入口是 scripts/check。保留现有 queue 设置，语义见 [GitHub Actions 并发文档](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency)。
+
+## 27 · 可写文件各有一个所有者
+
+不同 JSON 格式以及指纹库不能安全地写同一文件。合并策略沿用 CONFIG_FILE，不自动猜测迁移意图。启动检查比较绝对路径、解析已存在前缀的符号链接，不为验证创建目录。配置模块统一选择指纹缓存目录并交给 SDK 适配器。只读服务无写入者，离线指纹目录也不使用缓存文件。该检查只覆盖启动时的文件布局，不代替部署端的文件隔离。

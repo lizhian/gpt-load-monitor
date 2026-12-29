@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +34,63 @@ type config struct {
 	modelDetectDataCacheFile string
 	modelDetectDataDir       string
 	monthlyPrices            map[string]float64
+}
+
+// The detection override owns the bank directory when it is set. A local
+// bank does not use a cache file, even if a path was supplied.
+func (cfg config) bankCacheFile() string {
+	if cfg.modelDetectDataDir != "" {
+		return ""
+	}
+	if cfg.modelDetectDataCacheFile != "" {
+		return cfg.modelDetectDataCacheFile
+	}
+	dir := os.TempDir()
+	if file := cmp.Or(cfg.modelDetectConfigFile, cfg.configFile); file != "" {
+		dir = filepath.Dir(file)
+	}
+	return filepath.Join(dir, "lmfpd-data.bin")
+}
+
+// Different formats must never write the same file. Only CONFIG_FILE can
+// combine policies, by leaving their individual overrides empty.
+func (cfg config) validateStoragePaths() error {
+	if !cfg.autoWeightEnabled {
+		return nil
+	}
+	owners := make(map[string]string)
+	for _, f := range []struct{ name, path string }{
+		{"CONFIG_FILE", cfg.configFile},
+		{"FAST_MODE_CONFIG_FILE", cfg.fastModeConfigFile},
+		{"RESET_CREDIT_POLICY_FILE", cfg.resetCreditPolicyFile},
+		{"MODEL_DETECT_CONFIG_FILE", cfg.modelDetectConfigFile},
+		{"MODEL_DETECT_DATA_CACHE_FILE", cfg.bankCacheFile()},
+	} {
+		if f.path == "" {
+			continue
+		}
+		path, err := filepath.Abs(f.path)
+		if err != nil {
+			return fmt.Errorf("resolve %s: %w", f.name, err)
+		}
+		// Missing files and directories are created only on first save.
+		// Resolve symlinks in the existing prefix without creating anything.
+		for prefix := path; ; prefix = filepath.Dir(prefix) {
+			real, err := filepath.EvalSymlinks(prefix)
+			if err == nil {
+				path = filepath.Join(real, strings.TrimPrefix(path, prefix))
+				break
+			}
+			if !errors.Is(err, os.ErrNotExist) || prefix == filepath.Dir(prefix) {
+				break
+			}
+		}
+		if previous, ok := owners[path]; ok {
+			return fmt.Errorf("%s and %s must use different files", previous, f.name)
+		}
+		owners[path] = f.name
+	}
+	return nil
 }
 
 func normalizeHTTPBaseURL(raw, envName string) (string, error) {

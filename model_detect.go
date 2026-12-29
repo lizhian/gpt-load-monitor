@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -58,8 +57,7 @@ type modelDetectRunner struct {
 }
 
 func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStore, now func() time.Time) *modelDetectRunner {
-	configPath := cmp.Or(cfg.modelDetectConfigFile, cfg.configFile)
-	loader := fingerprint.New(configPath, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir)
+	loader := fingerprint.New(cfg.bankCacheFile(), cfg.modelDetectDataDir)
 	snap := store.Snapshot()
 	var lastErr string
 	if len(snap.History) > 0 {
