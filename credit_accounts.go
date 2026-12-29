@@ -103,9 +103,7 @@ func compareMembers(a, b creditMember) int {
 	return a.target().compare(b.target())
 }
 
-// Each merged account gets at most one operation. A cooldown applies even
-// to confirmations. An unresolved operation can only use its own target.
-func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time, resume creditTarget) []creditMember {
+func (all creditAccounts) restore(retries map[creditTarget]resetCreditRetry, now time.Time) {
 	// Merged attempts share the same immutable identities. Restore each
 	// set only once, then apply every member's independent retry state.
 	restored := make(map[creditIdentity]bool)
@@ -122,38 +120,55 @@ func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now ti
 		account.cooling = account.cooling || now.Before(retry.cooldownUntil)
 		account.pending = account.pending || retry.pendingKey != ""
 	}
-	var pending, regular []creditMember
-	for id, account := range all {
-		if account.identities[0] != id || account.cooling || len(account.members) == 0 {
-			continue
-		}
+}
+
+// A cooldown applies even to confirmations. An unresolved operation can
+// only use its own target, never the current representative in its place.
+func (account *creditAccount) candidate(retries map[creditTarget]resetCreditRetry) (creditMember, bool) {
+	if !account.cooling {
 		slices.SortFunc(account.members, compareMembers)
-		if !account.pending {
-			regular = append(regular, account.members[0])
-			continue
-		}
-		for _, member := range account.members {
-			if retries[member.target()].pendingKey != "" {
-				pending = append(pending, member)
-				break
+		for _, m := range account.members {
+			if !account.pending || retries[m.target()].pendingKey != "" {
+				return m, true
 			}
 		}
 	}
-	if resume == (creditTarget{}) {
-		// Start a new pass with confirmations.
-		slices.SortFunc(pending, compareMembers)
-		slices.SortFunc(regular, compareMembers)
-		return append(pending, regular...)
+	return creditMember{}, false
+}
+
+func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time, resume creditTarget) []creditMember {
+	all.restore(retries, now)
+	interrupted := all[creditIdentity{target: resume}]
+	var resumed, first, later []creditMember
+	for id, account := range all {
+		if id != account.identities[0] {
+			continue
+		}
+		m, ok := account.candidate(retries)
+		if !ok {
+			continue
+		}
+		if account == interrupted {
+			// A new representative gets the interrupted account's turn.
+			// The other accounts keep their place after the old cursor.
+			resumed = append(resumed, m)
+			continue
+		}
+		// New passes confirm pending operations first. On a continuation
+		// pending status can change, so order by stable target IDs alone.
+		priority := account.pending
+		if resume != (creditTarget{}) {
+			priority = m.target().compare(resume) >= 0
+		}
+		if priority {
+			first = append(first, m)
+		} else {
+			later = append(later, m)
+		}
 	}
-	// Only the target IDs are stable across interrupted scans. Sorting
-	// by pending status again would move an interrupted consume to the
-	// front, repeatedly skipping other pending or regular accounts.
-	plan := append(pending, regular...)
-	slices.SortFunc(plan, compareMembers)
-	start, _ := slices.BinarySearchFunc(plan, resume, func(m creditMember, target creditTarget) int {
-		return m.target().compare(target)
-	})
-	return append(plan[start:], plan[:start]...)
+	slices.SortFunc(first, compareMembers)
+	slices.SortFunc(later, compareMembers)
+	return slices.Concat(resumed, first, later)
 }
 
 // A different pending target may have been confirmed this round. Carry

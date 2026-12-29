@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"gpt-load-monitor/internal/subscription"
 )
 
 func TestOutstandingCreditsFollowIdentityChanges(t *testing.T) {
@@ -291,6 +293,40 @@ func TestCreditScanResumesAcrossPendingTransitions(t *testing.T) {
 					t.Errorf("initial operation never confirmed: %v", firstKeys)
 				}
 			})
+		})
+	}
+}
+
+func TestCreditResumeFollowsAccountWithoutRewindingOtherTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		resume     int64
+		firstReady bool
+		want       []int64
+	}{
+		{"lower representative returns", 8, true, []int64{1, 9, 10, 2, 3}},
+		{"original member offline", 1, false, []int64{8, 2, 3, 9, 10}},
+		{"target missing", 7, false, []int64{8, 9, 10, 2, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			all := make(creditAccounts)
+			for _, id := range []int64{1, 2, 3, 8, 9, 10} {
+				cred := subscription.Credential{ID: id, AuthState: "ready"}
+				if id == 1 || id == 8 {
+					cred.Account.Email = "shared@example.test"
+				}
+				if id == 1 && !tc.firstReady {
+					cred.AuthState = "reauthorization_required"
+				}
+				all.add(creditMember{group: subscription.Group{ID: 1, ChannelID: "codex"}, cred: cred})
+			}
+			var got []int64
+			for _, m := range all.plan(nil, time.Now(), creditTarget{1, tc.resume}) {
+				got = append(got, m.cred.ID)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("visited %v, want %v", got, tc.want)
+			}
 		})
 	}
 }
