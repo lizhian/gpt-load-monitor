@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -502,5 +503,90 @@ func TestPolicyVersionFollowsOnlySuccessfulCommits(t *testing.T) {
 	next, err := store.Apply(fastModeInput{Mode: ptr(fastmode.AlwaysOff)})
 	if err != nil || !same.superseded() || next.superseded() || next.Value.Mode != fastmode.AlwaysOff || next != store.Snapshot() {
 		t.Fatalf("next version: %+v %v", next, err)
+	}
+}
+
+func TestStoragePathsFollowTheFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	child := filepath.Join(real, "nested")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Fatal(err)
+	}
+	// Joining with filepath.Join would remove ".." before resolving link.
+	parent := link + string(filepath.Separator) + ".." + string(filepath.Separator)
+	target := filepath.Join(real, "state.json")
+	check := func(a, b string, conflict bool) {
+		t.Helper()
+		_, err := openStores(config{autoWeightEnabled: true, fastModeConfigFile: a, resetCreditPolicyFile: b})
+		if conflict {
+			if err == nil || !strings.Contains(err.Error(), "FAST_MODE_CONFIG_FILE") || !strings.Contains(err.Error(), "RESET_CREDIT_POLICY_FILE") {
+				t.Errorf("missed collision %q + %q: %v", a, b, err)
+			}
+		} else if err != nil {
+			t.Errorf("distinct paths rejected: %v", err)
+		}
+	}
+	check(target, parent+"state.json", true)
+	check(filepath.Join(real, "new", "state.json"), parent+"new/state.json", true)
+	check(filepath.Join(dir, "state.json"), parent+"state.json", false)
+	if _, err := os.Stat(filepath.Join(real, "new")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("probe created a directory: %v", err)
+	}
+
+	// Infer the actual volume's case rules without relying on GOOS.
+	marker := filepath.Join(real, "probe")
+	if err := os.WriteFile(marker, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(real, "PROBE"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	check(target, filepath.Join(real, "STATE.json"), err == nil)
+	check(filepath.Join(real, "NEW", "policy.json"), filepath.Join(real, "new", "POLICY.json"), err == nil)
+
+	cfg := config{autoWeightEnabled: true, configFile: parent + "config.json", fastModeConfigFile: filepath.Join(real, "lmfpd-data.bin")}
+	if _, err := openStores(cfg); err == nil || !strings.Contains(err.Error(), "MODEL_DETECT_DATA_CACHE_FILE") {
+		t.Fatalf("default cache should share the actual config directory: %v", err)
+	}
+	cfg = config{autoWeightEnabled: true, configFile: parent + "future/settings.json"}
+	stores, err := openStores(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stores.fastMode.Apply(fastModeInput{Mode: ptr("always_on")}); err != nil {
+		t.Fatalf("failed to save in actual parent: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(real, "future", "settings.json")); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "future")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("writer created a directory outside the actual parent")
+	}
+	if err := os.Link(filepath.Join(real, "future", "settings.json"), target); err != nil {
+		t.Fatal(err)
+	}
+	check(target, filepath.Join(real, "future", "settings.json"), true)
+}
+
+func TestMissingPathCannotBecomeAnAliasOnFirstWrite(t *testing.T) {
+	base := t.TempDir()
+	file := filepath.Join(base, "known.json")
+	if err := os.WriteFile(file, []byte(`{"mode":"auto","threshold_usd":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "future"), filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{file, base + "/new/../known.json"}, {base + "/future/file.json", base + "/link/file.json"}} {
+		_, err := openStores(config{autoWeightEnabled: true, fastModeConfigFile: pair[0], resetCreditPolicyFile: pair[1]})
+		if err == nil || !strings.Contains(err.Error(), "RESET_CREDIT_POLICY_FILE") {
+			t.Errorf("accepted unresolved alias %s: %v", pair[1], err)
+		}
 	}
 }

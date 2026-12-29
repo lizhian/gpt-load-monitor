@@ -150,7 +150,12 @@ func bindSection[T any, I interface{ fromFile() (T, error) }](doc *configDocumen
 }
 
 func writeJSONAtomically(path string, value any) error {
-	dir := filepath.Dir(path)
+	// Use the same directory resolution as the final rename, including
+	// any symlink followed by a parent segment.
+	dir, _ := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

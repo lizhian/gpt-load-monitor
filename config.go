@@ -45,11 +45,49 @@ func (cfg config) bankCacheFile() string {
 	if cfg.modelDetectDataCacheFile != "" {
 		return cfg.modelDetectDataCacheFile
 	}
-	dir := os.TempDir()
 	if file := cmp.Or(cfg.modelDetectConfigFile, cfg.configFile); file != "" {
-		dir = filepath.Dir(file)
+		dir, _ := filepath.Split(file)
+		return dir + "lmfpd-data.bin"
 	}
-	return filepath.Join(dir, "lmfpd-data.bin")
+	return filepath.Join(os.TempDir(), "lmfpd-data.bin")
+}
+
+// Compare existing files by identity. For missing targets, compare the
+// nearest existing ancestor and the remaining names. Split preserves the
+// kernel's resolution order for paths such as link/../new/settings.json.
+type storageTarget struct {
+	name, ancestor, suffix string
+	info                   os.FileInfo
+}
+
+func resolveStorageTarget(name, path string) (storageTarget, error) {
+	target := storageTarget{name: name, ancestor: filepath.FromSlash(path)}
+	for {
+		info, err := os.Stat(target.ancestor)
+		if err == nil {
+			target.info = info
+			return target, nil
+		}
+		prefix := strings.TrimRight(target.ancestor, string(filepath.Separator))
+		dir, leaf := filepath.Split(prefix)
+		if !errors.Is(err, os.ErrNotExist) || leaf == "" || leaf == ".." {
+			return storageTarget{}, fmt.Errorf("resolve %s: %w", name, err)
+		}
+		// A dangling link can start resolving to another writer's directory
+		// after its first save. Only ordinary missing components are safe.
+		if _, linkErr := os.Lstat(prefix); !errors.Is(linkErr, os.ErrNotExist) {
+			return storageTarget{}, fmt.Errorf("resolve %s: %w", name, err)
+		}
+		target.ancestor = cmp.Or(dir, ".")
+		target.suffix = filepath.Join(leaf, target.suffix)
+	}
+}
+
+func (a storageTarget) matches(b storageTarget) bool {
+	if !os.SameFile(a.info, b.info) {
+		return false
+	}
+	return a.suffix == b.suffix || (strings.EqualFold(a.suffix, b.suffix) && !caseSensitiveDirectory(a.ancestor))
 }
 
 // Different formats must never write the same file. Only CONFIG_FILE can
@@ -58,7 +96,7 @@ func (cfg config) validateStoragePaths() error {
 	if !cfg.autoWeightEnabled {
 		return nil
 	}
-	owners := make(map[string]string)
+	var owners []storageTarget
 	for _, f := range []struct{ name, path string }{
 		{"CONFIG_FILE", cfg.configFile},
 		{"FAST_MODE_CONFIG_FILE", cfg.fastModeConfigFile},
@@ -69,26 +107,16 @@ func (cfg config) validateStoragePaths() error {
 		if f.path == "" {
 			continue
 		}
-		path, err := filepath.Abs(f.path)
+		target, err := resolveStorageTarget(f.name, f.path)
 		if err != nil {
-			return fmt.Errorf("resolve %s: %w", f.name, err)
+			return err
 		}
-		// Missing files and directories are created only on first save.
-		// Resolve symlinks in the existing prefix without creating anything.
-		for prefix := path; ; prefix = filepath.Dir(prefix) {
-			real, err := filepath.EvalSymlinks(prefix)
-			if err == nil {
-				path = filepath.Join(real, strings.TrimPrefix(path, prefix))
-				break
-			}
-			if !errors.Is(err, os.ErrNotExist) || prefix == filepath.Dir(prefix) {
-				break
+		for _, other := range owners {
+			if other.matches(target) {
+				return fmt.Errorf("%s and %s must use different files", other.name, f.name)
 			}
 		}
-		if previous, ok := owners[path]; ok {
-			return fmt.Errorf("%s and %s must use different files", previous, f.name)
-		}
-		owners[path] = f.name
+		owners = append(owners, target)
 	}
 	return nil
 }
