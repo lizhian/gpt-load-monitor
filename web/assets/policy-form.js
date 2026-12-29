@@ -131,11 +131,20 @@ export function resetPolicyInput({ quota, expiry, window, percent, guard, minute
  * @returns {Wire.ModelDetectConfigInput}
  */
 export function detectionInput(enabled, modelID, interval, protocol) {
-  // Match Go's TrimSpace and RuneCountInString. HTML maxlength counts
-  // UTF-16 units and can silently shorten valid non-BMP model names.
-  const model = modelID.value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  // Scan each end once. An unanchored trailing-whitespace pattern
+  // backtracks over long runs of spaces inside a pasted name.
+  const { value } = modelID;
+  const space = /\p{White_Space}/u;
+  let start = 0, end = value.length;
+  while (start < end && space.test(value[start])) start++;
+  while (end > start && space.test(value[end - 1])) end--;
+  const model = value.slice(start, end);
+  // Each code point takes at most two UTF-16 units. Only expand short
+  // drafts, and count the same code points as Go's RuneCountInString.
   const limit = Number(modelID.dataset.maxCodePoints);
-  if ([...model].length > limit) throw new Error(`模型 ID 长度不能超过 ${limit} 个字符。`);
+  if (model.length > 2 * limit || [...model].length > limit) {
+    throw new Error(`模型 ID 长度不能超过 ${limit} 个字符。`);
+  }
   if (enabled && !model) throw new Error("启用模型检测前请先输入需要检测的模型 ID。");
   return {
     enabled, model_id: model, protocol,

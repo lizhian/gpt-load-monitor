@@ -46,6 +46,16 @@ test("detection requires a model only when enabled and follows the rendered inte
   }
 });
 
+test("model drafts trim only edge whitespace and reject long internal runs", () => {
+  const submitted = value => detectionInput(true,
+    { value, dataset: { maxCodePoints: "5" } }, field(2, 1, 3), "auto").model_id;
+  const padding = " ".repeat(80000);
+  assert.equal(submitted(padding + "a  𠀀b" + padding), "a  𠀀b");
+  assert.throws(() => submitted("a" + padding + "b"), /5 个字符/);
+  assert.equal(submitted("\u0085\u3000x\u00a0"), "x");
+  assert.equal(submitted("\uFEFFx"), "\uFEFFx");
+});
+
 test("dirty forms survive refreshes and rejected saves, and serialize submissions", async () => {
   const apply = {}, hint = { dataset: {} };
   const listeners = {};
