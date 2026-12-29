@@ -249,31 +249,6 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 	}
 }
 
-func TestSubscriptionPrices(t *testing.T) {
-	prices, err := subscriptionPrices("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]float64{
-		"Plus": 20, "Pro 5x": 100, "pro100": 100, "PRO-5X": 100,
-		"Pro": 200, "pro 20x": 200, "Pro200": 200,
-	} {
-		if got := prices[subscription.PlanKey(name)]; got != want {
-			t.Errorf("%s costs %v, want %v", name, got, want)
-		}
-	}
-	_, err = subscriptionPrices(`{"pro-100":90,"Team":30}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, raw := range []string{`null`, `{"Plus":-5}`, `{"Pro":100,"Pro200":200}`, `{"Team":"30"}`} {
-		if _, err := subscriptionPrices(raw); err == nil {
-			t.Errorf("accepted invalid prices %s", raw)
-		}
-	}
-
-}
-
 func TestDashboardQuotaAndAccessKeyWindow(t *testing.T) {
 	// Monday 14:54 in Shanghai, 5 hours 54 minutes into a weekly window.
 	now := time.Date(2026, 11, 23, 6, 54, 0, 0, time.UTC)

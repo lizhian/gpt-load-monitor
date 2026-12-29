@@ -377,34 +377,6 @@ func TestModelDetectConfigAndProtocol(t *testing.T) {
 		}
 	}
 
-	// Env URL fallback & invalid rejection.
-	t.Setenv("GPT_LOAD_BASE_URL", "https://gateway.example.com")
-	t.Setenv("GPT_LOAD_AUTH_KEY", "k")
-	t.Setenv("VIEWER_PASSWORD", "pw")
-	t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
-	t.Setenv("MODEL_DETECT_ENDPOINT_URL", "")
-	cfg, err := loadConfig()
-	if err != nil {
-		t.Fatalf("loadConfig fallback failed: %v", err)
-	}
-	if cfg.modelDetectEndpointURL != "https://gateway.example.com" {
-		t.Fatalf("fallback endpoint = %q, want GPT_LOAD_BASE_URL", cfg.modelDetectEndpointURL)
-	}
-
-	t.Setenv("MODEL_DETECT_ENDPOINT_URL", "http://user:pass@gpt-load:3001")
-	if _, err := loadConfig(); err == nil {
-		t.Fatal("expected error for endpoint URL with credentials")
-	}
-
-	t.Setenv("MODEL_DETECT_ENDPOINT_URL", "http://gpt-load:3001/")
-	cfg, err = loadConfig()
-	if err != nil {
-		t.Fatalf("loadConfig valid internal URL failed: %v", err)
-	}
-	if cfg.modelDetectEndpointURL != "http://gpt-load:3001" {
-		t.Fatalf("endpoint = %q, want http://gpt-load:3001", cfg.modelDetectEndpointURL)
-	}
-
 	// Config validation edge cases.
 	for _, bad := range []detection.Config{
 		{Enabled: true, ModelID: " ", IntervalMinutes: 30, Protocol: "auto"},

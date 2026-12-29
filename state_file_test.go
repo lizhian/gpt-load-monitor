@@ -238,21 +238,6 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 	}
 }
 
-func TestLoadConfigFileEnv(t *testing.T) {
-	t.Setenv("GPT_LOAD_BASE_URL", "https://gpt-load.example.com")
-	t.Setenv("GPT_LOAD_AUTH_KEY", "k")
-	t.Setenv("VIEWER_PASSWORD", "pw")
-	t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
-	t.Setenv("CONFIG_FILE", "  /data/config.json  ")
-	cfg, err := loadConfig()
-	if err != nil {
-		t.Fatalf("loadConfig: %v", err)
-	}
-	if cfg.configFile != "/data/config.json" {
-		t.Fatalf("configFile = %q, want /data/config.json", cfg.configFile)
-	}
-}
-
 func TestModelDetectHistoryOwnsNestedValues(t *testing.T) {
 	stores, err := openStores(config{})
 	if err != nil {

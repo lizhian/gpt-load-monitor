@@ -16,7 +16,7 @@ import (
 )
 
 func main() {
-	cfg, err := loadConfig()
+	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
 	}

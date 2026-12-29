@@ -89,14 +89,22 @@ func checkGoBoundaries(t *testing.T, files *token.FileSet, name string, file *as
 		inRoutes := name == "api.go" && fn != nil && fn.Name.Name == "apiRoutes"
 		ast.Inspect(decl, func(n ast.Node) bool {
 			switch node := n.(type) {
+			case *ast.CallExpr:
+				// main may pass the environment reader to the parser, never
+				// read its own settings.
+				if call, ok := node.Fun.(*ast.Ident); ok && name == "main.go" && call.Name == "loadConfig" && len(node.Args) == 1 {
+					if reader, ok := node.Args[0].(*ast.SelectorExpr); ok && reader.Sel.Name == "Getenv" {
+						return false
+					}
+				}
 			case *ast.SelectorExpr:
 				id, ok := node.X.(*ast.Ident)
 				if !ok {
 					return true
 				}
 				pkg, member := imports[id.Name], node.Sel.Name
-				if (pkg == "os" || pkg == "syscall") && name != "config.go" && slices.Contains([]string{"Getenv", "Environ", "LookupEnv", "ExpandEnv"}, member) {
-					t.Errorf("%s: read process configuration in config.go", files.Position(node.Pos()))
+				if (pkg == "os" || pkg == "syscall") && slices.Contains([]string{"Getenv", "Environ", "LookupEnv", "ExpandEnv"}, member) {
+					t.Errorf("%s: inject process configuration through loadConfig", files.Position(node.Pos()))
 				}
 				if domain && pkg == "time" && member == "Now" {
 					t.Errorf("%s: pass the observation time into domain rules", files.Position(node.Pos()))

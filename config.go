@@ -101,22 +101,22 @@ func normalizeHTTPBaseURL(raw, envName string) (string, error) {
 	return strings.TrimRight(base.String(), "/"), nil
 }
 
-func loadConfig() (config, error) {
+func loadConfig(getenv func(string) string) (config, error) {
 	cfg := config{
-		addr:                     os.Getenv("ADDR"),
-		baseURL:                  os.Getenv("GPT_LOAD_BASE_URL"),
-		upstreamKey:              strings.TrimSpace(os.Getenv("GPT_LOAD_AUTH_KEY")),
-		password:                 os.Getenv("VIEWER_PASSWORD"),
-		sessionKey:               os.Getenv("SESSION_SECRET"),
+		addr:                     getenv("ADDR"),
+		baseURL:                  getenv("GPT_LOAD_BASE_URL"),
+		upstreamKey:              strings.TrimSpace(getenv("GPT_LOAD_AUTH_KEY")),
+		password:                 getenv("VIEWER_PASSWORD"),
+		sessionKey:               getenv("SESSION_SECRET"),
 		autoWeightEnabled:        true,
 		autoWeightInterval:       defaultAutoWeightInterval,
-		configFile:               strings.TrimSpace(os.Getenv("CONFIG_FILE")),
-		fastModeConfigFile:       strings.TrimSpace(os.Getenv("FAST_MODE_CONFIG_FILE")),
-		resetCreditPolicyFile:    strings.TrimSpace(os.Getenv("RESET_CREDIT_POLICY_FILE")),
-		modelDetectEndpointURL:   strings.TrimSpace(os.Getenv("MODEL_DETECT_ENDPOINT_URL")),
-		modelDetectConfigFile:    strings.TrimSpace(os.Getenv("MODEL_DETECT_CONFIG_FILE")),
-		modelDetectDataCacheFile: strings.TrimSpace(os.Getenv("MODEL_DETECT_DATA_CACHE_FILE")),
-		modelDetectDataDir:       strings.TrimSpace(os.Getenv("MODEL_DETECT_DATA_DIR")),
+		configFile:               strings.TrimSpace(getenv("CONFIG_FILE")),
+		fastModeConfigFile:       strings.TrimSpace(getenv("FAST_MODE_CONFIG_FILE")),
+		resetCreditPolicyFile:    strings.TrimSpace(getenv("RESET_CREDIT_POLICY_FILE")),
+		modelDetectEndpointURL:   strings.TrimSpace(getenv("MODEL_DETECT_ENDPOINT_URL")),
+		modelDetectConfigFile:    strings.TrimSpace(getenv("MODEL_DETECT_CONFIG_FILE")),
+		modelDetectDataCacheFile: strings.TrimSpace(getenv("MODEL_DETECT_DATA_CACHE_FILE")),
+		modelDetectDataDir:       strings.TrimSpace(getenv("MODEL_DETECT_DATA_DIR")),
 	}
 	if cfg.addr == "" {
 		cfg.addr = "127.0.0.1:8080"
@@ -140,25 +140,25 @@ func loadConfig() (config, error) {
 	if cfg.upstreamKey == "" || cfg.password == "" || len(cfg.sessionKey) < 32 {
 		return cfg, errors.New("set GPT_LOAD_AUTH_KEY, VIEWER_PASSWORD, and SESSION_SECRET (at least 32 characters)")
 	}
-	if value := os.Getenv("COOKIE_SECURE"); value != "" {
+	if value := getenv("COOKIE_SECURE"); value != "" {
 		cfg.secureCookie, err = strconv.ParseBool(value)
 		if err != nil {
 			return cfg, errors.New("COOKIE_SECURE must be true or false")
 		}
 	}
-	if value := os.Getenv("AUTO_WEIGHT_ENABLED"); value != "" {
+	if value := getenv("AUTO_WEIGHT_ENABLED"); value != "" {
 		cfg.autoWeightEnabled, err = strconv.ParseBool(value)
 		if err != nil {
 			return cfg, errors.New("AUTO_WEIGHT_ENABLED must be true or false")
 		}
 	}
-	if value := os.Getenv("AUTO_WEIGHT_INTERVAL"); value != "" {
+	if value := getenv("AUTO_WEIGHT_INTERVAL"); value != "" {
 		cfg.autoWeightInterval, err = time.ParseDuration(value)
 		if err != nil || cfg.autoWeightInterval <= 0 {
 			return cfg, errors.New("AUTO_WEIGHT_INTERVAL must be a positive duration")
 		}
 	}
-	cfg.monthlyPrices, err = subscriptionPrices(os.Getenv("SUBSCRIPTION_MONTHLY_PRICES"))
+	cfg.monthlyPrices, err = subscriptionPrices(getenv("SUBSCRIPTION_MONTHLY_PRICES"))
 	return cfg, err
 }
 

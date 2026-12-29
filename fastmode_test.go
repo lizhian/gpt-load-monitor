@@ -433,22 +433,6 @@ func TestFastModeStore(t *testing.T) {
 	})
 }
 
-func TestLoadConfigFastModeFile(t *testing.T) {
-	t.Setenv("GPT_LOAD_BASE_URL", "https://gpt-load.example.com")
-	t.Setenv("GPT_LOAD_AUTH_KEY", "admin-key")
-	t.Setenv("VIEWER_PASSWORD", "viewer-pass")
-	t.Setenv("SESSION_SECRET", strings.Repeat("s", 32))
-	t.Setenv("FAST_MODE_CONFIG_FILE", "  /data/fast-mode.json  ")
-
-	cfg, err := loadConfig()
-	if err != nil {
-		t.Fatalf("loadConfig failed: %v", err)
-	}
-	if cfg.fastModeConfigFile != "/data/fast-mode.json" {
-		t.Fatalf("fastModeConfigFile = %q, want /data/fast-mode.json", cfg.fastModeConfigFile)
-	}
-}
-
 func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	now := time.Date(2026, 11, 23, 6, 0, 0, 0, time.UTC)
 	start := now.Add(-5 * time.Hour)

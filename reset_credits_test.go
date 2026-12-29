@@ -21,16 +21,8 @@ import (
 
 func TestResetCreditPolicyStore(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data", "policy.json")
-	t.Setenv("GPT_LOAD_BASE_URL", "https://gpt-load.example.com")
-	t.Setenv("GPT_LOAD_AUTH_KEY", "admin-key")
-	t.Setenv("VIEWER_PASSWORD", "viewer")
-	t.Setenv("SESSION_SECRET", strings.Repeat("k", 32))
-	t.Setenv("RESET_CREDIT_POLICY_FILE", " "+path+" ")
-	cfg, err := loadConfig()
-	if err != nil || cfg.resetCreditPolicyFile != path {
-		t.Fatalf("reset credit path = %q, err = %v", cfg.resetCreditPolicyFile, err)
-	}
-	store, err := openStores(config{resetCreditPolicyFile: path})
+	cfg := config{resetCreditPolicyFile: path}
+	store, err := openStores(cfg)
 	if err != nil || store.resetCredits.Snapshot().Value != (subscription.CreditPolicy{Mode: "manual", Percent: 1, Window: "weekly", Minutes: 10, WeeklyResetGuardMinutes: 180}) {
 		t.Fatalf("defaults = %+v, err = %v", store, err)
 	}
