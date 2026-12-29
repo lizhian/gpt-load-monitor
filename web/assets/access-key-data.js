@@ -45,6 +45,7 @@ function preferredColor(id, paletteSize) {
  * @param {number} paletteSize
  */
 function assignAccessKeyColors(rows, previous, paletteSize) {
+  /** @type {Set<number>} */
   const assigned = new Set();
   const pending = [];
   for (const row of rows) {

@@ -12,7 +12,7 @@
 <body class="page-dashboard">
   <a class="skip-link" href="#main-content">跳至主要内容</a>
 
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="container topbar-inner">
       <div class="brand-group">
         <h1 class="brand-title">GPT-Load 监控台</h1>
@@ -269,7 +269,7 @@
         <table class="data-table data-table--access-keys" id="access-keys-table">
           <caption class="visually-hidden">AccessKey 统计</caption>
           <thead>
-            <tr>
+            <tr id="access-key-columns">
               <th scope="col" class="col-sticky">AccessKey</th>
               <th scope="col" class="num" aria-sort="descending" data-nano-usd>
                 <button type="button" commandfor="access-keys-table" command="--sort">总消费 <span aria-hidden="true"></span></button>
@@ -674,7 +674,7 @@
             <label class="relative-cost-toggle"><input type="checkbox" role="switch" data-relative-cost>展示相对费用</label>
             <label class="relative-cost-toggle"><input type="checkbox" role="switch" data-use-cny>使用人民币</label>
           </div>
-          <div class="tab-list" role="tablist" aria-labelledby="heading-usage-rankings">
+          <div class="tab-list" id="ranking-tabs" role="tablist" aria-labelledby="heading-usage-rankings">
             <button
               type="button"
               role="tab"

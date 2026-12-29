@@ -5,13 +5,20 @@ import {
 } from "./format.js";
 import { calendarUsageStart, formatLocalShortTime } from "./time.js";
 
+/** @import * as Wire from "../contract" */
+/** @import { CostCell } from "./cost.js" */
+/** @import { Section } from "./section.js" */
+/** @import { Preset } from "./time.js" */
+
 const RANKING_DEFAULT_LIMIT = 10;
 
 // Take the highest ranked distinct names before sorting for a stable cache key.
+/** @param {Preset} range @param {Wire.Dashboard | null} usage @param {number} limit */
 export function modelCacheQuery(range, usage, limit, nowMs = Date.now()) {
   const models = usage?.rankings?.models;
   const start = calendarUsageStart(range, nowMs);
-  if (!Array.isArray(models) || (start !== null && usage.from_ms !== start)) return null;
+  if (!usage || !models || (start !== null && usage.from_ms !== start)) return null;
+  /** @type {Set<string>} */
   const names = new Set();
   for (const row of models) {
     if (typeof row?.model === "string" && row.model) names.add(row.model);
@@ -21,22 +28,33 @@ export function modelCacheQuery(range, usage, limit, nowMs = Date.now()) {
   const selected = [...names].slice(0, limit).sort();
   const query = new URLSearchParams({ range: range.key });
   for (const model of selected) query.append("model", model);
-  return { start, query, selected, truncated: names.size > limit, key: `${start ?? ""}:${query}` };
+  return { range, start, query, selected, truncated: names.size > limit, key: `${start ?? ""}:${query}` };
 }
 
+/** @param {CostCell} costCell @param {() => boolean} isLoading */
 export function createRankings(costCell, isLoading) {
-  const limit = Number(byId("panel-models").dataset.cacheLimit);
-  const expandedTabs = new Set();
-  const tabs = [...document.querySelector('[role="tablist"]').querySelectorAll("button")];
-  let active = "models";
+  const modelPanel = byId("panel-models");
+  const limit = Number(modelPanel.dataset.cacheLimit);
+  const tabs = Array.from(byId("ranking-tabs").querySelectorAll("button"), button => {
+    const id = button.getAttribute("aria-controls");
+    const key = button.dataset.rankTab;
+    if (!id || (key !== "models" && key !== "groups")) throw new Error(`Invalid ranking tab #${button.id}`);
+    const panel = byId(id);
+    const expand = panel.querySelector("[data-rank-expand]");
+    if (!expand) throw new Error(`Missing expand control for ${key}`);
+    return /** @type {const} */ ({ key, button, panel, expand });
+  });
+  /** @type {Section<Wire.Dashboard>} */
   let usage;
-  let range;
+  /** @type {ReturnType<typeof modelCacheQuery>} */
   let scope = null;
+  /** @type {{key:string, controller:AbortController} | null} */
   let request = null;
+  /** @type {{key:string, data:Wire.ModelCacheData} | null} */
   let result = null;
 
-  function render(nextRange, nextUsage) {
-    range = nextRange;
+  /** @param {Preset} range @param {Section<Wire.Dashboard>} nextUsage */
+  function render(range, nextUsage) {
     usage = nextUsage;
     scope = modelCacheQuery(range, usage.data, limit);
     if (request && request.key !== scope?.key) cancel();
@@ -47,8 +65,8 @@ export function createRankings(costCell, isLoading) {
     const rankings = usage.data?.rankings;
     const hasUsageData = Boolean(usage.data);
     const hasError = Boolean(usage.error);
-    for (const key of ["models", "groups"]) {
-      const list = Array.isArray(rankings?.[key]) ? rankings[key] : [];
+    for (const { key, expand } of tabs) {
+      const list = rankings?.[key] ?? [];
       const countEl = byId(`count-${key}`);
       const emptyEl = byId(`rank-${key}-empty`);
       const scrollEl = byId(`rank-${key}-scroll`);
@@ -57,28 +75,25 @@ export function createRankings(costCell, isLoading) {
       const speedNote = key === "models" ? byId("model-speed-note") : null;
       const empty = !hasUsageData || list.length === 0;
 
-      if (countEl) countEl.textContent = String(list.length);
+      countEl.textContent = String(list.length);
       if (speedNote) speedNote.hidden = empty;
-      if (emptyEl) emptyEl.hidden = !empty;
-      if (scrollEl) scrollEl.hidden = empty;
+      emptyEl.hidden = !empty;
+      scrollEl.hidden = empty;
       bodyEl.replaceChildren();
       if (empty) {
-        if (emptyEl) {
-          const label = key === "models" ? "模型" : "分组";
-          emptyEl.textContent = hasUsageData
-            ? `该时间范围内暂无${label}用量记录`
-            : hasError ? "暂无排行数据" : "正在加载排行数据…";
-        }
-        if (footerEl) footerEl.hidden = true;
+        const label = key === "models" ? "模型" : "分组";
+        emptyEl.textContent = hasUsageData
+          ? `该时间范围内暂无${label}用量记录`
+          : hasError ? "暂无排行数据" : "正在加载排行数据…";
+        footerEl.hidden = true;
         continue;
       }
 
-      const expanded = expandedTabs.has(key);
+      const expanded = expand.getAttribute("aria-expanded") === "true";
       const visibleRows = expanded ? list : list.slice(0, RANKING_DEFAULT_LIMIT);
 
       for (const row of visibleRows) {
-        if (!row || typeof row !== "object") continue;
-        const name = key === "models"
+        const name = "model" in row
           ? String(row.model || "未知模型")
           : String(row.group?.name || "未命名分组");
         const entityChildren = [
@@ -88,9 +103,6 @@ export function createRankings(costCell, isLoading) {
             attrs: { title: name },
           }),
         ];
-        if (key === "groups" && row.group?.deleted) {
-          entityChildren.push(createEl("span", { className: "badge badge--neutral", text: "已删除" }));
-        }
 
         const cost = parseNanoUsd(row.estimated_cost_nano_usd);
         const cells = [
@@ -101,8 +113,8 @@ export function createRankings(costCell, isLoading) {
           createEl("td", { className: "num", text: formatCompactInt(row.total_tokens) }),
           costCell(cost, undefined, "—"),
         ];
-        if (key === "models") {
-          const tokens = toFiniteNum(row.total_tokens);
+        if ("model" in row) {
+          const tokens = row.total_tokens;
           const costPerMillion = tokens > 0 && cost !== null && cost >= 0 ? cost * 1e6 / tokens : null;
           const speed = toFiniteNum(row.output_tokens_per_second);
           const text = speed === null ? "暂无" : `${formatTokensPerRequest(speed)}（${formatInt(row.speed_samples)}）`;
@@ -115,19 +127,11 @@ export function createRankings(costCell, isLoading) {
         bodyEl.appendChild(createEl("tr", null, cells));
       }
 
-      if (footerEl) {
-        if (list.length > RANKING_DEFAULT_LIMIT) {
-          const btn = footerEl.querySelector("button");
-          if (btn) {
-            btn.setAttribute("aria-expanded", String(expanded));
-            btn.textContent = expanded
-              ? `收起至前 ${RANKING_DEFAULT_LIMIT} 项`
-              : `展开全部（共 ${list.length} 项）`;
-          }
-          footerEl.hidden = false;
-        } else {
-          footerEl.hidden = true;
-        }
+      footerEl.hidden = list.length <= RANKING_DEFAULT_LIMIT;
+      if (!footerEl.hidden) {
+        expand.textContent = expanded
+          ? `收起至前 ${RANKING_DEFAULT_LIMIT} 项`
+          : `展开全部（共 ${list.length} 项）`;
       }
     }
     drawRates();
@@ -135,9 +139,9 @@ export function createRankings(costCell, isLoading) {
 
   function drawRates() {
     const data = scope && result?.key === scope.key ? result.data : null;
-    const rates = new Map(data?.items.map(item => [item.model, item.cache_hit_rate]));
+    const rates = new Map(data?.items?.map(item => [item.model, item.cache_hit_rate]));
     for (const cell of document.querySelectorAll("#rank-models-body [data-model-cache-rate]")) {
-      const model = cell.getAttribute("data-model-cache-rate");
+      const model = cell.getAttribute("data-model-cache-rate") ?? "";
       const pending = request && !data && scope?.selected.includes(model);
       cell.textContent = formatPercent(rates.get(model), pending ? "加载中…" : "暂无");
     }
@@ -158,8 +162,8 @@ export function createRankings(costCell, isLoading) {
   }
 
   async function refreshRates() {
-    if (document.hidden || active !== "models" || isLoading() || request || !scope) return;
-    if (scope.start !== calendarUsageStart(range)) return;
+    if (document.hidden || modelPanel.hidden || isLoading() || request || !scope) return;
+    if (scope.start !== calendarUsageStart(scope.range)) return;
     const current = { key: scope.key, controller: new AbortController() };
     request = current;
     drawRates();
@@ -167,7 +171,7 @@ export function createRankings(costCell, isLoading) {
       const data = await api.modelCacheRates(scope.query, current.controller.signal);
       if (request !== current) return;
       const valid = Array.isArray(data.items) && (scope.start === null ||
-        (data.from_ms === scope.start && scope.start === calendarUsageStart(range)));
+        (data.from_ms === scope.start && scope.start === calendarUsageStart(scope.range)));
       result = valid ? { key: current.key, data } : null;
     } catch {
       if (request === current) result = null;
@@ -179,20 +183,24 @@ export function createRankings(costCell, isLoading) {
     }
   }
 
-  function select(tab) {
-    active = tab.dataset.rankTab;
-    for (const item of tabs) {
-      item.setAttribute("aria-selected", String(item === tab));
-      item.tabIndex = item === tab ? 0 : -1;
-      byId(item.getAttribute("aria-controls")).hidden = item !== tab;
-    }
-    if (active === "models") void refreshRates();
-    else cancel();
+  /** @param {number} index */
+  function select(index) {
+    tabs.forEach(({ button, panel }, i) => {
+      button.setAttribute("aria-selected", String(i === index));
+      button.tabIndex = i === index ? 0 : -1;
+      panel.hidden = i !== index;
+    });
+    if (modelPanel.hidden) cancel();
+    else void refreshRates();
   }
 
-  tabs.forEach((tab, i) => {
-    tab.addEventListener("click", () => select(tab));
-    tab.addEventListener("keydown", event => {
+  tabs.forEach(({ button, expand }, i) => {
+    expand.addEventListener("click", () => {
+      expand.setAttribute("aria-expanded", String(expand.getAttribute("aria-expanded") !== "true"));
+      draw();
+    });
+    button.addEventListener("click", () => select(i));
+    button.addEventListener("keydown", event => {
       let index;
       switch (event.key) {
         case "ArrowLeft": index = (i + tabs.length - 1) % tabs.length; break;
@@ -202,17 +210,9 @@ export function createRankings(costCell, isLoading) {
         default: return;
       }
       event.preventDefault();
-      select(tabs[index]);
-      tabs[index].focus();
+      select(index);
+      tabs[index].button.focus();
     });
   });
-  for (const button of document.querySelectorAll("[data-rank-expand]")) {
-    button.addEventListener("click", () => {
-      const key = button.getAttribute("data-rank-expand");
-      if (expandedTabs.has(key)) expandedTabs.delete(key);
-      else expandedTabs.add(key);
-      draw();
-    });
-  }
   return { render, refreshRates, cancel };
 }

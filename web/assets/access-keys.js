@@ -6,12 +6,19 @@ import { sectionError, sectionMeta } from "./section.js";
 import { getAccessKeyDisplayName } from "./access-key-data.js";
 import { createAccessKeyTrend } from "./access-key-trend.js";
 
+/** @import { CostCell } from "./cost.js" */
+/** @import { KeyData, KeyRow } from "./access-key-data.js" */
+/** @import { RangeView } from "./dashboard-data.js" */
+
+/** @param {CostCell} costCell */
 export function createAccessKeys(costCell) {
   const trend = createAccessKeyTrend();
   const accessKeyTable = byId("access-keys-table", "table");
+  const columns = byId("access-key-columns", "tr");
   const body = byId("access-keys-body", "tbody");
   const empty = byId("access-keys-empty");
 
+  /** @param {RangeView<KeyData>} view */
   function render(view) {
     const { range: { label }, section, loading } = view;
     byId("section-access-keys").setAttribute("aria-busy", String(loading && !section.data));
@@ -31,6 +38,7 @@ export function createAccessKeys(costCell) {
     trend.render(view);
   }
 
+  /** @param {KeyRow} item */
   function buildRow(item) {
     const nameText = getAccessKeyDisplayName(item);
     const rowError = item.error ? String(item.error).trim() : "";
@@ -71,6 +79,7 @@ export function createAccessKeys(costCell) {
     const cacheHitText = formatPercent(item.cache_hit_rate, "暂无");
     const tokensPerReqText = formatTokensPerRequest(item.tokens_per_request);
 
+    /** @param {string} text @param {number | undefined} value @param {string} [title] */
     const metricCell = (text, value, title) =>
       createEl("td", {
         className: text === "暂无" ? "num text-muted" : "num",
@@ -92,13 +101,19 @@ export function createAccessKeys(costCell) {
     ]);
   }
 
+  function sortedColumn() {
+    const active = Array.from(columns.cells).find(cell => cell.hasAttribute("aria-sort"));
+    if (!active) throw new Error("AccessKey table requires a sort column");
+    return active;
+  }
+
   function sortRows() {
-    const header = Array.from(accessKeyTable.tHead.rows[0].cells).find(cell => cell.hasAttribute("aria-sort"));
+    const header = sortedColumn();
     const column = header.cellIndex;
     const direction = header.getAttribute("aria-sort");
     const factor = direction === "ascending" ? 1 : -1;
     const rows = Array.from(body.rows, row => {
-      const raw = row.cells[column].dataset.value;
+      const raw = row.cells[column].dataset.value ?? "";
       // GPT-Load sends currency in whole nano-dollars as a string.
       const value = header.hasAttribute("data-nano-usd") && /^-?\d+$/.test(raw) ? BigInt(raw) : toFiniteNum(raw);
       return { row, value };
@@ -114,19 +129,21 @@ export function createAccessKeys(costCell) {
     }
   }
 
+  /** @param {Element | null} button */
   function setAccessKeySort(button) {
-    const header = button.closest("th");
+    const header = button?.closest("th");
+    if (!button || !header || header.parentElement !== columns) return;
     const direction = header.getAttribute("aria-sort") === "descending" ? "ascending" : "descending";
-    accessKeyTable.tHead.querySelector("[aria-sort]").removeAttribute("aria-sort");
+    sortedColumn().removeAttribute("aria-sort");
     header.setAttribute("aria-sort", direction);
     sortRows();
     byId("access-key-sort-status").textContent =
-      `按${button.textContent.trim()}${direction === "ascending" ? "升序" : "降序"}排列，共 ${body.rows.length} 项。`;
+      `按${button.textContent?.trim()}${direction === "ascending" ? "升序" : "降序"}排列，共 ${body.rows.length} 项。`;
   }
 
-  accessKeyTable.tHead.addEventListener("focusin", event => {
+  columns.addEventListener("focusin", event => {
     if (!(event.target instanceof Element)) return;
-    const stickyRight = accessKeyTable.tHead.rows[0].cells[0].getBoundingClientRect().right;
+    const stickyRight = columns.cells[0].getBoundingClientRect().right;
     const overlap = stickyRight - event.target.getBoundingClientRect().left;
     if (overlap > 0) byId("access-keys-scroll").scrollLeft -= overlap;
   });
@@ -135,7 +152,7 @@ export function createAccessKeys(costCell) {
       if (event instanceof CommandEvent && event.command === "--sort") setAccessKeySort(event.source);
     });
   } else {
-    for (const button of accessKeyTable.tHead.querySelectorAll('button[command="--sort"]')) {
+    for (const button of columns.querySelectorAll('button[command="--sort"]')) {
       button.addEventListener("click", () => setAccessKeySort(button));
     }
   }

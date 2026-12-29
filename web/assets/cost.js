@@ -1,16 +1,22 @@
 import { createEl } from "./dom.js";
 import { formatAmount, toFiniteNum } from "./format.js";
 
+/** @typedef {(usd: number | null | undefined, sortValue?: number | string, fallback?: string) => HTMLTableCellElement} CostCell */
+
 const CNY_PER_USD = 6.7;
 
+/** @param {number} usd @param {number | undefined | null} ratio @param {boolean} useCny */
 export function relativeCost(usd, ratio, useCny) {
-  if (!(ratio > 0)) return "—";
+  if (ratio == null || !(ratio > 0)) return "—";
   const amount = usd * ratio;
   return useCny ? formatAmount(amount * CNY_PER_USD, "—", "¥") : formatAmount(amount);
 }
 
+/** @param {string} selector @param {string} key @param {(enabled:boolean) => void} apply */
 function wireCostToggle(selector, key, apply) {
+  /** @type {NodeListOf<HTMLInputElement>} */
   const toggles = document.querySelectorAll(selector);
+  /** @param {boolean} enabled */
   function sync(enabled) {
     for (const toggle of toggles) toggle.checked = enabled;
     apply(enabled);
@@ -36,10 +42,12 @@ function wireCostToggle(selector, key, apply) {
 
 // Both tables share one preference. A currency change must not replace
 // their rows or reset the selected chart bucket.
+/** @param {() => number | undefined} readRatio @returns {CostCell} */
 export function bindCostDisplay(readRatio) {
-  let useCny;
+  let useCny = false;
+  /** @param {Element} element */
   function update(element) {
-    const usd = Number(element.dataset.costUsd);
+    const usd = Number(element.getAttribute("data-cost-usd"));
     element.textContent = `（${relativeCost(usd, readRatio(), useCny)}）`;
   }
   wireCostToggle("[data-relative-cost]", "showRelativeCost", enabled => {

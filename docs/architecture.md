@@ -39,7 +39,7 @@ internal/gptload       → period, subscription, usage
 internal/fingerprint   → detection, Dubias SDK
 ```
 
-前端由 [dashboard.js](../web/assets/dashboard.js) 组装。[模块测试](../web/tests/architecture.test.js) 从入口遍历全部导入，检查可达性、环、浏览器副作用和静态控件引用。用量、健康、额度与 AccessKey 各自渲染只读快照。策略与模型检测通过 DashboardData 的保存操作提交修改。
+生产前端全部开启 strict 和 checkJs。前端由 [dashboard.js](../web/assets/dashboard.js) 组装。[模块测试](../web/tests/architecture.test.js) 从入口遍历全部导入，检查可达性、环、浏览器副作用和静态控件引用。用量、健康、额度与 AccessKey 各自渲染只读快照。策略与模型检测通过 DashboardData 的保存操作提交修改。
 
 ## 所有权与契约
 

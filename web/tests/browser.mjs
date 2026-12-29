@@ -130,6 +130,14 @@ test("the graphs, accessible tables and rankings follow the selected period", as
   await page.waitForFunction(() => document.querySelector("[data-model-cache-rate]")?.textContent === "50.0%");
   await page.locator("[data-rank-expand=models]").click();
   assert.equal(await page.locator("#rank-models-body tr").count(), 12);
+  const expand = page.locator("[data-rank-expand=models]");
+  assert.equal(await expand.getAttribute("aria-expanded"), "true");
+  await page.locator("#tab-models").press("End");
+  await page.locator("#tab-groups").press("Home");
+  assert.equal(await page.locator("#rank-models-body tr").count(), 12);
+  await expand.click();
+  assert.equal(await page.locator("#rank-models-body tr").count(), 10);
+  assert.equal(await expand.getAttribute("aria-expanded"), "false");
   assert.match(await page.locator("#model-cache-note").innerText(), /前 10 个/);
   await page.locator("#topbar-range-select").selectOption("6h");
   await page.waitForFunction(() => document.querySelectorAll("#usage-buckets-body tr").length === 7);

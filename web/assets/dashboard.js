@@ -12,15 +12,18 @@ import { createUsageTrend } from "./usage-trend.js";
 import { createAccessKeys } from "./access-keys.js";
 import { bindCostDisplay } from "./cost.js";
 
+/** @import { Preset } from "./time.js" */
+
 const REFRESH_SECONDS = 60;
 const rangeSelect = byId("topbar-range-select", "select");
 const rangeButtons = document.querySelectorAll("[data-range]");
+/** @type {Map<string, Preset>} */
 const ranges = new Map([...rangeSelect.options].map(option => {
   const { hours, daysAgo } = option.dataset;
   const bounds = daysAgo === undefined ? { hours: Number(hours) } : { daysAgo: Number(daysAgo) };
   return [option.value, { key: option.value, label: option.textContent, ...bounds }];
 }));
-const defaultRange = ranges.get([...rangeSelect.options].find(option => option.defaultSelected).value);
+const defaultRange = ranges.get([...rangeSelect.options].find(option => option.defaultSelected)?.value ?? "");
 const refreshButton = byId("refresh-btn", "button");
 
 const dashboard = new DashboardData();
@@ -31,14 +34,19 @@ const rankings = createRankings(costCell, () => dashboard.isLoading);
 const detection = createDetection(dashboard);
 const strategies = createStrategies(dashboard, renderTopStatus);
 let range = rangeFromURL();
+/** @type {number | null} */
 let renderedStart;
+/** @type {number | undefined} */
 let refreshTimer;
 
 function rangeFromURL() {
   const value = new URLSearchParams(window.location.search).get("range");
-  return ranges.get(value) ?? defaultRange;
+  const preset = ranges.get(value ?? "") ?? defaultRange;
+  if (!preset) throw new Error("Missing default range");
+  return preset;
 }
 
+/** @param {boolean} push */
 function displayRange(push) {
   rangeSelect.value = range.key;
   for (const button of rangeButtons) {
@@ -121,7 +129,9 @@ function restartRefreshTimer() {
   }, REFRESH_SECONDS * 1000);
 }
 
+/** @param {Preset | undefined} next @param {boolean} push */
 function selectRange(next, push) {
+  if (!next) throw new Error("Unknown range control");
   const changed = range !== next;
   range = next;
   displayRange(push);
@@ -132,14 +142,14 @@ function selectRange(next, push) {
 }
 
 function init() {
-  const topbar = document.querySelector("header");
+  const topbar = byId("topbar", "header");
   function updateTopbarHeight() {
     document.documentElement.style.setProperty("--topbar-height", `${topbar.offsetHeight}px`);
   }
   updateTopbarHeight();
   observeSize(topbar, updateTopbarHeight);
   for (const button of rangeButtons) {
-    button.addEventListener("click", () => selectRange(ranges.get(button.getAttribute("data-range")), true));
+    button.addEventListener("click", () => selectRange(ranges.get(button.getAttribute("data-range") ?? ""), true));
   }
   rangeSelect.addEventListener("change", () => selectRange(ranges.get(rangeSelect.value), true));
   refreshButton.addEventListener("click", () => {
