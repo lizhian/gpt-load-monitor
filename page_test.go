@@ -8,6 +8,7 @@ import (
 
 	"gpt-load-monitor/internal/detection"
 	"gpt-load-monitor/internal/fastmode"
+	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/subscription"
 )
 
@@ -57,6 +58,21 @@ func TestPagePolicyInputs(t *testing.T) {
 	for _, control := range controls {
 		if !strings.Contains(control, " disabled") {
 			t.Errorf("enabled before the access mode arrives: %s", control)
+		}
+	}
+}
+
+func TestPageRankingLimits(t *testing.T) {
+	page, err := renderIndex("https://example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		fmt.Sprintf(`data-cache-limit="%d"`, maxCacheModels),
+		fmt.Sprintf("最多 %d 条用量完整", gptload.ModelSampleLimit),
+	} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("rendered ranking missing %q", want)
 		}
 	}
 }

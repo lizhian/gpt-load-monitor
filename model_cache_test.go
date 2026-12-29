@@ -69,7 +69,10 @@ func TestModelCacheRates(t *testing.T) {
 	if w := get("range=today&model=model-b", false); w.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated endpoint returned %d", w.Code)
 	}
-	for _, query := range []string{"range=all&model=model-b", "range=today", "range=today&model=%00", "range=today&model=%FF", "range=today&range=24h&model=model-b"} {
+	for _, query := range []string{
+		"range=all&model=model-b", "range=today", "range=today&model=%00", "range=today&model=%FF",
+		"range=today&range=24h&model=model-b", "range=today" + strings.Repeat("&model=m", maxCacheModels+1),
+	} {
 		if w := get(query, true); w.Code != http.StatusBadRequest {
 			t.Errorf("invalid query %q returned %d", query, w.Code)
 		}

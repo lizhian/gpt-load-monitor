@@ -691,12 +691,13 @@
               id="tab-groups"
               aria-selected="false"
               aria-controls="panel-groups"
+              tabindex="-1"
               data-rank-tab="groups"
             >分组 <span class="tab-count measured" id="count-groups">0</span></button>
           </div>
         </div>
 
-        <div id="panel-models" class="rank-tabpanel" role="tabpanel" aria-labelledby="tab-models">
+        <div id="panel-models" data-cache-limit="{{.CacheLimit}}" class="rank-tabpanel" role="tabpanel" aria-labelledby="tab-models">
           <div class="empty-state" id="rank-models-empty">正在加载模型排行…</div>
           <div class="table-scroll" id="rank-models-scroll" role="region" aria-label="模型用量排行" tabindex="0" hidden>
             <table class="data-table">
@@ -715,9 +716,9 @@
             </table>
           </div>
           <p class="subpanel-meta" id="model-cache-note" role="status" hidden></p>
-          <p class="subpanel-meta" id="model-speed-note" hidden>按所选时段内最近最多 200 条用量完整的成功请求抽样。每条请求按输出 Token 除以总耗时计算，括号内为该模型的样本数。</p>
+          <p class="subpanel-meta" id="model-speed-note" hidden>按所选时段内最近最多 {{.SampleLimit}} 条用量完整的成功请求抽样。每条请求按输出 Token 除以总耗时计算，括号内为该模型的样本数。</p>
           <div class="rank-footer" id="rank-models-footer" hidden>
-            <button type="button" class="btn btn--outline btn--sm" data-rank-expand="models">展开全部</button>
+            <button type="button" class="btn btn--outline btn--sm" data-rank-expand="models" aria-expanded="false" aria-controls="rank-models-scroll">展开全部</button>
           </div>
         </div>
 
@@ -737,7 +738,7 @@
             </table>
           </div>
           <div class="rank-footer" id="rank-groups-footer" hidden>
-            <button type="button" class="btn btn--outline btn--sm" data-rank-expand="groups">展开全部</button>
+            <button type="button" class="btn btn--outline btn--sm" data-rank-expand="groups" aria-expanded="false" aria-controls="rank-groups-scroll">展开全部</button>
           </div>
         </div>
       </div>

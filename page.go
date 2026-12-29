@@ -8,6 +8,7 @@ import (
 
 	"gpt-load-monitor/internal/detection"
 	"gpt-load-monitor/internal/fastmode"
+	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/subscription"
 )
@@ -30,6 +31,7 @@ func renderIndex(mainSiteURL string) ([]byte, error) {
 		Detection                              detection.Config
 		DetectionWindow                        string
 		MinIntervalMinutes, MaxIntervalMinutes int
+		CacheLimit, SampleLimit                int
 		MaxHistory, MaxModelIDLen              int
 	}{
 		MainSiteURL:        mainSiteURL,
@@ -45,6 +47,8 @@ func renderIndex(mainSiteURL string) ([]byte, error) {
 		DetectionWindow:    detection.WindowText(),
 		MinIntervalMinutes: detection.MinIntervalMinutes,
 		MaxIntervalMinutes: detection.MaxIntervalMinutes,
+		CacheLimit:         maxCacheModels,
+		SampleLimit:        gptload.ModelSampleLimit,
 		MaxHistory:         detection.MaxHistory,
 		MaxModelIDLen:      detection.MaxModelIDLen,
 	}

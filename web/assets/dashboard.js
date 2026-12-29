@@ -1,4 +1,3 @@
-import * as api from "./api.js";
 import { DashboardData } from "./dashboard-data.js";
 import { byId, clearChildren, createEl, setAlert } from "./dom.js";
 import {
@@ -13,13 +12,13 @@ import {
 } from "./time.js";
 import { createStrategies } from "./strategies.js";
 import { createDetection } from "./model-detect.js";
+import { createRankings } from "./rankings.js";
 
 const rangeOptions = [...document.querySelectorAll("#topbar-range-select option")];
 const RANGE_LABELS = new Map(rangeOptions.map(option => [option.value, option.textContent]));
 const DEFAULT_RANGE = rangeOptions.find(option => option.defaultSelected).value;
 const REFRESH_INTERVAL_MS = 60000;
 const CNY_PER_USD = 6.7;
-const RANKING_DEFAULT_LIMIT = 10;
 const ACCESS_KEY_PALETTE_SIZE = 12;
 const ACCESS_KEY_TREND_METRICS = {
   requests: { label: "请求数", read: (point) => toFiniteNum(point.request_count), format: formatCompactInt },
@@ -29,20 +28,15 @@ const ACCESS_KEY_TREND_METRICS = {
 };
 
 const dashboard = new DashboardData();
+const rankings = createRankings(costCell, () => dashboard.isLoading);
 const detection = createDetection(dashboard);
 const strategies = createStrategies(dashboard, renderTopStatus);
 const state = {
   range: DEFAULT_RANGE,
   accessKeySort: { column: 1, direction: "descending" },
   useCny: false,
-  activeRankTab: "models",
-  expandedRankTabs: {
-    models: false,
-    groups: false,
-  },
   refreshTimerId: null,
   countdownTimerId: null,
-  modelCache: { request: null, result: null },
   chart: {
     series: [],
     range: DEFAULT_RANGE,
@@ -660,9 +654,7 @@ function renderUsageSection() {
   renderTrendChart();
   renderBucketTable(series, activeRange, granularity);
 
-  // Rankings
-  const rankings = data && data.rankings && typeof data.rankings === "object" ? data.rankings : null;
-  renderRankings(rankings, Boolean(data), Boolean(usageState.error));
+  rankings.render(activeRange, usageState);
   renderModelRoutes(usageState);
 }
 
@@ -758,92 +750,6 @@ function renderBucketTable(series, range, granularity) {
       ])
     );
   }
-}
-
-function renderRankings(rankings, hasUsageData, hasError) {
-  for (const key of ["models", "groups"]) {
-    const list = Array.isArray(rankings?.[key]) ? rankings[key] : [];
-    const countEl = byId(`count-${key}`);
-    const emptyEl = byId(`rank-${key}-empty`);
-    const scrollEl = byId(`rank-${key}-scroll`);
-    const bodyEl = byId(`rank-${key}-body`);
-    const footerEl = byId(`rank-${key}-footer`);
-    const speedNote = key === "models" ? byId("model-speed-note") : null;
-    const empty = !hasUsageData || list.length === 0;
-
-    if (countEl) countEl.textContent = String(list.length);
-    if (speedNote) speedNote.hidden = empty;
-    if (emptyEl) emptyEl.hidden = !empty;
-    if (scrollEl) scrollEl.hidden = empty;
-    clearChildren(bodyEl);
-    if (empty) {
-      if (emptyEl) {
-        const label = key === "models" ? "模型" : "分组";
-        emptyEl.textContent = hasUsageData
-          ? `该时间范围内暂无${label}用量记录`
-          : hasError ? "暂无排行数据" : "正在加载排行数据…";
-      }
-      if (footerEl) footerEl.hidden = true;
-      continue;
-    }
-
-    const expanded = Boolean(state.expandedRankTabs[key]);
-    const visibleRows = expanded ? list : list.slice(0, RANKING_DEFAULT_LIMIT);
-
-    for (const row of visibleRows) {
-      if (!row || typeof row !== "object") continue;
-      const name = key === "models"
-        ? String(row.model || "未知模型")
-        : String(row.group?.name || "未命名分组");
-      const entityChildren = [
-        createEl("span", {
-          className: "cell-entity-name",
-          text: name,
-          attrs: { title: name },
-        }),
-      ];
-      if (key === "groups" && row.group?.deleted) {
-        entityChildren.push(createEl("span", { className: "badge badge--neutral", text: "已删除" }));
-      }
-
-      const cost = parseNanoUsd(row.estimated_cost_nano_usd);
-      const cells = [
-        createEl("th", { attrs: { scope: "row" }, className: "col-sticky" }, [
-          createEl("span", { className: "cell-entity" }, entityChildren),
-        ]),
-        createEl("td", { className: "num", text: formatInt(row.request_count) }),
-        createEl("td", { className: "num", text: formatCompactInt(row.total_tokens) }),
-        costCell(cost, undefined, "—"),
-      ];
-      if (key === "models") {
-        const tokens = toFiniteNum(row.total_tokens);
-        const costPerMillion = tokens > 0 && cost !== null && cost >= 0 ? cost * 1e6 / tokens : null;
-        const speed = toFiniteNum(row.output_tokens_per_second);
-        const text = speed === null ? "暂无" : `${formatTokensPerRequest(speed)}（${formatInt(row.speed_samples)}）`;
-        cells.push(
-          costCell(costPerMillion),
-          createEl("td", { className: "num", text: "暂无", dataset: { modelCacheRate: row.model ?? "" } }),
-          createEl("td", { className: "num", text })
-        );
-      }
-      bodyEl.appendChild(createEl("tr", null, cells));
-    }
-
-    if (footerEl) {
-      if (list.length > RANKING_DEFAULT_LIMIT) {
-        const btn = footerEl.querySelector("button");
-        if (btn) {
-          btn.textContent = expanded
-            ? `收起至前 ${RANKING_DEFAULT_LIMIT} 项`
-            : `展开全部（共 ${list.length} 项）`;
-        }
-        footerEl.hidden = false;
-      } else {
-        footerEl.hidden = true;
-      }
-    }
-  }
-  renderModelCacheRates();
 }
 
 function formatCredentialWeight(cred) {
@@ -2105,79 +2011,14 @@ function findAccessKeyChartIndexAtClientX(canvas, clientX) {
    API Fetching & State Application (Stale-Proof + Independent Resilience)
    ------------------------------------------------------------------------ */
 
-function modelCacheQuery() {
-  const range = state.range;
-  const period = dashboard.period(range);
-  const usage = period.usage.data;
-  const models = usage?.rankings?.models;
-  const calendarStart = period.start;
-  if (!Array.isArray(models) || (calendarStart !== null && usage.from_ms !== calendarStart)) return null;
-  const names = [...new Set(models.map((row) => row?.model).filter((name) => typeof name === "string" && name))].sort();
-  if (names.length === 0) return null;
-  const query = new URLSearchParams({ range });
-  for (const name of names) query.append("model", name);
-  return { range, calendarStart, query, key: `${calendarStart ?? ""}:${query}` };
-}
-
-function renderModelCacheRates() {
-  const scope = modelCacheQuery();
-  const { request, result } = state.modelCache;
-  const data = scope && result?.key === scope.key ? result.data : null;
-  const pending = scope && request?.key === scope.key;
-  const rates = new Map(data?.items.map((item) => [item.model, item.cache_hit_rate]));
-  for (const cell of document.querySelectorAll("#rank-models-body [data-model-cache-rate]")) {
-    const model = cell.dataset.modelCacheRate;
-    cell.textContent = formatPercent(rates.get(model), model && pending && !data ? "加载中…" : "暂无");
-  }
-  const note = byId("model-cache-note");
-  const text = data && [...rates.values()].some((rate) => rate != null)
-    ? `缓存命中率统计时段 ${formatLocalShortTime(data.from_ms)} 至 ${formatLocalShortTime(data.to_ms)}`
-    : "";
-  if (note.textContent !== text) note.textContent = text;
-  note.hidden = !text;
-}
-
-function cancelModelCacheRequest() {
-  const request = state.modelCache.request;
-  state.modelCache.request = null;
-  request?.controller.abort();
-}
-
-async function fetchModelCacheRates() {
-  if (document.hidden || state.activeRankTab !== "models" || dashboard.isLoading) return;
-  const scope = modelCacheQuery();
-  if (!scope || state.modelCache.request?.key === scope.key) return;
-  cancelModelCacheRequest();
-  const request = { ...scope, controller: new AbortController() };
-  state.modelCache.request = request;
-  renderModelCacheRates();
-
-  try {
-    const data = await api.modelCacheRates(scope.query, request.controller.signal);
-    if (state.modelCache.request !== request || modelCacheQuery()?.key !== scope.key) return;
-    state.modelCache.result = Array.isArray(data?.items) &&
-      (scope.calendarStart === null || data.from_ms === scope.calendarStart)
-      ? { key: scope.key, data }
-      : null;
-  } catch {
-    if (state.modelCache.request === request) state.modelCache.result = null;
-  } finally {
-    if (state.modelCache.request === request) {
-      state.modelCache.request = null;
-      renderModelCacheRates();
-    }
-  }
-}
-
 async function fetchDashboard() {
-  if (state.modelCache.request?.range !== state.range) cancelModelCacheRequest();
   const pending = dashboard.refresh(state.range);
   renderTopStatus();
   if (!await pending) return;
 
   renderAll();
   const { usage } = dashboard.period(state.range);
-  if (!dashboard.globalError && usage.data && !usage.error) void fetchModelCacheRates();
+  if (!dashboard.globalError && usage.data && !usage.error) void rankings.refreshRates();
 }
 
 function renderAll() {
@@ -2217,20 +2058,6 @@ function selectRange(nextRange, pushHistory) {
   }
   scheduleAutoRefresh();
   fetchDashboard();
-}
-
-function selectRankTab(tabKey) {
-  state.activeRankTab = tabKey;
-  const tabs = document.querySelectorAll("[data-rank-tab]");
-  for (const tab of tabs) {
-    const isSelected = tab.dataset.rankTab === tabKey;
-    tab.setAttribute("aria-selected", String(isSelected));
-    const panelId = tab.getAttribute("aria-controls");
-    const panel = panelId ? byId(panelId) : null;
-    if (panel) panel.hidden = !isSelected;
-  }
-  if (tabKey === "models") void fetchModelCacheRates();
-  else cancelModelCacheRequest();
 }
 
 function wireCostToggle(selector, key, apply) {
@@ -2330,27 +2157,6 @@ function wireEvents() {
     refreshBtn.addEventListener("click", function () {
       scheduleAutoRefresh();
       fetchDashboard();
-    });
-  }
-
-  // Ranking tabs
-  const rankTabs = document.querySelectorAll("[data-rank-tab]");
-  for (const tab of rankTabs) {
-    tab.addEventListener("click", function () {
-      selectRankTab(tab.dataset.rankTab);
-    });
-  }
-
-  // Ranking expand/collapse buttons
-  const expandBtns = document.querySelectorAll("[data-rank-expand]");
-  for (const btn of expandBtns) {
-    btn.addEventListener("click", function () {
-      const key = btn.dataset.rankExpand;
-      if (!key) return;
-      state.expandedRankTabs[key] = !state.expandedRankTabs[key];
-      const activeUsage = dashboard.period(state.range).usage;
-      const rankings = activeUsage.data && activeUsage.data.rankings ? activeUsage.data.rankings : null;
-      renderRankings(rankings, Boolean(activeUsage.data), Boolean(activeUsage.error));
     });
   }
 
@@ -2526,12 +2332,12 @@ function wireEvents() {
   // Refresh promptly if tab returns to visible after interval elapsed
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) {
-      cancelModelCacheRequest();
+      rankings.cancel();
     } else {
       if (dashboard.lastSyncMs && (Date.now() - dashboard.lastSyncMs) >= REFRESH_INTERVAL_MS) {
         fetchDashboard();
       } else {
-        void fetchModelCacheRates();
+        void rankings.refreshRates();
       }
     }
   });

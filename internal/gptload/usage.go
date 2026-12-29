@@ -49,7 +49,9 @@ func (c *Client) summary(ctx context.Context, span period.Span, field, value str
 	return data.Summary, err
 }
 
-// Routes and average speeds share the newest 200 successful complete logs.
+const ModelSampleLimit = 200
+
+// Routes and average speeds share one sample of successful complete logs.
 func (c *Client) ModelSamples(ctx context.Context, span period.Span) ([]usage.Sample, error) {
 	if span.To <= span.From {
 		return nil, nil
@@ -61,7 +63,7 @@ func (c *Client) ModelSamples(ctx context.Context, span period.Span) ([]usage.Sa
 	filters.Set("usage_state", "complete")
 	filters.Set("output_tokens_min", "1")
 	filters.Set("duration_min_ms", "1")
-	filters.Set("limit", "200")
+	filters.Set("limit", strconv.Itoa(ModelSampleLimit))
 	logs, err := get[struct {
 		Items []usage.Sample `json:"items"`
 	}](ctx, c, "/api/logs?"+filters.Encode())

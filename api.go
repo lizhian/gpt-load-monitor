@@ -141,11 +141,13 @@ func (a *app) runModelDetect(ctx context.Context, w http.ResponseWriter) {
 	writeJSON(w, http.StatusAccepted, modelDetectResponse{status})
 }
 
+const maxCacheModels = 10
+
 func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	preset, ok := period.Parse(query.Get("range"))
 	models := query["model"]
-	if err != nil || !ok || len(query["range"]) != 1 || len(models) == 0 || len(models) > 10 {
+	if err != nil || !ok || len(query["range"]) != 1 || len(models) == 0 || len(models) > maxCacheModels {
 		writeError(w, http.StatusBadRequest, "请选择有效的统计时间范围和模型。")
 		return
 	}
