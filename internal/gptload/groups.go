@@ -27,7 +27,6 @@ type credentialsPage struct {
 	Items      []subscription.Credential `json:"items"`
 	Pagination struct {
 		Page       int `json:"page"`
-		PageSize   int `json:"page_size"`
 		TotalItems int `json:"total_items"`
 		TotalPages int `json:"total_pages"`
 	} `json:"pagination"`
@@ -37,20 +36,40 @@ func (c *Client) Groups(ctx context.Context) (Groups, error) {
 	return get[Groups](ctx, c, "/api/modern/groups")
 }
 
+// A partial group could change weights and spending decisions. Honor the
+// pagination advertised on earlier pages even if a later response omits it.
+// Older single-page responses need no pagination metadata.
 func (c *Client) GroupCredentials(ctx context.Context, groupID int64) ([]subscription.Credential, int64, error) {
 	var all []subscription.Credential
 	var observedAtMS int64
-	for page := 1; page <= maxCredentialPages; page++ {
+	pages, total := 1, 0
+	seen := make(map[int64]bool)
+	for page := 1; page <= pages; page++ {
 		path := fmt.Sprintf("/api/modern/groups/%d/credentials?page=%d&page_size=%d", groupID, page, credentialPageSize)
 		resp, err := get[credentialsPage](ctx, c, path)
 		if err != nil {
 			return nil, 0, err
 		}
+		p := resp.Pagination
+		if p.TotalPages > maxCredentialPages {
+			return nil, 0, errors.New("credential list exceeds pagination limit")
+		}
+		pages = max(pages, p.TotalPages)
+		total = max(total, p.TotalItems)
+		if (p.Page != 0 && p.Page != page) || (pages > 1 && len(resp.Items) == 0) {
+			return nil, 0, errors.New("inconsistent credential pagination")
+		}
+		for _, cred := range resp.Items {
+			if cred.ID > 0 && seen[cred.ID] {
+				return nil, 0, errors.New("duplicate credential in group")
+			}
+			seen[cred.ID] = true
+		}
 		observedAtMS = max(observedAtMS, resp.ObservedAt)
 		all = append(all, resp.Items...)
-		if len(resp.Items) == 0 || page >= resp.Pagination.TotalPages {
-			break
-		}
+	}
+	if len(all) < total {
+		return nil, 0, errors.New("incomplete credential list")
 	}
 	return all, observedAtMS, nil
 }
