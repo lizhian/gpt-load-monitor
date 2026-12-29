@@ -287,3 +287,33 @@ test("a focused bucket announces changed values once across automatic refreshes"
     assert.equal(await live.getAttribute("data-changes"), "1");
   }
 });
+
+test("Fast choices expose and submit only the active threshold", async t => {
+  const page = await openDashboard(t, true);
+  await page.locator("#quota-strategy-accordion summary").click();
+  const usd = page.locator("#fast-mode-threshold-input");
+  const credits = page.locator("#fast-mode-credit-input");
+  for (const [mode, expected, detail] of [
+    ["reset_credits", { reset_credit_threshold: 3 }, "至少 3 张"],
+    ["always_on", {}, ""],
+    ["always_off", {}, ""],
+    ["auto", { threshold_usd: 12.25 }, "$12.25"],
+  ]) {
+    const button = page.locator(`[data-fast-mode="${mode}"]`);
+    await button.click();
+    for (const [input, field] of [[usd, "threshold_usd"], [credits, "reset_credit_threshold"]]) {
+      const active = field in expected;
+      assert.equal(await input.isVisible(), active);
+      assert.equal(await input.isEnabled(), active);
+      if (active) await input.fill(String(expected[field]));
+    }
+    const request = page.waitForRequest("**/api/fast-mode");
+    await page.locator("#fast-mode-apply-btn").click();
+    assert.deepEqual((await request).postDataJSON(), { mode, ...expected });
+    await page.waitForFunction(() => document.querySelector("#fast-mode-control-hint").hidden);
+    const label = await button.innerText();
+    const title = await page.locator("#quota-fast-mode-badge").getAttribute("title");
+    assert.ok(title.includes(label) && title.includes(detail), title);
+    assert.ok((await page.locator("#quota-strategy-summary").innerText()).includes(label));
+  }
+});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bindPolicyForm, detectionInput, fastModeInput, resetPolicyInput } from "../assets/policy-form.js";
+import { bindPolicyForm, detectionInput, fastModeInput, resetConditions, resetPolicyInput } from "../assets/policy-form.js";
 
 function field(value, min = 0, max = "") {
   return { value: String(value), min: String(min), max: String(max) };
@@ -82,4 +82,12 @@ test("dirty forms survive refreshes and rejected saves, and serialize submission
   await retry;
   assert.equal(editor.pristine, true);
   assert.equal(hint.hidden, true);
+});
+
+test("reset checkboxes round-trip the saved policy mode", () => {
+  const values = { window: "weekly", percent: field(0), guard: field(0), minutes: field(5, 1) };
+  for (const mode of ["manual", "quota", "expiry", "either"]) {
+    const patch = resetPolicyInput({ ...values, ...resetConditions(mode) });
+    assert.equal(patch.mode, mode);
+  }
 });

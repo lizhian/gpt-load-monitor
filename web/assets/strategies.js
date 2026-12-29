@@ -1,6 +1,6 @@
 import { bindChoice, byId, setAlert } from "./dom.js";
 import { formatUsdFixed2, toFiniteNum } from "./format.js";
-import { bindPolicyForm, fastModeInput, resetPolicyInput } from "./policy-form.js";
+import { bindPolicyForm, fastModeFields, fastModeInput, resetConditions, resetPolicyInput } from "./policy-form.js";
 
 /** @import * as Wire from "../contract" */
 /** @import { DashboardData } from "./dashboard-data.js" */
@@ -9,11 +9,12 @@ import { bindPolicyForm, fastModeInput, resetPolicyInput } from "./policy-form.j
 /** @param {Wire.FastModeStatus} fastMode @param {(mode: string) => string | undefined} label */
 function describeFastPolicy(fastMode, label) {
   const name = label(fastMode.mode);
-  if (fastMode.mode === "auto") {
+  const active = fastModeFields(fastMode.mode);
+  if (active.quota) {
     const threshold = formatUsdFixed2(fastMode.threshold_usd);
     return { brief: `${name}（${threshold}）`, detail: `${name}（阈值 ${threshold}）` };
   }
-  if (fastMode.mode === "reset_credits") {
+  if (active.credits) {
     const count = `${fastMode.reset_credit_threshold} 张`;
     return { brief: `${name}（≥ ${count}）`, detail: `${name}（至少 ${count}）` };
   }
@@ -59,10 +60,11 @@ function formatResetCreditWindowLabel(windowValue) {
 function formatResetCreditBrief(policy) {
   if (!policy) return "";
   const conditions = [];
-  if (policy.mode === "quota" || policy.mode === "either") {
+  const active = resetConditions(policy.mode);
+  if (active.quota) {
     conditions.push(`${formatResetCreditWindowLabel(policy.window)} ≤ ${policy.percent}%`);
   }
-  if (policy.mode === "expiry" || policy.mode === "either") {
+  if (active.expiry) {
     conditions.push(`到期前 ${policy.minutes} 分钟`);
   }
   if (!conditions.length) return "重置卡：手动";
@@ -133,12 +135,11 @@ export function createStrategies(dashboard, updateTopStatus) {
       threshold.value = String(status.threshold_usd);
       credits.value = String(status.reset_credit_threshold);
     }
-    const useQuota = mode.value === "auto";
-    const useCredits = mode.value === "reset_credits";
-    byId("fast-mode-threshold-group").hidden = !useQuota;
-    byId("fast-mode-credit-group").hidden = !useCredits;
-    threshold.disabled = disabled || !useQuota;
-    credits.disabled = disabled || !useCredits;
+    const active = fastModeFields(mode.value);
+    byId("fast-mode-threshold-group").hidden = !active.quota;
+    byId("fast-mode-credit-group").hidden = !active.credits;
+    threshold.disabled = disabled || !active.quota;
+    credits.disabled = disabled || !active.credits;
     const rounded = Math.round(threshold.valueAsNumber * 100) / 100;
     for (const button of presets) {
       button.setAttribute("aria-pressed", String(rounded === Number(button.value)));
@@ -152,8 +153,9 @@ export function createStrategies(dashboard, updateTopStatus) {
     const disabled = reset.update(policy?.writable);
     if (!policy) return;
     if (reset.pristine) {
-      quota.checked = policy.mode === "quota" || policy.mode === "either";
-      expiry.checked = policy.mode === "expiry" || policy.mode === "either";
+      const active = resetConditions(policy.mode);
+      quota.checked = active.quota;
+      expiry.checked = active.expiry;
       resetWindow.select(policy.window);
       percent.value = String(policy.percent);
       guard.value = String(policy.weekly_reset_guard_minutes);

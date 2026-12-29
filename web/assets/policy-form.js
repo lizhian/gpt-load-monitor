@@ -79,9 +79,21 @@ function wholeNumber(input, label, unit = "") {
   return n;
 }
 
+// The draft, the submitted patch and the saved summary use the same fields.
+/** @param {string} mode */
+export function fastModeFields(mode) {
+  return { quota: mode === "auto", credits: mode === "reset_credits" };
+}
+
+/** @param {string} mode */
+export function resetConditions(mode) {
+  return { quota: mode === "quota" || mode === "either", expiry: mode === "expiry" || mode === "either" };
+}
+
 /** @param {string} mode @param {HTMLInputElement} threshold @param {HTMLInputElement} credits @returns {Wire.FastModeInput} */
 export function fastModeInput(mode, threshold, credits) {
-  if (mode === "auto") {
+  const active = fastModeFields(mode);
+  if (active.quota) {
     const raw = threshold.value.trim();
     const usd = Number(raw);
     if (!/^\d+(?:\.\d{1,2})?$/.test(raw) || usd < Number(threshold.min) || usd > Number(threshold.max)) {
@@ -89,7 +101,7 @@ export function fastModeInput(mode, threshold, credits) {
     }
     return { mode, threshold_usd: usd };
   }
-  if (mode === "reset_credits") {
+  if (active.credits) {
     return { mode, reset_credit_threshold: wholeNumber(credits, "重置卡数量临界值") };
   }
   return { mode };
