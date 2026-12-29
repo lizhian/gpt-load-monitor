@@ -16,6 +16,10 @@ import (
 //go:embed web/*.html web/assets/*
 var web embed.FS
 
+type pageChoice struct {
+	Value, Label string
+}
+
 // Render only public defaults and constraints. Saved values come from the
 // authenticated API on every refresh and never live in the page template.
 func renderIndex(mainSiteURL string) ([]byte, error) {
@@ -23,6 +27,7 @@ func renderIndex(mainSiteURL string) ([]byte, error) {
 	page := struct {
 		MainSiteURL, DefaultRangeLabel           string
 		Ranges                                   []period.Preset
+		FastModes, CreditWindows, Protocols      []pageChoice
 		Fast                                     fastmode.Config
 		FastFamilies                             string
 		FastPresets                              []float64
@@ -36,17 +41,35 @@ func renderIndex(mainSiteURL string) ([]byte, error) {
 		CacheModelPattern                        string
 		MaxHistory, MaxModelIDLen                int
 	}{
-		MainSiteURL:        mainSiteURL,
-		DefaultRangeLabel:  defaultRange.Label,
-		Ranges:             period.Presets(),
-		Fast:               fastmode.DefaultConfig(),
-		FastPresets:        []float64{50, 100, 150, 200},
-		FastFamilies:       strings.Join(fastmode.ModelFamilies(), "/"),
-		MaxThresholdUSD:    fastmode.MaxThresholdUSD,
-		Credits:            subscription.DefaultCreditPolicy(),
-		MaxCreditPercent:   subscription.MaxCreditPercent,
-		MaxCreditMinutes:   subscription.MaxCreditMinutes,
-		Detection:          detection.DefaultConfig(),
+		MainSiteURL:       mainSiteURL,
+		DefaultRangeLabel: defaultRange.Label,
+		Ranges:            period.Presets(),
+		Fast:              fastmode.DefaultConfig(),
+		FastModes: []pageChoice{
+			{fastmode.Auto, "安全额度自动"},
+			{fastmode.ResetCredits, "重置卡自动"},
+			{fastmode.AlwaysOn, "始终开启"},
+			{fastmode.AlwaysOff, "始终关闭"},
+		},
+		FastPresets:     []float64{50, 100, 150, 200},
+		FastFamilies:    strings.Join(fastmode.ModelFamilies(), "/"),
+		MaxThresholdUSD: fastmode.MaxThresholdUSD,
+		Credits:         subscription.DefaultCreditPolicy(),
+		CreditWindows: []pageChoice{
+			{subscription.WeeklyWindow, "周额度"},
+			{subscription.FiveHourWindow, "5 小时额度"},
+			{subscription.BothWindows, "任一满足"},
+		},
+		MaxCreditPercent: subscription.MaxCreditPercent,
+		MaxCreditMinutes: subscription.MaxCreditMinutes,
+		Detection:        detection.DefaultConfig(),
+		Protocols: []pageChoice{
+			{detection.ProtocolAuto, "自动"},
+			{detection.ProtocolResponses, "Responses"},
+			{detection.ProtocolChatCompletions, "Chat"},
+			{detection.ProtocolMessages, "Messages"},
+			{detection.ProtocolGemini, "Gemini"},
+		},
 		DetectionWindow:    detection.WindowText(),
 		MinIntervalMinutes: detection.MinIntervalMinutes,
 		MaxIntervalMinutes: detection.MaxIntervalMinutes,

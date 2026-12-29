@@ -12,6 +12,17 @@ const (
 	MaxCreditPercent = 99
 )
 
+const (
+	CreditManual = "manual"
+	CreditQuota  = "quota"
+	CreditExpiry = "expiry"
+	CreditEither = "either"
+
+	WeeklyWindow   = "weekly"
+	FiveHourWindow = "five_hour"
+	BothWindows    = "both"
+)
+
 type CreditPolicy struct {
 	Mode                    string `json:"mode"`
 	Percent                 int    `json:"percent"`
@@ -21,12 +32,12 @@ type CreditPolicy struct {
 }
 
 func DefaultCreditPolicy() CreditPolicy {
-	return CreditPolicy{Mode: "manual", Percent: 1, Window: "weekly", Minutes: 10, WeeklyResetGuardMinutes: 180}
+	return CreditPolicy{Mode: CreditManual, Percent: 1, Window: WeeklyWindow, Minutes: 10, WeeklyResetGuardMinutes: 180}
 }
 
 func (p CreditPolicy) Validate() error {
 	switch p.Mode {
-	case "manual", "quota", "expiry", "either":
+	case CreditManual, CreditQuota, CreditExpiry, CreditEither:
 	default:
 		return errors.New("请选择有效的重置卡使用策略。")
 	}
@@ -34,7 +45,7 @@ func (p CreditPolicy) Validate() error {
 		return fmt.Errorf("窗口剩余百分比须为 0 到 %d 的整数。", MaxCreditPercent)
 	}
 	switch p.Window {
-	case "weekly", "five_hour", "both":
+	case WeeklyWindow, FiveHourWindow, BothWindows:
 	default:
 		return errors.New("请选择周窗口、5 小时窗口或两者。")
 	}
@@ -59,12 +70,12 @@ func (p CreditPolicy) Trigger(obs *CredentialObservation, now time.Time) string 
 		obs.Snapshot.ResetCreditsAvailable == nil || *obs.Snapshot.ResetCreditsAvailable <= 0 {
 		return ""
 	}
-	if p.Mode == "expiry" || p.Mode == "either" {
+	if p.Mode == CreditExpiry || p.Mode == CreditEither {
 		if expires := nearestExpiry(obs.Snapshot.ResetCredits, now.UnixMilli()); expires != 0 && expires <= now.Add(time.Duration(p.Minutes)*time.Minute).UnixMilli() {
 			return fmt.Sprintf("expiry:%d", expires)
 		}
 	}
-	if p.Mode != "quota" && p.Mode != "either" {
+	if p.Mode != CreditQuota && p.Mode != CreditEither {
 		return ""
 	}
 	windows := obs.Snapshot.Windows
@@ -79,13 +90,13 @@ func (p CreditPolicy) Trigger(obs *CredentialObservation, now time.Time) string 
 		var period string
 		switch {
 		case isResetCreditWeeklyWindow(w):
-			period = "weekly"
+			period = WeeklyWindow
 		case w.Seconds == 5*3600 || (w.Seconds == 0 && w.LabelKey == "session"):
-			period = "five_hour"
+			period = FiveHourWindow
 		default:
 			continue
 		}
-		if p.Window != "both" && p.Window != period {
+		if p.Window != BothWindows && p.Window != period {
 			continue
 		}
 		var reset int64

@@ -150,7 +150,7 @@ func (r *resetCreditRunner) RunOnce(ctx context.Context) error {
 }
 
 func (r *resetCreditRunner) run(ctx context.Context, p policyVersion[subscription.CreditPolicy]) error {
-	if p.Value.Mode == "manual" {
+	if p.Value.Mode == subscription.CreditManual {
 		return nil
 	}
 	// Each scan exclusively owns the retry map. Waiting is part of the

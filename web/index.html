@@ -82,10 +82,9 @@
             <div class="strategy-group">
               <span class="strategy-section-title" id="fast-mode-policy-label">Fast 策略</span>
               <div class="range-group" id="fast-mode-policy-group" role="group" aria-labelledby="fast-mode-policy-label">
-                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="auto" aria-pressed="{{eq .Fast.Mode `auto`}}">安全额度自动</button>
-                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="reset_credits" aria-pressed="{{eq .Fast.Mode `reset_credits`}}">重置卡自动</button>
-                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_on" aria-pressed="{{eq .Fast.Mode `always_on`}}">始终开启</button>
-                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="always_off" aria-pressed="{{eq .Fast.Mode `always_off`}}">始终关闭</button>
+                {{range .FastModes}}
+                <button type="button" class="btn btn--segment btn--sm" data-fast-mode="{{.Value}}" aria-pressed="{{eq $.Fast.Mode .Value}}">{{.Label}}</button>
+                {{end}}
               </div>
             </div>
             <div class="strategy-group" id="fast-mode-threshold-group">
@@ -158,9 +157,9 @@
                   <div class="strategy-field">
                     <span class="strategy-label" id="reset-credit-window-label">统计窗口</span>
                     <div class="range-group" id="reset-credit-window-group" role="group" aria-labelledby="reset-credit-window-label">
-                      <button type="button" class="btn btn--segment btn--sm" data-reset-window="weekly" aria-pressed="{{eq .Credits.Window `weekly`}}">周额度</button>
-                      <button type="button" class="btn btn--segment btn--sm" data-reset-window="five_hour" aria-pressed="{{eq .Credits.Window `five_hour`}}">5 小时额度</button>
-                      <button type="button" class="btn btn--segment btn--sm" data-reset-window="both" aria-pressed="{{eq .Credits.Window `both`}}">任一满足</button>
+                      {{range .CreditWindows}}
+                      <button type="button" class="btn btn--segment btn--sm" data-reset-window="{{.Value}}" aria-pressed="{{eq $.Credits.Window .Value}}">{{.Label}}</button>
+                      {{end}}
                     </div>
                   </div>
                   <div class="strategy-field">
@@ -417,11 +416,9 @@
           <div class="strategy-group">
             <span class="strategy-label" id="model-detect-protocol-label">协议</span>
             <div class="range-group" id="model-detect-protocol-group" role="group" aria-labelledby="model-detect-protocol-label">
-              <button type="button" class="btn btn--segment btn--sm" disabled data-detect-protocol="auto" aria-pressed="{{eq .Detection.Protocol `auto`}}">自动</button>
-              <button type="button" class="btn btn--segment btn--sm" disabled data-detect-protocol="responses" aria-pressed="{{eq .Detection.Protocol `responses`}}">Responses</button>
-              <button type="button" class="btn btn--segment btn--sm" disabled data-detect-protocol="chat_completions" aria-pressed="{{eq .Detection.Protocol `chat_completions`}}">Chat</button>
-              <button type="button" class="btn btn--segment btn--sm" disabled data-detect-protocol="messages" aria-pressed="{{eq .Detection.Protocol `messages`}}">Messages</button>
-              <button type="button" class="btn btn--segment btn--sm" disabled data-detect-protocol="gemini" aria-pressed="{{eq .Detection.Protocol `gemini`}}">Gemini</button>
+              {{range .Protocols}}
+              <button type="button" class="btn btn--segment btn--sm" disabled data-detect-protocol="{{.Value}}" aria-pressed="{{eq $.Detection.Protocol .Value}}">{{.Label}}</button>
+              {{end}}
             </div>
           </div>
         </div>

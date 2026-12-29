@@ -49,13 +49,42 @@ func TestPagePolicyInputs(t *testing.T) {
 	check("model-detect-interval-input", "value", detect.IntervalMinutes)
 	check("model-detect-interval-input", "min", detection.MinIntervalMinutes)
 	check("model-detect-interval-input", "max", detection.MaxIntervalMinutes)
-	for attr, selected := range map[string]string{"fast-mode": fast.Mode, "reset-window": credits.Window, "detect-protocol": detect.Protocol} {
-		pattern := regexp.MustCompile(`data-` + attr + `="([^"]+)"[^>]*aria-pressed="true"`)
-		matches := pattern.FindAllStringSubmatch(page, -1)
-		if len(matches) != 1 || matches[0][1] != selected {
-			t.Errorf("%s default: %v", attr, matches)
+	checkChoices := func(attr, selected string, count int, validate func(string) error) {
+		t.Helper()
+		pattern := regexp.MustCompile(`data-` + attr + `="([^"]+)"[^>]*aria-pressed="(true|false)">([^<]+)</button>`)
+		options := pattern.FindAllStringSubmatch(page, -1)
+		seen := map[string]bool{}
+		for _, option := range options {
+			value := option[1]
+			if seen[value] || (option[2] == "true") != (value == selected) {
+				t.Errorf("%s has duplicate or inconsistent choice %q", attr, value)
+			}
+			seen[value] = true
+			if err := validate(value); err != nil {
+				t.Errorf("page offers invalid %s %q: %v", attr, value, err)
+			}
+		}
+		if !seen[selected] || len(options) != count {
+			t.Errorf("%s choices=%v", attr, options)
 		}
 	}
+	checkChoices("fast-mode", fast.Mode, 4, func(mode string) error {
+		cfg := fast
+		cfg.Mode = mode
+		_, err := fastmode.Validate(cfg)
+		return err
+	})
+	checkChoices("reset-window", credits.Window, 3, func(window string) error {
+		cfg := credits
+		cfg.Window = window
+		return cfg.Validate()
+	})
+	checkChoices("detect-protocol", detect.Protocol, 5, func(protocol string) error {
+		cfg := detect
+		cfg.Protocol = protocol
+		_, err := detection.Validate(cfg)
+		return err
+	})
 	if !strings.Contains(page, detection.WindowText()) || !strings.Contains(page, strings.Join(fastmode.ModelFamilies(), "/")) {
 		t.Error("missing detection window or Fast family labels")
 	}

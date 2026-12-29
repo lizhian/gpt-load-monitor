@@ -21,6 +21,14 @@ const (
 	windowEndHour          = 21
 )
 
+const (
+	ProtocolAuto            = "auto"
+	ProtocolResponses       = "responses"
+	ProtocolChatCompletions = "chat_completions"
+	ProtocolMessages        = "messages"
+	ProtocolGemini          = "gemini"
+)
+
 type Config struct {
 	Enabled         bool   `json:"enabled"`
 	ModelID         string `json:"model_id"`
@@ -33,7 +41,7 @@ func DefaultConfig() Config {
 		Enabled:         false,
 		ModelID:         "",
 		IntervalMinutes: DefaultIntervalMinutes,
-		Protocol:        "auto",
+		Protocol:        ProtocolAuto,
 	}
 }
 
@@ -55,7 +63,7 @@ func Validate(cfg Config) (Config, error) {
 		return Config{}, fmt.Errorf("检测间隔须为 %d 到 %d 分钟的整数。", MinIntervalMinutes, MaxIntervalMinutes)
 	}
 	switch cfg.Protocol {
-	case "auto", "responses", "chat_completions", "messages", "gemini":
+	case ProtocolAuto, ProtocolResponses, ProtocolChatCompletions, ProtocolMessages, ProtocolGemini:
 	default:
 		return Config{}, errors.New("请选择有效的检测协议。")
 	}
@@ -63,17 +71,17 @@ func Validate(cfg Config) (Config, error) {
 }
 
 func ResolveProtocol(protocol, modelID string) string {
-	if protocol != "auto" {
+	if protocol != ProtocolAuto {
 		return protocol
 	}
 	lower := strings.ToLower(modelID)
 	switch {
 	case strings.Contains(lower, "claude"):
-		return "messages"
+		return ProtocolMessages
 	case strings.Contains(lower, "gemini"):
-		return "gemini"
+		return ProtocolGemini
 	default:
-		return "responses"
+		return ProtocolResponses
 	}
 }
 

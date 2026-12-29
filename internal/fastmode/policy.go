@@ -40,6 +40,7 @@ func Validate(cfg Config) (Config, error) {
 	switch mode {
 	case Auto, ResetCredits, AlwaysOn, AlwaysOff:
 	default:
+		//lint:ignore ST1005 Fast is the product feature's name in this public error.
 		return Config{}, errors.New("Fast 模式策略仅支持安全额度自动、重置卡自动、始终开启或始终关闭。")
 	}
 	if cfg.ResetCreditThreshold < 1 {
