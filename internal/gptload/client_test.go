@@ -217,6 +217,8 @@ func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
 		want              CreditFailure
 	}{
 		{"application/json; charset=utf-8", "damaged response", CreditUncertain},
+		{"text/json", "damaged", CreditUncertain},
+		{"application/json", "\n\t ", CreditUncertain},
 		{"application/problem+json", "not an object", CreditUncertain},
 		{"APPLICATION/JSON", "null", CreditUncertain},
 		{"application/json", "", CreditRejected},
