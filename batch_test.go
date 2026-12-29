@@ -122,3 +122,29 @@ func TestConflictingInventoryIDsStopActionsAtTheList(t *testing.T) {
 		})
 	}
 }
+
+func TestGroupInventoryDistinguishesMissingFromEmpty(t *testing.T) {
+	for _, body := range []string{`{}`, `{"items":null}`, `{"items":[]}`} {
+		t.Run(body, func(t *testing.T) {
+			r := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != "/api/modern/groups" {
+					t.Errorf("unexpected follow-up from incomplete or empty inventory: %s", req.URL)
+				}
+				return upstreamData(body)
+			})
+			m := newSubscriptionManager(r.upstream, testStores(t).fastMode, true, time.Minute, time.Now)
+			result, err := m.UpdateFastMode(t.Context(), fastModeInput{Mode: ptr("always_on")})
+			if err != nil || m.fastMode.Snapshot().Value.Mode != "always_on" {
+				t.Fatalf("local save failed: %v", err)
+			}
+			scanErr := r.RunOnce(t.Context())
+			if body == `{"items":[]}` {
+				if scanErr != nil || result.SyncError != "" || result.FastMode != nil || r.Status().Error != "" {
+					t.Errorf("empty inventory: save=%+v scan=%v", result, scanErr)
+				}
+			} else if scanErr == nil || r.Status().Error == "" || result.SyncError == "" || result.FastMode == nil || result.FastMode.State != "unknown" {
+				t.Errorf("missing inventory: save=%+v scan=%v", result, scanErr)
+			}
+		})
+	}
+}

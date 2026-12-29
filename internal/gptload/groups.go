@@ -37,6 +37,9 @@ func (c *Client) Groups(ctx context.Context) (Groups, error) {
 	if err != nil {
 		return Groups{}, err
 	}
+	if list.Items == nil {
+		return Groups{}, errors.New("missing group list")
+	}
 	ids := make(inventoryIDs, len(list.Items))
 	for _, group := range list.Items {
 		if !ids.add(group.ID) {
