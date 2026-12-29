@@ -39,3 +39,14 @@ func TestPresets(t *testing.T) {
 		t.Fatal("accepted unknown range")
 	}
 }
+
+func TestCalendarBoundariesDoNotDependOnWireKey(t *testing.T) {
+	now := time.Date(2026, 12, 31, 20, 05, 0, 0, time.UTC)
+	for _, p := range Presets() {
+		want := p.Span(now)
+		p.Key = "a-different-key"
+		if got := p.Span(now); got != want {
+			t.Errorf("renaming %q changed bounds from %+v to %+v", p.Label, want, got)
+		}
+	}
+}

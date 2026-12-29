@@ -132,7 +132,7 @@ export function accessKeyTrend(data, range, metric, previous, paletteSize) {
   }));
 
   const bucketWidthMs = bucketWidth(buckets);
-  const isDay = bucketWidthMs !== null ? bucketWidthMs >= 20 * 3600 * 1000 : range === "30d";
+  const isDay = bucketWidthMs !== null ? bucketWidthMs >= 20 * 3600 * 1000 : range.hours >= 30 * 24;
   return { buckets, series, bucketWidthMs, isDay };
 }
 

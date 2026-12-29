@@ -13,7 +13,7 @@ export function createAccessKeys(costCell) {
   const empty = byId("access-keys-empty");
 
   function render(view) {
-    const { label, section, loading } = view;
+    const { range: { label }, section, loading } = view;
     byId("section-access-keys").setAttribute("aria-busy", String(loading && !section.data));
     byId("access-keys-meta").textContent = sectionMeta(section, loading);
     setAlert(byId("access-keys-error"), sectionError(`${label} AccessKey 统计`, section, true));

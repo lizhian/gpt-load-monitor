@@ -40,17 +40,17 @@ const midnight = Date.parse("2026-12-31T16:00:00Z");
 const hour = 3600000;
 
 test("calendar caches and bucket labels agree across the Beijing year boundary", () => {
-  assert.equal(calendarUsageStart("today", midnight), midnight);
-  assert.equal(calendarUsageStart("yesterday", midnight), midnight - 24 * hour);
-  assert.equal(calendarUsageStart("today", midnight - 1), midnight - 24 * hour);
-  assert.equal(calendarUsageStart("24h", midnight - 1), null);
+  assert.equal(calendarUsageStart({ daysAgo: 0 }, midnight), midnight);
+  assert.equal(calendarUsageStart({ daysAgo: 1 }, midnight), midnight - 24 * hour);
+  assert.equal(calendarUsageStart({ daysAgo: 0 }, midnight - 1), midnight - 24 * hour);
+  assert.equal(calendarUsageStart({ hours: 24 }, midnight - 1), null);
   assert.equal(formatLocalDateTime(midnight), "2027-01-01 00:00:00");
-  assert.equal(formatBucketSpan(midnight - hour, midnight, "6h", "hour"), "12-31 23:00–00:00");
-  assert.equal(formatBucketSpan(midnight - hour, midnight, "7d", "day"), "12-31");
-  assert.equal(formatBucketSpan(midnight - hour, midnight + 1, "7d", "day"), "12-31 至 01-01");
-  assert.equal(formatBucketAxisLabel(midnight, "6h", false), "00:00");
-  assert.equal(formatBucketAxisLabel(midnight, "6h", false, 37 * hour), "01-01 00:00");
-  assert.equal(formatBucketAxisLabel(midnight, "30d", true), "01-01");
+  assert.equal(formatBucketSpan(midnight - hour, midnight, { hours: 6 }, "hour"), "12-31 23:00–00:00");
+  assert.equal(formatBucketSpan(midnight - hour, midnight, { hours: 168 }, "day"), "12-31");
+  assert.equal(formatBucketSpan(midnight - hour, midnight + 1, { hours: 168 }, "day"), "12-31 至 01-01");
+  assert.equal(formatBucketAxisLabel(midnight, { hours: 6 }, false), "00:00");
+  assert.equal(formatBucketAxisLabel(midnight, { hours: 6 }, false, 37 * hour), "01-01 00:00");
+  assert.equal(formatBucketAxisLabel(midnight, { hours: 720 }, true), "01-01");
 });
 
 test("named and measured bucket widths share labels and honor explicit granularity", () => {
@@ -61,9 +61,9 @@ test("named and measured bucket widths share labels and honor explicit granulari
   ]) {
     assert.equal(formatGranularityLabel(input), label);
     assert.equal(formatBucketWidthLabel(width), label);
-    assert.equal(isDayGranularity(daily ? "6h" : "30d", input), daily);
+    assert.equal(isDayGranularity(daily ? { hours: 6 } : { hours: 720 }, input), daily);
   }
-  assert.equal(isDayGranularity("7d", ""), true);
+  assert.equal(isDayGranularity({ hours: 168 }, ""), true);
   assert.equal(formatGranularityLabel("future"), "future");
   assert.equal(formatBucketWidthLabel(70000), "");
 });
@@ -74,4 +74,13 @@ test("uptime, quota windows and reset countdowns use different precision", () =>
   assert.match(formatResetCountdown(midnight, midnight - 61000), /^1 分 1 秒后重置/);
   assert.match(formatResetCountdown(midnight, midnight), /^已到重置时间/);
   assert.equal(formatResetCountdown(0, midnight), "重置时间未知");
+});
+
+test("wire names never select calendar or axis behavior", () => {
+  const renamedCalendar = { key: "24h", daysAgo: 1 };
+  const renamedRolling = { key: "today", hours: 168 };
+  assert.equal(calendarUsageStart(renamedCalendar, midnight), midnight - 24 * hour);
+  assert.equal(calendarUsageStart(renamedRolling, midnight), null);
+  assert.equal(formatBucketAxisLabel(midnight, renamedRolling, false), "01-01 00:00");
+  assert.equal(formatBucketAxisLabel(midnight, renamedCalendar, false), "00:00");
 });

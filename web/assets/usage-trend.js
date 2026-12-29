@@ -1,6 +1,6 @@
 import { byId, createEl } from "./dom.js";
 import { formatInt, formatPercent, toFiniteNum } from "./format.js";
-import { formatBucketAxisLabel, formatBucketSpan, isDayGranularity } from "./time.js";
+import { formatBucketAxisLabel, formatBucketSpan, isDayGranularity, needsDateOnAxis } from "./time.js";
 import { drawPlot, moveChartFocus, observeSize } from "./chart.js";
 
 function computeNiceMax(maxVal) {
@@ -133,7 +133,7 @@ function drawBars(plot, trend, activeIdx) {
 
   // Space labels evenly between both ends so the last two stay readable on mobile.
   const isDay = isDayGranularity(range, granularity);
-  const wideAxisLabel = !isDay && (range === "7d" || range === "30d");
+  const wideAxisLabel = !isDay && needsDateOnAxis(range);
   const minLabelSpacing = wideAxisLabel ? 88 : 64;
   const edgeInset = wideAxisLabel ? 36 : 18;
   const labelCount = Math.min(count, Math.max(2, 1 + Math.floor((plotW - edgeInset * 2) / minLabelSpacing)));
@@ -171,7 +171,7 @@ export function createUsageTrend() {
     });
   }
 
-  function render({ range, label, section, loading, globalError }) {
+  function render({ range, section, loading, globalError }) {
     trend = requestTrend(section.data, range);
     renderBuckets(trend.series);
     chart.hoveredIndex = chart.focusedIndex = -1;
@@ -179,7 +179,7 @@ export function createUsageTrend() {
     canvas.hidden = !trend.series.length;
     empty.hidden = !canvas.hidden;
     if (canvas.hidden) {
-      empty.textContent = loading && !section.data ? `正在加载${label}请求趋势…`
+      empty.textContent = loading && !section.data ? `正在加载${range.label}请求趋势…`
         : (section.error || globalError) && !section.data ? "请求趋势加载失败" : "该时间范围内暂无请求趋势数据";
     }
     draw();

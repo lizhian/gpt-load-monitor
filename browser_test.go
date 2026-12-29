@@ -43,7 +43,10 @@ func TestBrowser(t *testing.T) {
 		return server.URL
 	}
 	cmd := exec.CommandContext(t.Context(), "node", "--test", "web/tests/browser.mjs")
-	cmd.Env = append(os.Environ(), "DASHBOARD_TEST_WRITABLE="+start(true), "DASHBOARD_TEST_READONLY="+start(false))
+	cmd.Env = append(os.Environ(),
+		"DASHBOARD_TEST_WRITABLE="+start(true), "DASHBOARD_TEST_READONLY="+start(false),
+		"DASHBOARD_TEST_NOW_MS="+strconv.FormatInt(now.UnixMilli(), 10),
+	)
 	output, err := cmd.CombinedOutput()
 	t.Logf("\n%s", output)
 	if err != nil {

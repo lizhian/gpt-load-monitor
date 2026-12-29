@@ -117,17 +117,21 @@ export function formatBucketWidthLabel(widthMs) {
   return unit ? intervalLabel(String(width / unit.ms), unit.name) : "";
 }
 
+export function needsDateOnAxis(range, spanMs = 0) {
+  return range.hours > 36 || spanMs > 36 * 3600 * 1000;
+}
+
 export function isDayGranularity(range, granularity) {
   const raw = String(granularity ?? "").trim();
   const unit = units.find(({ pattern }) => pattern.test(raw));
-  return unit ? unit.ms === DAY_MS : range === "30d" || range === "7d";
+  return unit ? unit.ms === DAY_MS : needsDateOnAxis(range);
 }
 
 export function formatBucketAxisLabel(ms, range, isDay, spanMs = 0) {
   const p = getBeijingParts(ms);
   if (!p) return "";
   if (isDay) return `${p.month}-${p.day}`;
-  if (range === "7d" || range === "30d" || spanMs > 36 * 3600 * 1000) {
+  if (needsDateOnAxis(range, spanMs)) {
     return `${p.month}-${p.day} ${p.hour}:${p.minute}`;
   }
   return `${p.hour}:${p.minute}`;
@@ -226,7 +230,7 @@ export function formatResetCountdown(resetAtMs, nowMs) {
 }
 
 export function calendarUsageStart(range, nowMs = Date.now()) {
-  if (range !== "today" && range !== "yesterday") return null;
+  if (range.daysAgo === undefined) return null;
   const midnight = Math.floor((nowMs + BEIJING_OFFSET_MS) / DAY_MS) * DAY_MS - BEIJING_OFFSET_MS;
-  return range === "today" ? midnight : midnight - DAY_MS;
+  return midnight - range.daysAgo * DAY_MS;
 }

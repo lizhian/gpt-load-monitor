@@ -12,7 +12,7 @@ test("aligns missing, zero, unpriced and deleted keys without plotting stale fal
     { id: 3, stale: true, series: [{ bucket_start_ms: 30, estimated_cost_nano_usd: "2" }] },
     { id: 4, series: [{ bucket_start_ms: 40, total_tokens: 12 }] },
   ];
-  const model = accessKeyTrend({ items }, "6h", "cost", new Map(), 12);
+  const model = accessKeyTrend({ items }, { hours: 6 }, "cost", new Map(), 12);
   assert.equal(model.bucketWidthMs, 10);
   assert.deepEqual(model.buckets.map(b => b.startMs), [0, 10, 20]);
   assert.deepEqual(model.series.map(s => s.name), ["key", "AccessKey #2"]);
@@ -31,7 +31,7 @@ test("colors are stable across reordering, resolving collisions without mutating
   const ids = [1, 4, 7];
   const build = (ids, colors) => accessKeyTrend({
     items: ids.map(id => ({ id, series: [{ bucket_start_ms: 0, request_count: id }] })),
-  }, "24h", "requests", colors, 3);
+  }, { hours: 24 }, "requests", colors, 3);
   const first = build(ids, new Map());
   assert.deepEqual(first.series.map(s => s.colorIndex), [1, 2, 0]);
   const previous = new Map(first.series.map(s => [s.keyId, s.colorIndex]));
@@ -44,7 +44,7 @@ test("colors are stable across reordering, resolving collisions without mutating
 test("bucket widths fall back to median spacing and only complete intervals set daily labels", () => {
   const hour = 3600000;
   const series = [0, 1, 25, 49].map(h => ({ bucket_start_ms: hour * h, total_tokens: 0 }));
-  const project = () => accessKeyTrend({ items: [{ id: 2, series }] }, "7d", "tokens", new Map(), 12);
+  const project = () => accessKeyTrend({ items: [{ id: 2, series }] }, { hours: 168 }, "tokens", new Map(), 12);
   assert.equal(project().bucketWidthMs, 24 * hour);
   assert.equal(project().isDay, true);
   series[0].bucket_end_ms = hour;
@@ -58,4 +58,11 @@ test("an exact decimal peak does not expand the cost axis by another tick", () =
   assert.equal(ceiling(0.000400001), 0.0008);
   assert.equal(ceiling(0.0008), 0.0008);
   assert.equal(ceiling(0.004), 0.004);
+});
+
+test("an isolated point uses monthly labels only for a long range without bucket width", () => {
+  const items = [{ id: 1, series: [{ bucket_start_ms: 0, request_count: 1 }] }];
+  const trend = hours => accessKeyTrend({ items }, { hours }, "requests", new Map(), 12);
+  assert.equal(trend(7 * 24).isDay, false);
+  assert.equal(trend(30 * 24).isDay, true);
 });

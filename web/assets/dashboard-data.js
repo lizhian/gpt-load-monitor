@@ -60,10 +60,10 @@ export class DashboardData {
 
   period(range, nowMs = Date.now()) {
     const start = calendarUsageStart(range, nowMs);
-    let period = this.#ranges.get(range);
+    let period = this.#ranges.get(range.key);
     if (!period || period.start !== start) {
       period = { start, usage: emptySection(), accessKeys: emptySection() };
-      this.#ranges.set(range, period);
+      this.#ranges.set(range.key, period);
     }
     return period;
   }
@@ -76,7 +76,7 @@ export class DashboardData {
     const revision = ++this.#revision;
     this.globalError = null;
     try {
-      const body = await api.dashboard(range, controller.signal);
+      const body = await api.dashboard(range.key, controller.signal);
       if (controller.signal.aborted) return false;
       const now = Date.now();
       const period = this.period(range, now);

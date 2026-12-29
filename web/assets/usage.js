@@ -3,7 +3,7 @@ import { formatCompactInt, formatInt, formatPercent, formatUsdFromNano, toFinite
 import { formatGranularityLabel, formatLocalShortTime } from "./time.js";
 import { sectionError, sectionMeta } from "./section.js";
 
-export function renderUsage({ section, label, loading }) {
+export function renderUsage({ section, range: { label }, loading }) {
   const data = section.data;
   byId("section-usage").setAttribute("aria-busy", String(loading && !data));
   byId("usage-meta").textContent = sectionMeta(section, loading);

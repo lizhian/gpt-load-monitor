@@ -32,6 +32,7 @@ async function openDashboard(t, writable) {
     return route.abort();
   });
 
+  await page.clock.setFixedTime(new Date(Number(process.env.DASHBOARD_TEST_NOW_MS)));
   await page.goto(url);
   await page.locator("#password").fill("viewer");
   await page.getByRole("button", { name: "登录" }).click();
@@ -199,4 +200,29 @@ test("a successful Fast save without a target clears the old badge and controls"
   await page.locator("#quota-fast-mode-controls").waitFor();
   assert.ok(await page.locator("#quota-fast-mode-badge").isVisible());
   assert.equal(await page.locator("[data-fast-mode=auto]").getAttribute("aria-pressed"), "true");
+});
+
+test("time controls, cache lookups and bucket counts agree for every preset", async t => {
+  const page = await openDashboard(t, false);
+  const select = page.locator("#topbar-range-select");
+  // The clock shared with the Go fixture is 14:30 in Beijing. The first
+  // and last buckets of each rolling range are partial hours.
+  const counts = { "24h": 25, today: 15, yesterday: 24, "7d": 169, "30d": 721, "12h": 13, "6h": 7 };
+  for (const [key, expected] of Object.entries(counts)) {
+    if (key !== "24h") await select.selectOption(key);
+    await page.waitForFunction(() => !document.querySelector("#refresh-btn").disabled);
+    await page.waitForFunction(() => document.querySelector("[data-model-cache-rate]")?.textContent === "50.0%");
+    assert.equal(new URL(page.url()).searchParams.get("range"), key);
+    assert.equal(await page.locator("#usage-buckets-body tr").count(), expected, key);
+    const label = await select.locator("option:checked").textContent();
+    for (const id of ["usage", "access-keys", "routes"]) {
+      assert.equal(await page.locator(`#${id}-range-badge`).textContent(), label);
+    }
+    assert.equal(await page.locator("[data-range][aria-pressed=true]").getAttribute("data-range"), key);
+    assert.equal(await page.locator("#access-keys-body tr").count(), 2);
+  }
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelectorAll("#usage-buckets-body tr").length === 13);
+  await page.goForward();
+  await page.waitForFunction(() => document.querySelectorAll("#usage-buckets-body tr").length === 7);
 });

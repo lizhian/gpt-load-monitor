@@ -147,7 +147,7 @@ export function createAccessKeyTrend() {
         const gran = granText ? `（${granText}）` : "";
         winLabelEl.textContent = `${formatLocalShortTime(fromMs)} 至 ${formatLocalShortTime(toMs)}${gran}`;
       } else {
-        winLabelEl.textContent = current.label;
+        winLabelEl.textContent = current.range.label;
       }
     }
 
@@ -231,7 +231,7 @@ export function createAccessKeyTrend() {
     if (chart.series.length === 0 || chart.buckets.length === 0) {
       const akState = current.section;
       const msg = current.loading && !akState.data
-        ? `正在加载${current.label}${label}分桶数据…`
+        ? `正在加载${current.range.label}${label}分桶数据…`
         : `该时间范围内暂无${label}分桶数据。`;
       inspectEl.textContent = msg;
       return;
@@ -301,7 +301,7 @@ export function createAccessKeyTrend() {
         const akState = current.section;
         const hasErr = Boolean(akState.error || current.globalError);
         emptyEl.textContent = current.loading && !akState.data
-          ? `正在加载${current.label}${metrics.label(chart.metric)}趋势…`
+          ? `正在加载${current.range.label}${metrics.label(chart.metric)}趋势…`
           : (hasErr && !akState.data ? `${metrics.label(chart.metric)}趋势加载失败` : `该时间范围内暂无${metrics.label(chart.metric)}趋势数据`);
         emptyEl.hidden = false;
       }

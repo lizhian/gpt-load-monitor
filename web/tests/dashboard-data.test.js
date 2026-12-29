@@ -2,6 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DashboardData } from "../assets/dashboard-data.js";
 
+const shortRange = { key: "6h", hours: 6 };
+const dayRange = { key: "24h", hours: 24 };
+const weekRange = { key: "7d", hours: 168 };
+const today = { key: "today", daysAgo: 0 };
+const yesterday = { key: "yesterday", daysAgo: 1 };
+
 function requests(t) {
   const pending = [];
   // Simulate a transport that can deliver a response after cancellation.
@@ -27,11 +33,11 @@ function snapshot(count, from_ms = 1) {
 test("older dashboard reads cannot revert any acknowledged save, including nested Fast status", async t => {
   const queue = requests(t);
   const app = new DashboardData();
-  const first = app.refresh("6h");
+  const first = app.refresh(shortRange);
   queue.shift().send(snapshot(1));
   await first;
 
-  const stale = app.refresh("6h");
+  const stale = app.refresh(shortRange);
   const older = queue.shift();
   const fast = app.saveFastMode({ mode: "auto", threshold_usd: 18.25 });
   queue.shift().send({ fast_mode: { mode: "auto", threshold_usd: 18.25 }, sync_error: "retry" });
@@ -51,9 +57,9 @@ test("older dashboard reads cannot revert any acknowledged save, including neste
   assert.equal(app.modelDetect.config.model_id, "new");
   assert.deepEqual(app.quota.data.items, [2]);
   assert.equal(app.weightAdjust.last_run_at_ms, 2);
-  assert.equal(app.period("6h").usage.data.summary.request_count, 2);
+  assert.equal(app.period(shortRange).usage.data.summary.request_count, 2);
 
-  const fresh = app.refresh("6h");
+  const fresh = app.refresh(shortRange);
   queue.shift().send(snapshot(3));
   await fresh;
   assert.equal(app.quota.data.fast_mode.threshold_usd, 100);
@@ -64,7 +70,7 @@ test("older dashboard reads cannot revert any acknowledged save, including neste
 test("forced Fast saves keep totals until the last target disappears, even across a late refresh", async t => {
   const queue = requests(t);
   const app = new DashboardData();
-  const first = app.refresh("24h");
+  const first = app.refresh(dayRange);
   queue.shift().send(snapshot(1));
   await first;
   const forced = app.saveFastMode({ mode: "always_off" });
@@ -72,7 +78,7 @@ test("forced Fast saves keep totals until the last target disappears, even acros
   await forced;
   const expected = { mode: "always_off", total_safe_usd: 11, total_reset_credits: 0 };
   assert.deepEqual(app.quota.data.fast_mode, expected);
-  const stale = app.refresh("24h");
+  const stale = app.refresh(dayRange);
   const old = queue.shift();
   const noTarget = app.saveFastMode({ mode: "auto" });
   queue.shift().send({});
@@ -83,7 +89,7 @@ test("forced Fast saves keep totals until the last target disappears, even acros
   assert.equal(app.quota.data.fast_mode, undefined);
   assert.deepEqual(app.quota.data.items, [2]);
 
-  const restored = app.refresh("24h");
+  const restored = app.refresh(dayRange);
   queue.shift().send(snapshot(3));
   await restored;
   assert.equal(app.quota.data.fast_mode.mode, "auto");
@@ -101,7 +107,7 @@ test("polls, dashboard refreshes and manual detections share one ordering", asyn
   assert.equal(await poll, false);
   assert.equal(app.modelDetect.running, true);
 
-  const refresh = app.refresh("24h");
+  const refresh = app.refresh(dayRange);
   const overdue = queue.shift();
   const completion = app.pollDetection();
   queue.shift().send({ running: false, latest: { id: "completed" } });
@@ -115,8 +121,8 @@ test("polls, dashboard refreshes and manual detections share one ordering", asyn
 test("switching ranges cancels the old refresh and isolates late failures", async t => {
   const queue = requests(t);
   const app = new DashboardData();
-  const old = app.refresh("24h");
-  const next = app.refresh("6h");
+  const old = app.refresh(dayRange);
+  const next = app.refresh(shortRange);
   const [abandoned, active] = queue;
   assert.equal(abandoned.signal.aborted, true);
   abandoned.reject(new Error("late failure"));
@@ -126,8 +132,8 @@ test("switching ranges cancels the old refresh and isolates late failures", asyn
   assert.equal(await next, true);
   assert.equal(app.isLoading, false);
   assert.equal(app.globalError, null);
-  assert.equal(app.period("24h").usage.data, null);
-  assert.equal(app.period("6h").usage.data.summary.request_count, 12);
+  assert.equal(app.period(dayRange).usage.data, null);
+  assert.equal(app.period(shortRange).usage.data.summary.request_count, 12);
 });
 
 test("partial failures retain successful timestamps and zero-count keys only in their original range", async t => {
@@ -138,21 +144,21 @@ test("partial failures retain successful timestamps and zero-count keys only in 
     queue.shift().send(body);
     await done;
   };
-  await load("24h", snapshot(0));
+  await load(dayRange, snapshot(0));
   const broken = {
     health: { error: "down" }, usage: { error: "down" },
     access_keys: { data: { items: [{ id: 3, error: "retry" }, { id: 7, request_count: 2 }] } },
   };
-  await load("24h", broken);
+  await load(dayRange, broken);
   assert.deepEqual(app.health, { data: { version: 0 }, updatedAtMs: 10, error: "down" });
-  assert.equal(app.period("24h").usage.error, "down");
-  assert.equal(app.period("24h").usage.data.summary.request_count, 0);
-  assert.deepEqual(app.period("24h").accessKeys.data.items, [
+  assert.equal(app.period(dayRange).usage.error, "down");
+  assert.equal(app.period(dayRange).usage.data.summary.request_count, 0);
+  assert.deepEqual(app.period(dayRange).accessKeys.data.items, [
     { id: 3, error: "retry", stale: true, request_count: 0 }, { id: 7, request_count: 2 },
   ]);
-  await load("7d", broken);
-  assert.equal(app.period("7d").usage.data, null);
-  assert.equal(app.period("7d").accessKeys.data.items[0].stale, undefined);
+  await load(weekRange, broken);
+  assert.equal(app.period(weekRange).usage.data, null);
+  assert.equal(app.period(weekRange).accessKeys.data.items[0].stale, undefined);
 });
 
 test("midnight invalidates both calendar caches and discards late previous-day rows", async t => {
@@ -162,38 +168,38 @@ test("midnight invalidates both calendar caches and discards late previous-day r
   const midnight = start + 86400000;
   let now = midnight - 1;
   t.mock.method(Date, "now", () => now);
-  const first = app.refresh("today");
+  const first = app.refresh(today);
   queue.shift().send(snapshot(1, start));
   await first;
-  assert.equal(app.period("today").usage.data.from_ms, start);
-  const old = app.refresh("today");
+  assert.equal(app.period(today).usage.data.from_ms, start);
+  const old = app.refresh(today);
   now = midnight;
   queue.shift().send(snapshot(2, start));
   await old;
-  assert.equal(app.period("today").usage.data, null);
-  assert.equal(app.period("today").accessKeys.data, null);
-  assert.equal(app.period("today").start, midnight);
-  assert.equal(app.period("yesterday").start, start);
+  assert.equal(app.period(today).usage.data, null);
+  assert.equal(app.period(today).accessKeys.data, null);
+  assert.equal(app.period(today).start, midnight);
+  assert.equal(app.period(yesterday).start, start);
   assert.equal(app.health.data.version, 2);
 });
 
 test("a transport failure keeps the previous snapshot and subsequent refresh recovers", async t => {
   const queue = requests(t);
   const app = new DashboardData();
-  const first = app.refresh("24h");
+  const first = app.refresh(dayRange);
   queue.shift().send(snapshot(1));
   await first;
   const lastSync = app.lastSyncMs;
   const rejected = app.saveResetPolicy({ mode: "manual" });
   queue.shift().reject(new Error("offline"));
   await assert.rejects(rejected, /offline/);
-  const failure = app.refresh("24h");
+  const failure = app.refresh(dayRange);
   queue.shift().reject(new Error("offline"));
   await failure;
   assert.match(app.globalError, /offline/);
   assert.equal(app.lastSyncMs, lastSync);
-  assert.equal(app.period("24h").usage.data.summary.request_count, 1);
-  const recovered = app.refresh("24h");
+  assert.equal(app.period(dayRange).usage.data.summary.request_count, 1);
+  const recovered = app.refresh(dayRange);
   queue.shift().send(snapshot(3));
   await recovered;
   assert.equal(app.health.data.version, 3);

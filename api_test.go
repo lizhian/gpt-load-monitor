@@ -195,7 +195,15 @@ func TestUsageRangeControls(t *testing.T) {
 			t.Errorf("missing range controls for %q", key)
 		}
 	}
-	if !strings.Contains(html, `<option value="24h" selected>`) || strings.Count(html, `data-range="`) != 7 {
+	for _, option := range []string{
+		`<option value="today" data-days-ago="0">`, `<option value="yesterday" data-days-ago="1">`,
+		`<option value="7d" data-hours="168">`, `<option value="30d" data-hours="720">`,
+	} {
+		if !strings.Contains(html, option) {
+			t.Errorf("missing period bounds %s", option)
+		}
+	}
+	if !strings.Contains(html, `<option value="24h" selected data-hours="24">`) || strings.Count(html, `data-range="`) != 7 {
 		t.Fatal("default or number of ranges changed")
 	}
 }

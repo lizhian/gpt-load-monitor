@@ -19,7 +19,7 @@ export function modelCacheQuery(range, usage, limit, nowMs = Date.now()) {
   }
   if (names.size === 0) return null;
   const selected = [...names].slice(0, limit).sort();
-  const query = new URLSearchParams({ range });
+  const query = new URLSearchParams({ range: range.key });
   for (const model of selected) query.append("model", model);
   return { start, query, selected, truncated: names.size > limit, key: `${start ?? ""}:${query}` };
 }

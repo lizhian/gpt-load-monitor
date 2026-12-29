@@ -9,7 +9,7 @@ test("request trend shares success counts, bounds and time spans across inspecti
     { bucket_start_ms: start, bucket_end_ms: start + 3600000, request_count: 15, failure_count: 3 },
     { bucket_start_ms: start + 3600000, request_count: 0, failure_count: 0 },
     { bucket_start_ms: start + 7200000, request_count: 1, failure_count: 2 },
-  ] }, "6h");
+  ] }, { hours: 6 });
   assert.equal(trend.peak, 15);
   assert.equal(trend.failed, 5);
   assert.equal(trend.ceiling, 20);
@@ -18,7 +18,7 @@ test("request trend shares success counts, bounds and time spans across inspecti
   });
   assert.equal(trend.series[1].rate, "暂无");
   assert.equal(trend.series[2].rate, "0%");
-  assert.equal(requestTrend(null, "24h").ceiling, 4);
+  assert.equal(requestTrend(null, { hours: 24 }).ceiling, 4);
 });
 
 test("keyboard navigation starts at the correct end and never moves past the chart", () => {

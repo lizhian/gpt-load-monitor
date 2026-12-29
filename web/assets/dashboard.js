@@ -15,8 +15,12 @@ import { bindCostDisplay } from "./cost.js";
 const REFRESH_SECONDS = 60;
 const rangeSelect = byId("topbar-range-select", "select");
 const rangeButtons = document.querySelectorAll("[data-range]");
-const ranges = new Map([...rangeSelect.options].map(option => [option.value, option.textContent]));
-const defaultRange = [...rangeSelect.options].find(option => option.defaultSelected).value;
+const ranges = new Map([...rangeSelect.options].map(option => {
+  const { hours, daysAgo } = option.dataset;
+  const bounds = daysAgo === undefined ? { hours: Number(hours) } : { daysAgo: Number(daysAgo) };
+  return [option.value, { key: option.value, label: option.textContent, ...bounds }];
+}));
+const defaultRange = ranges.get([...rangeSelect.options].find(option => option.defaultSelected).value);
 const refreshButton = byId("refresh-btn", "button");
 
 const dashboard = new DashboardData();
@@ -32,24 +36,24 @@ let refreshTimer;
 
 function rangeFromURL() {
   const value = new URLSearchParams(window.location.search).get("range");
-  return ranges.has(value) ? value : defaultRange;
+  return ranges.get(value) ?? defaultRange;
 }
 
 function displayRange(push) {
-  rangeSelect.value = range;
+  rangeSelect.value = range.key;
   for (const button of rangeButtons) {
-    button.setAttribute("aria-pressed", String(button.getAttribute("data-range") === range));
+    button.setAttribute("aria-pressed", String(button.getAttribute("data-range") === range.key));
   }
-  const label = ranges.get(range);
+  const { label } = range;
   byId("usage-range-badge").textContent = label;
   byId("routes-range-badge").textContent = label;
   byId("access-keys-range-badge").textContent = label;
 
   try {
     const url = new URL(window.location.href);
-    url.searchParams.set("range", range);
-    if (push) window.history.pushState({ range }, "", url);
-    else window.history.replaceState({ range }, "", url);
+    url.searchParams.set("range", range.key);
+    if (push) window.history.pushState({ range: range.key }, "", url);
+    else window.history.replaceState({ range: range.key }, "", url);
   } catch {
     // The controls remain usable when the History API is unavailable.
   }
@@ -84,7 +88,7 @@ function renderTopStatus() {
 function renderRange() {
   const period = dashboard.period(range);
   renderedStart = period.start;
-  const view = { range, label: ranges.get(range), loading: dashboard.isLoading, globalError: dashboard.globalError };
+  const view = { range, loading: dashboard.isLoading, globalError: dashboard.globalError };
   accessKeys.render({ ...view, section: period.accessKeys });
   const usage = { ...view, section: period.usage };
   renderUsage(usage);
@@ -135,9 +139,9 @@ function init() {
   updateTopbarHeight();
   observeSize(topbar, updateTopbarHeight);
   for (const button of rangeButtons) {
-    button.addEventListener("click", () => selectRange(button.getAttribute("data-range"), true));
+    button.addEventListener("click", () => selectRange(ranges.get(button.getAttribute("data-range")), true));
   }
-  rangeSelect.addEventListener("change", () => selectRange(rangeSelect.value, true));
+  rangeSelect.addEventListener("change", () => selectRange(ranges.get(rangeSelect.value), true));
   refreshButton.addEventListener("click", () => {
     restartRefreshTimer();
     void refresh();

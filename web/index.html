@@ -34,7 +34,8 @@
         <div class="topbar-range-field">
           <select id="topbar-range-select" class="btn topbar-range-select" aria-label="统计时间范围">
             {{range .Ranges}}
-            <option value="{{.Key}}"{{if .Default}} selected{{end}}>{{.Label}}</option>
+            <option value="{{.Key}}"{{if .Default}} selected{{end}}
+              {{- if .Calendar}} data-days-ago="{{.DaysAgo}}"{{else}} data-hours="{{.Duration.Hours}}"{{end}}>{{.Label}}</option>
             {{end}}
           </select>
         </div>
