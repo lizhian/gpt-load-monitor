@@ -1,7 +1,7 @@
-import { byId, createEl, setAlert } from "./dom.js";
+import { bindChoice, byId, createEl, setAlert } from "./dom.js";
 import { formatPercent, toFiniteNum } from "./format.js";
 import { formatLocalDateTime, formatLocalShortTime } from "./time.js";
-import { bindChoice, bindPolicyForm, detectionInput } from "./policy-form.js";
+import { bindPolicyForm, detectionInput } from "./policy-form.js";
 
 function formatModelDetectDecision(decision) {
   const map = {

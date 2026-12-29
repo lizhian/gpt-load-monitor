@@ -1,6 +1,6 @@
-import { byId, setAlert } from "./dom.js";
+import { bindChoice, byId, setAlert } from "./dom.js";
 import { formatUsdFixed2, toFiniteNum } from "./format.js";
-import { bindChoice, bindPolicyForm, fastModeInput, resetPolicyInput } from "./policy-form.js";
+import { bindPolicyForm, fastModeInput, resetPolicyInput } from "./policy-form.js";
 
 function renderFastModeBadge(fastMode) {
   const badgeEl = byId("quota-fast-mode-badge");

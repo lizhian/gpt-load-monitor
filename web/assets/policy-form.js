@@ -58,26 +58,6 @@ export function bindPolicyForm(form, save, render) {
   };
 }
 
-export function bindChoice(group, key, edit) {
-  const buttons = [...group.querySelectorAll("button")];
-  const choices = new Map(buttons.map(button => [button.dataset[key], button]));
-  function select(value) {
-    for (const [name, button] of choices) button.setAttribute("aria-pressed", String(name === value));
-  }
-  for (const [value, button] of choices) {
-    button.addEventListener("click", () => {
-      if (button.getAttribute("aria-pressed") === "true") return;
-      select(value);
-      edit();
-    });
-  }
-  return {
-    select,
-    label: value => choices.get(value)?.textContent,
-    get value() { return buttons.find(button => button.getAttribute("aria-pressed") === "true").dataset[key]; },
-  };
-}
-
 function wholeNumber(input, label, unit = "") {
   const text = input.value.trim();
   const n = Number(text);

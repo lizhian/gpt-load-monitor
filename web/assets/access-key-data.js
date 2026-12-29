@@ -1,0 +1,160 @@
+import {
+  formatAccessKeyTokens, formatAmount, formatCompactInt, formatPercent, parseNanoUsd, toFiniteNum,
+} from "./format.js";
+
+const metrics = {
+  requests: { read: (point) => toFiniteNum(point.request_count), format: formatCompactInt },
+  tokens: { read: (point) => toFiniteNum(point.total_tokens), format: formatAccessKeyTokens },
+  cache: { read: (point) => toFiniteNum(point.cache_hit_rate), format: formatPercent },
+  cost: { read: (point) => parseNanoUsd(point.estimated_cost_nano_usd), format: formatAccessKeyTrendCost },
+};
+
+export function getAccessKeyDisplayName(item) {
+  const rawName = item && item.name != null ? String(item.name).trim() : "";
+  if (rawName) return rawName;
+  if (item && item.id != null && item.id !== "") return `AccessKey #${item.id}`;
+  return "未命名 AccessKey";
+}
+
+function preferredColor(id, paletteSize) {
+  const num = toFiniteNum(id);
+  if (num !== null) {
+    return Math.abs(Math.trunc(num)) % paletteSize;
+  }
+  const str = String(id == null ? "" : id);
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash * 31) + str.charCodeAt(i)) >>> 0;
+  }
+  return hash % paletteSize;
+}
+
+function assignAccessKeyColors(rows, previous, paletteSize) {
+  const assigned = new Set();
+  const pending = [];
+  for (const row of rows) {
+    const color = previous.get(row.keyId);
+    if (color === undefined || assigned.has(color)) {
+      pending.push(row);
+    } else {
+      row.colorIndex = color;
+      assigned.add(color);
+    }
+  }
+  for (const row of pending) {
+    let color = preferredColor(row.keyId, paletteSize);
+    while (assigned.size < paletteSize && assigned.has(color)) {
+      color = (color + 1) % paletteSize;
+    }
+    row.colorIndex = color;
+    assigned.add(color);
+  }
+}
+
+function formatAccessKeyTrendCost(value) {
+  if (value > 0 && value < 0.0001) return `$${value.toFixed(9).replace(/0+$/, "")}`;
+  return formatAmount(value);
+}
+
+export function formatMetric(metric, value) {
+  return value == null ? "无数据" : metrics[metric].format(value);
+}
+
+export function metricCeiling(metric, series) {
+  if (metric === "cache") return 1;
+  let peak = 0;
+  for (const { points } of series) {
+    for (const point of points) peak = Math.max(peak, point ?? 0);
+  }
+  const minimumStep = metric === "cost" ? 0.0001 : 1;
+  const step = 10 ** Math.floor(Math.log10(Math.max(peak / 4, minimumStep)));
+  return 4 * step * Math.max(1, Math.ceil(peak / (4 * step)));
+}
+
+export function accessKeyTrend(data, range, metric, previous, paletteSize) {
+  const items = data?.items ?? [];
+  const eligibleRows = [];
+  const bucketMap = new Map();
+  const { read } = metrics[metric];
+
+  for (const item of items) {
+    if (!item || typeof item !== "object" || item.stale) continue;
+    if (!Array.isArray(item.series) || item.series.length === 0) continue;
+
+    const pointsByStart = new Map();
+    const rowBuckets = [];
+    let hasValidPoint = false;
+
+    for (const pt of item.series) {
+      if (!pt || typeof pt !== "object") continue;
+      const startMs = toFiniteNum(pt.bucket_start_ms);
+      if (startMs === null) continue;
+      const endMs = toFiniteNum(pt.bucket_end_ms);
+      const value = read(pt);
+      const pricingIncomplete = metric === "cost" && pt.pricing_incomplete === true;
+      if (value !== null || pricingIncomplete) hasValidPoint = true;
+      pointsByStart.set(startMs, value);
+      rowBuckets.push({ startMs, endMs });
+    }
+
+    if (!hasValidPoint) continue;
+
+    for (const b of rowBuckets) {
+      const existing = bucketMap.get(b.startMs);
+      if (!existing || (existing.endMs === null && b.endMs !== null)) {
+        bucketMap.set(b.startMs, b);
+      }
+    }
+
+    const name = getAccessKeyDisplayName(item);
+    const hasId = item.id != null && item.id !== "";
+    const keyId = hasId ? String(item.id) : name;
+    eligibleRows.push({
+      keyId,
+      name,
+      deleted: Boolean(item.deleted),
+      pointsByStart,
+      colorIndex: -1,
+    });
+  }
+
+  const buckets = Array.from(bucketMap.values()).sort((a, b) => a.startMs - b.startMs);
+  assignAccessKeyColors(eligibleRows, previous, paletteSize);
+  const series = eligibleRows.map((row) => ({
+    keyId: row.keyId,
+    name: row.name,
+    deleted: row.deleted,
+    colorIndex: row.colorIndex,
+    points: buckets.map((b) => row.pointsByStart.get(b.startMs)),
+  }));
+
+  const bucketWidthMs = bucketWidth(buckets);
+  const isDay = bucketWidthMs !== null ? bucketWidthMs >= 20 * 3600 * 1000 : range === "30d";
+  return { buckets, series, bucketWidthMs, isDay };
+}
+
+// Prefer the widest complete interval. Older samples may only have starts.
+function bucketWidth(buckets) {
+  let bucketWidthMs = null;
+  for (const b of buckets) {
+    if (b.endMs !== null && b.endMs > b.startMs) {
+      const span = b.endMs - b.startMs;
+      if (bucketWidthMs === null || span > bucketWidthMs) {
+        bucketWidthMs = span;
+      }
+    }
+  }
+  if (bucketWidthMs === null && buckets.length > 1) {
+    const diffs = [];
+    for (let i = 1; i < buckets.length; i++) {
+      const d = buckets[i].startMs - buckets[i - 1].startMs;
+      if (d > 0) diffs.push(d);
+    }
+    if (diffs.length > 0) {
+      diffs.sort((a, b) => a - b);
+      bucketWidthMs = diffs[Math.floor(diffs.length / 2)];
+    }
+  }
+
+  return bucketWidthMs;
+}
