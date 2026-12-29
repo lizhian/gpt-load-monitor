@@ -235,6 +235,7 @@ func TestResetCreditRetries(t *testing.T) {
 		{"UTF-16LE BOM", 409, "\xff\xfe{\x00}\x00", false},
 		{"UTF-16BE BOM", 409, "\xfe\xff\x00{\x00}", false},
 		{"invalid UTF-8", 409, `{"error_code":"reset_credit_outcome_` + "\xff" + `unknown"}`, false},
+		{"string zero", 409, `{"code":"0"}`, false},
 		{"signed zero", 409, `{"code":-0}`, false},
 		{"decimal zero", 409, `{"code":0.0}`, false},
 		{"exponential zero", 409, `{"code":0e1}`, false},

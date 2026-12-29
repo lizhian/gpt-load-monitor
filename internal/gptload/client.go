@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gpt-load-monitor/internal/jsondoc"
@@ -135,19 +136,40 @@ func request[T any](ctx context.Context, c *Client, method, path string, write w
 
 var errInvalidResponse = errors.New("invalid management API response")
 
-// Empty errors and ordinary proxy messages carry only an HTTP status.
-// A byte order mark or a declared JSON media type signals structured
-// content even if the first object delimiter was damaged.
-func plainHTTPError(header http.Header, raw []byte) bool {
+// HTTP failures are conclusive by status alone only for empty or plain
+// proxy replies. A nil error means the JSON envelope still needs decoding.
+func checkErrorResponse(response *http.Response, raw []byte) error {
+	status := &apiError{status: response.StatusCode}
 	if len(raw) == 0 {
-		return true
+		return status
 	}
-	mediaType, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
-	if strings.HasSuffix(mediaType, "/json") || strings.HasSuffix(mediaType, "+json") {
-		return false
+	switch types := response.Header.Values("Content-Type"); len(types) {
+	case 0: // Older proxies send unlabelled text.
+	case 1:
+		mediaType, _, err := mime.ParseMediaType(types[0])
+		if err != nil {
+			return errInvalidResponse
+		}
+		if strings.HasSuffix(mediaType, "/json") || strings.HasSuffix(mediaType, "+json") {
+			return nil
+		}
+		if mediaType != "text/plain" {
+			return errInvalidResponse
+		}
+	default:
+		return errInvalidResponse
 	}
+	// A missing or incorrect text label cannot hide a structured body.
 	body := bytes.TrimSpace(raw)
-	return len(body) == 0 || body[0] != '{' && body[0] != '[' && !bytes.HasPrefix(body, []byte("\uFEFF"))
+	if len(body) > 0 && (body[0] == '{' || body[0] == '[' || body[0] == '"' || bytes.HasPrefix(body, []byte("\uFEFF"))) {
+		return nil
+	}
+	if bytes.IndexFunc(raw, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'
+	}) >= 0 {
+		return errInvalidResponse
+	}
+	return status
 }
 
 // The only success marker is the integer literal 0. Legacy string codes
@@ -177,14 +199,13 @@ func decodeResponse[T any](response *http.Response, method string) (T, error) {
 	const maxBytes = 4 << 20
 	var zero T
 	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
-	if err != nil || len(raw) > maxBytes || !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+	if err != nil || len(raw) > maxBytes || !utf8.Valid(raw) {
 		return zero, errInvalidResponse
 	}
-	// Some proxies return a plain HTTP error (notably 429). A damaged
-	// JSON reply, however, may have lost a business code that overrides
-	// the status. Never confirm or reject a write from a partial document.
-	if response.StatusCode != http.StatusOK && plainHTTPError(response.Header, raw) {
-		return zero, &apiError{status: response.StatusCode}
+	if response.StatusCode != http.StatusOK {
+		if err := checkErrorResponse(response, raw); err != nil {
+			return zero, err
+		}
 	}
 	if body := bytes.TrimSpace(raw); len(body) == 0 || body[0] != '{' {
 		return zero, errInvalidResponse

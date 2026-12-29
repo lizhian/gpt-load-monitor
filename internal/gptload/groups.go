@@ -187,6 +187,11 @@ func ClassifyCreditFailure(err error) CreditFailure {
 	if !errors.As(err, &apiErr) {
 		return CreditUncertain
 	}
+	// A string zero is not the protocol's integer success marker, but
+	// it is not proof of rejection either.
+	if strings.TrimSpace(apiErr.code) == "0" {
+		return CreditUncertain
+	}
 	if outcome, ok := creditFailureSignal(apiErr.errorCode, apiErr.code, apiErr.message); ok {
 		return outcome
 	}

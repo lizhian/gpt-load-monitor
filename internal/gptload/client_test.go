@@ -223,6 +223,14 @@ func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
 		{"APPLICATION/JSON", "null", CreditUncertain},
 		{"application/json", "", CreditRejected},
 		{"text/plain", "too many requests", CreditRejected},
+		{"text/plain; charset=utf-8", "请稍后重试\r\n", CreditRejected},
+		{"application/octet-stream", "plain-looking bytes", CreditUncertain},
+		{"application/octet-stream", `{"error_code":"reset_credit_rejected"}`, CreditUncertain},
+		{"application/problem+json", `{"error_code":"reset_credit_rejected"}`, CreditRejected},
+		{"application/x-protobuf", "\x0a\x1creset_credit_outcome_unknown", CreditUncertain},
+		{"text/plain", "\x1e" + `{"code":"reset_credit_outcome_unknown"}`, CreditUncertain},
+		{"application/json; charset=utf-8; charset=utf-16", "damaged", CreditUncertain},
+		{"", "\x08\x01\x10\x02", CreditUncertain},
 		{"text/plain", "\uFEFF" + `{"code":"reset_credit_outcome_unknown"}`, CreditUncertain},
 		{"text/plain", `{"code":"reset_credit_outcome_unknown"}`, CreditUncertain},
 	} {
@@ -230,6 +238,24 @@ func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
 		_, err := decodeResponse[any](res, http.MethodPost)
 		if err == nil || ClassifyCreditFailure(err) != tc.want {
 			t.Errorf("content type %q body %q: err=%v outcome=%v, want %v", tc.contentType, tc.body, err, ClassifyCreditFailure(err), tc.want)
+		}
+	}
+}
+
+func TestAmbiguousHTTPErrorTypeCannotRejectAPurchase(t *testing.T) {
+	for _, header := range []http.Header{
+		{"Content-Type": {"text/plain", "application/json"}},
+		{"Content-Type": {"application/json", "text/plain"}},
+		nil,
+	} {
+		body := `{"error_code":"reset_credit_rejected"}`
+		if header == nil {
+			body = "\x01\x02\x04"
+		}
+		res := &http.Response{StatusCode: 409, Header: header, Body: io.NopCloser(strings.NewReader(body))}
+		_, err := decodeResponse[any](res, http.MethodPost)
+		if err == nil || ClassifyCreditFailure(err) != CreditUncertain {
+			t.Errorf("header=%v err=%v", header, err)
 		}
 	}
 }
