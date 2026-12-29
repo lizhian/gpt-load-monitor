@@ -67,7 +67,10 @@ export function metricCeiling(metric, series) {
     for (const point of points) peak = Math.max(peak, point ?? 0);
   }
   const minimumStep = metric === "cost" ? 0.0001 : 1;
-  const step = 10 ** Math.floor(Math.log10(Math.max(peak / 4, minimumStep)));
+  // Decimal parsing is consistent across JS engines. Some implementations
+  // round 10 ** -4 down, making an exact $0.0004 peak need a second step.
+  const exponent = Math.floor(Math.log10(Math.max(peak / 4, minimumStep)));
+  const step = Number(`1e${exponent}`);
   return 4 * step * Math.max(1, Math.ceil(peak / (4 * step)));
 }
 

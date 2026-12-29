@@ -51,3 +51,11 @@ test("bucket widths fall back to median spacing and only complete intervals set 
   assert.equal(project().isDay, false);
   assert.equal(getAccessKeyDisplayName({ name: "  " }), "未命名 AccessKey");
 });
+
+test("an exact decimal peak does not expand the cost axis by another tick", () => {
+  const ceiling = peak => metricCeiling("cost", [{ points: [peak] }]);
+  assert.equal(ceiling(0.0004), 0.0004);
+  assert.equal(ceiling(0.000400001), 0.0008);
+  assert.equal(ceiling(0.0008), 0.0008);
+  assert.equal(ceiling(0.004), 0.004);
+});
