@@ -4,6 +4,7 @@ import { formatLocalDateTime, formatLocalShortTime } from "./time.js";
 import { bindPolicyForm, detectionInput } from "./policy-form.js";
 
 /** @import * as Wire from "../contract" */
+/** @import { Parsed } from "./api.js" */
 /** @import { DashboardData } from "./dashboard-data.js" */
 /** @typedef {(protocol: string) => string} ProtocolLabel */
 
@@ -79,7 +80,7 @@ function renderCandidates(candidates = []) {
   });
 }
 
-/** @param {Wire.ModelDetectStatus} md @param {ProtocolLabel} protocolLabel */
+/** @param {Parsed<Wire.ModelDetectStatus>} md @param {ProtocolLabel} protocolLabel */
 function renderLatest(md, protocolLabel) {
   const { latest, config } = md;
   const empty = byId("model-detect-empty");
@@ -108,7 +109,7 @@ function renderLatest(md, protocolLabel) {
   byId("model-detect-latest-samples").textContent = sampleText(latest);
 }
 
-/** @param {Wire.ModelDetectStatus} md */
+/** @param {Parsed<Wire.ModelDetectStatus>} md */
 function scheduleStatus(md) {
   if (md.running) return { label: "检测中…", tone: "cool", text: "本轮检测运行中…" };
   if (md.next_run_at_ms) {
@@ -120,7 +121,7 @@ function scheduleStatus(md) {
   return { label: "未启用", tone: "neutral", text: "定时检测未开启" };
 }
 
-/** @param {Wire.ModelDetectStatus} md @param {ProtocolLabel} protocolLabel */
+/** @param {Parsed<Wire.ModelDetectStatus>} md @param {ProtocolLabel} protocolLabel */
 function renderHistory(md, protocolLabel) {
   const history = md.history ?? [];
   const body = byId("model-detect-history-tbody", "tbody");
@@ -153,7 +154,7 @@ function renderHistory(md, protocolLabel) {
   }
 }
 
-/** @param {Wire.ModelDetectStatus | null} md @param {boolean} loading */
+/** @param {Parsed<Wire.ModelDetectStatus> | null} md @param {boolean} loading */
 function renderStatus(md, loading) {
   const badge = byId("model-detect-status-badge");
   byId("section-model-detect").setAttribute("aria-busy", String(loading && !md));
@@ -198,7 +199,7 @@ export function createDetection(dashboard) {
   let triggering = false;
   /** @type {string | null} */
   let runError = null;
-  /** @type {Wire.ModelDetectStatus | null} */
+  /** @type {Parsed<Wire.ModelDetectStatus> | null} */
   let lastRendered = null;
   /** @type {number | null} */
   let timer = null;

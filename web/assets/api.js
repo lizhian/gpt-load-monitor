@@ -1,5 +1,17 @@
 /** @import * as Wire from "../contract" */
 
+// Go sends int64 IDs as JSON numbers. The reviver can still read their
+// exact decimal spelling after Number has rounded the last digits.
+/** @template T @typedef {{[K in keyof T]: K extends "id" | `${string}_id` ? T[K] | string : Parsed<T[K]>}} Parsed */
+
+/** @param {string} key @param {unknown} value @param {{source?: string}} [context] */
+function preserveID(key, value, context) {
+  if (typeof value === "number" && !Number.isSafeInteger(value) && (key === "id" || key.endsWith("_id"))) {
+    return context?.source ?? value;
+  }
+  return value;
+}
+
 // Only the same-origin dashboard API is reachable from the browser.
 /**
  * @template {object} T
@@ -27,8 +39,11 @@ async function request(path, failure, { method = "GET", input, signal, priority,
     const problem = await response.json().catch(() => null);
     throw new Error(problem?.error || `${failure}（HTTP ${response.status}）`);
   }
-  const body = await response.json();
+  const text = await response.text();
   signal?.throwIfAborted();
+  // Go emits int64 fields as decimal literals. Below 16 digits every
+  // integer is exact, so avoid visiting every point in large reports.
+  const body = JSON.parse(text, /:\s*-?\d{16}/.test(text) ? preserveID : undefined);
   const expected = field ? body?.[field] : body;
   if (!expected || typeof expected !== "object" || Array.isArray(expected)) {
     throw new Error("监控接口返回格式无效");
@@ -36,7 +51,7 @@ async function request(path, failure, { method = "GET", input, signal, priority,
   return body;
 }
 
-/** @param {string} range @param {AbortSignal} signal @returns {Promise<Wire.DashboardResponse>} */
+/** @param {string} range @param {AbortSignal} signal @returns {Promise<Parsed<Wire.DashboardResponse>>} */
 export function dashboard(range, signal) {
   return request(`/api/dashboard?range=${encodeURIComponent(range)}`, "监控接口返回异常状态", { signal });
 }
@@ -59,17 +74,17 @@ export function saveResetPolicy(input) {
   });
 }
 
-/** @returns {Promise<Wire.ModelDetectStatus>} */
+/** @returns {Promise<Parsed<Wire.ModelDetectStatus>>} */
 export function modelDetect() {
   return request("/api/model-detect", "模型检测状态暂时无法更新");
 }
 
-/** @param {Wire.ModelDetectConfigInput} input @returns {Promise<Wire.ModelDetectResponse>} */
+/** @param {Wire.ModelDetectConfigInput} input @returns {Promise<Parsed<Wire.ModelDetectResponse>>} */
 export function saveDetection(input) {
   return request("/api/model-detect/config", "保存模型检测配置失败", { method: "PUT", input, field: "model_detect" });
 }
 
-/** @returns {Promise<Wire.ModelDetectResponse>} */
+/** @returns {Promise<Parsed<Wire.ModelDetectResponse>>} */
 export function runDetection() {
   return request("/api/model-detect/run", "触发模型检测失败", { method: "POST", field: "model_detect" });
 }

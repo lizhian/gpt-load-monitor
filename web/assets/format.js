@@ -1,3 +1,8 @@
+/** @param {string | number} id */
+export function hasExactID(id) {
+  return typeof id === "string" || Number.isSafeInteger(id);
+}
+
 /** @param {string} locale @param {Intl.NumberFormatOptions} [options] */
 function numberFormatter(locale, options) {
   if (typeof Intl === "undefined" || !Intl.NumberFormat) {

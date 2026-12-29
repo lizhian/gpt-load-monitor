@@ -4,7 +4,8 @@ import {
 
 /** @import * as Wire from "../contract" */
 /** @import { Preset } from "./time.js" */
-/** @typedef {Wire.AccessKeyRow & {stale?: boolean}} KeyRow */
+/** @import { Parsed } from "./api.js" */
+/** @typedef {Parsed<Wire.AccessKeyRow> & {stale?: boolean}} KeyRow */
 /** @typedef {Omit<Wire.AccessKeyData, "items"> & {items: KeyRow[] | null}} KeyData */
 /** @typedef {{startMs: number, endMs: number | null}} TimeBucket */
 /** @typedef {{read: (point: Wire.AccessKeyUsagePoint) => number | null, format: (value: number) => string}} Metric */
@@ -123,7 +124,7 @@ export function accessKeyTrend(data, range, metric, previous, paletteSize) {
       name: getAccessKeyDisplayName(item),
       deleted: Boolean(item.deleted),
       pointsByStart,
-      colorIndex: item.id % paletteSize,
+      colorIndex: Number(BigInt(item.id) % BigInt(paletteSize)),
     });
   }
 

@@ -1,9 +1,10 @@
 import { byId, createEl, setAlert } from "./dom.js";
-import { formatInt, formatPercent, toFiniteNum } from "./format.js";
+import { formatInt, formatPercent, hasExactID, toFiniteNum } from "./format.js";
 import { formatDurationSeconds, formatLocalDateTime } from "./time.js";
 import { sectionError, sectionMeta } from "./section.js";
 
 /** @import * as Wire from "../contract" */
+/** @import { Parsed } from "./api.js" */
 /** @import { DashboardData } from "./dashboard-data.js" */
 /** @import { Section } from "./section.js" */
 
@@ -29,7 +30,7 @@ export function renderHealth({ health, concurrency, isLoading }) {
   renderGroups(health);
 }
 
-/** @param {Wire.Health | null} data */
+/** @param {Parsed<Wire.Health> | null} data */
 function renderSummary(data) {
   const counts = data?.counts;
   const total = toFiniteNum(counts?.credentials);
@@ -65,7 +66,7 @@ function renderConcurrency({ data, error }) {
   }
 }
 
-/** @param {Section<Wire.Health>} section */
+/** @param {Section<Parsed<Wire.Health>>} section */
 function renderGroups({ data, error }) {
   const groups = data?.groups ?? [];
   const body = byId("health-groups-body", "tbody");
@@ -81,7 +82,7 @@ function renderGroups({ data, error }) {
   for (const grp of groups) {
     const gCounts = grp.counts;
     const enabled = Boolean(grp.enabled);
-    const nameText = grp.name ? String(grp.name) : (grp.id != null ? `分组 #${grp.id}` : "未命名分组");
+    const nameText = grp.name ? String(grp.name) : (hasExactID(grp.id) ? `分组 #${grp.id}` : "未命名分组");
 
     const tr = createEl("tr", null, [
       createEl("th", { attrs: { scope: "row" }, className: "col-sticky" }, [

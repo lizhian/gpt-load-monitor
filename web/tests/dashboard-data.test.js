@@ -248,3 +248,39 @@ test("failed key readings reuse only the table metrics, never the old identity",
   const fresh = { id: 3, name: "renamed", request_count: 0 };
   assert.deepEqual(await update(fresh), fresh);
 });
+
+test("adjacent int64 keys retain their own readings across refreshes", async t => {
+  const app = new DashboardData();
+  const first = "9007199254740992", second = "9007199254740993";
+  let items;
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    `{"access_keys":{"data":{"items":[${items}]}},"health":{"data":{"version":"ok"}}}`
+  ));
+  items = `{"id":${first},"name":"A","request_count":12},{"id":${second},"name":"B","request_count":75}`;
+  await app.refresh(dayRange);
+  items = `{"id":${second},"name":"B","error":"offline"},{"id":${first},"name":"A","error":"offline"}`;
+  await app.refresh(dayRange);
+  const rows = app.period(dayRange).accessKeys.data.items;
+  assert.deepEqual(rows.map(row => [String(row.id), row.request_count, row.stale]), [
+    [second, 75, true], [first, 12, true],
+  ]);
+  assert.equal(app.health.data.version, "ok");
+});
+
+test("without JSON source context only an unsafe key section falls back", async t => {
+  const app = new DashboardData();
+  const parse = JSON.parse;
+  t.mock.method(JSON, "parse", (raw, revive) => parse(raw, revive && ((k, v) => revive(k, v))));
+  let body = JSON.stringify(snapshot(12));
+  t.mock.method(globalThis, "fetch", async () => new Response(body));
+  await app.refresh(dayRange);
+  const previous = app.period(dayRange).accessKeys.data;
+  assert.ok(previous);
+  body = JSON.stringify(snapshot(75)).replace('"id":3', '"id":9223372036854775807');
+  await app.refresh(dayRange);
+  const group = app.period(dayRange).accessKeys;
+  assert.equal(group.data, previous);
+  assert.match(group.error, /浏览器/);
+  assert.equal(app.health.data.version, 75);
+  assert.equal(app.globalError, null);
+});

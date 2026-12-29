@@ -83,3 +83,13 @@ test("series, labels and inspection share one selected range and time window", (
   const missing = project({ items: [] });
   assert.deepEqual([missing.fromMs, missing.toMs], [null, null]);
 });
+
+test("the full int64 value determines an unnamed key label and its color", () => {
+  const id = "9223372036854775807";
+  const { series } = accessKeyTrend({
+    items: [{ id, name: "", series: [{ bucket_start_ms: 0, request_count: 1 }] }],
+  }, { hours: 24 }, "requests", new Map(), 12);
+  assert.equal(series[0].name, "AccessKey #" + id);
+  assert.equal(series[0].keyId, id);
+  assert.equal(series[0].colorIndex, 7);
+});

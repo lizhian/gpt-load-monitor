@@ -1,4 +1,5 @@
 import * as api from "./api.js";
+import { hasExactID } from "./format.js";
 import { emptySection, receiveSection } from "./section.js";
 import { calendarUsageStart } from "./time.js";
 
@@ -23,10 +24,16 @@ function rangedSection(previous, payload, period, nowMs) {
   return receiveSection(previous, payload, nowMs);
 }
 
-/** @param {Section<KeyData>} previous @param {Wire.DashboardResponse["access_keys"]} payload @param {PeriodData} period @param {number} nowMs */
+/** @param {Section<KeyData>} previous @param {api.Parsed<Wire.DashboardResponse["access_keys"]>} payload @param {PeriodData} period @param {number} nowMs */
 function accessKeys(previous, payload, period, nowMs) {
   const next = rangedSection(previous, payload, period, nowMs);
-  if (next.error || !next.data?.items?.some(row => row.error)) return next;
+  if (next.error || !next.data?.items) return next;
+  // Older engines lack JSON.parse's source context. A rounded ID must
+  // never select another key's cached reading or chart visibility.
+  if (next.data.items.some(row => !hasExactID(row.id))) {
+    return { ...previous, error: "当前浏览器无法精确读取 AccessKey ID，请更新浏览器。" };
+  }
+  if (!next.data.items.some(row => row.error)) return next;
   const cached = new Map((previous.data?.items || []).map(row => [row.id, row]));
   const items = next.data.items.map(row => {
     if (!row.error) return row;
@@ -43,11 +50,11 @@ function accessKeys(previous, payload, period, nowMs) {
 // Per-tab server state. Reads are ordered at dispatch, writes at acknowledgement.
 // A late dashboard can still refresh unrelated sections after a policy save.
 export class DashboardData {
-  /** @type {Section<Wire.Health>} */
+  /** @type {Section<api.Parsed<Wire.Health>>} */
   health = emptySection();
   /** @type {Section<Wire.Concurrency>} */
   concurrency = emptySection();
-  /** @type {Section<Wire.QuotaData>} */
+  /** @type {Section<api.Parsed<Wire.QuotaData>>} */
   quota = emptySection();
   /** @type {Wire.WeightAdjustStatus | null} */
   weightAdjust = null;
@@ -57,7 +64,7 @@ export class DashboardData {
   fastSyncError = null;
   /** @type {string | null} */
   resetSyncError = null;
-  /** @type {Wire.ModelDetectStatus | null} */
+  /** @type {api.Parsed<Wire.ModelDetectStatus> | null} */
   modelDetect = null;
   /** @type {number | null} */
   lastSyncMs = null;
@@ -117,7 +124,7 @@ export class DashboardData {
     return true;
   }
 
-  /** @param {Wire.DashboardResponse} body @param {number} revision @param {number} now */
+  /** @param {api.Parsed<Wire.DashboardResponse>} body @param {number} revision @param {number} now */
   #updateQuota(body, revision, now) {
     const next = receiveSection(this.quota, body.quota, now);
     if (revision > this.#fastSaved) {
@@ -162,7 +169,7 @@ export class DashboardData {
     this.resetSyncError = body.sync_error || null;
   }
 
-  /** @param {Wire.ModelDetectStatus | undefined} status @param {number} revision */
+  /** @param {api.Parsed<Wire.ModelDetectStatus> | undefined} status @param {number} revision */
   #updateDetection(status, revision) {
     if (revision < this.#detectionUpdated) return false;
     this.#detectionUpdated = revision;

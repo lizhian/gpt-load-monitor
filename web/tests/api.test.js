@@ -82,3 +82,19 @@ test("expired sessions return to login, but an abandoned request cannot redirect
   await assert.rejects(api.modelDetect(), /请重新登录/);
   assert.deepEqual(assign.mock.calls[0].arguments, ["/"]);
 });
+
+test("preserve int64 identity fields without changing safe IDs or measurements", async t => {
+  const raw = `{
+    "health":{"data":{"groups":[{"id":9007199254740991},{"id":9223372036854775807}]}},
+    "quota":{"data":{"items":[{"credential":{"credential_id":9007199254740993}}]}},
+    "model_detect":{"access_key_id":9007199254740995,"config":{"model_id":"9007199254740995"}},
+    "usage":{"data":{"summary":{"total_tokens":9007199254740992}}}
+  }`;
+  t.mock.method(globalThis, "fetch", async () => new Response(raw));
+  const report = await api.dashboard("today", new AbortController().signal);
+  assert.deepEqual(report.health.data.groups.map(group => group.id), [Number.MAX_SAFE_INTEGER, "9223372036854775807"]);
+  assert.equal(report.quota.data.items[0].credential.credential_id, "9007199254740993");
+  assert.equal(report.model_detect.access_key_id, "9007199254740995");
+  assert.equal(report.model_detect.config.model_id, "9007199254740995");
+  assert.equal(typeof report.usage.data.summary.total_tokens, "number");
+});

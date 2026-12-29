@@ -1,11 +1,12 @@
 import { byId, createEl, setAlert } from "./dom.js";
 import {
-  formatInt, formatPercent, formatRawUnitValue, formatSafeLevelPercent, formatUsdFixed2, toFiniteNum,
+  formatInt, formatPercent, formatRawUnitValue, formatSafeLevelPercent, formatUsdFixed2, hasExactID, toFiniteNum,
 } from "./format.js";
 import { formatLocalDateTime, formatResetCountdown, formatWindowDuration } from "./time.js";
 import { sectionError, sectionMeta } from "./section.js";
 
 /** @import * as Wire from "../contract" */
+/** @import { Parsed } from "./api.js" */
 /** @import { DashboardData } from "./dashboard-data.js" */
 
 /** @param {string} status */
@@ -25,7 +26,7 @@ function mapStatusBadge(status) {
   return { text: raw, tone: "neutral" };
 }
 
-/** @param {Wire.DisplayCredential} cred */
+/** @param {Parsed<Wire.DisplayCredential>} cred */
 function formatCredentialWeight(cred) {
   const wMin = toFiniteNum(cred.weight_min);
   const wMax = toFiniteNum(cred.weight_max);
@@ -63,13 +64,13 @@ export function renderQuota({ quota, weightAdjust, isLoading }) {
   for (const item of items) list.append(buildAccount(item, data.observed_at_ms, now));
 }
 
-/** @param {Wire.Account} item @param {number} observedAtMs @param {number} nowMs */
+/** @param {Parsed<Wire.Account>} item @param {number} observedAtMs @param {number} nowMs */
 function buildAccount(item, observedAtMs, nowMs) {
   const cred = item.credential;
   const obs = cred.observation;
   const snap = obs?.snapshot;
   const windows = snap?.quota_windows ?? [];
-  const accountName = cred.display_name || `#${cred.credential_id ?? "—"}`;
+  const accountName = cred.display_name || `#${hasExactID(cred.credential_id) ? cred.credential_id : "—"}`;
   const channelName = item.channel_name || "未命名渠道";
   const planName = snap?.plan_summary?.name || "未识别套餐";
   const statusBadge = mapStatusBadge(cred.effective_status);

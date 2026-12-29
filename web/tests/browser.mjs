@@ -367,3 +367,37 @@ test("model IDs use Unicode code points and never silently truncate the draft", 
   assert.equal(await input.inputValue(), model + "x");
   assert.equal(extraWrites, 0);
 });
+
+test("large AccessKey IDs keep separate labels, curves and cached counts", async t => {
+  const page = await openDashboard(t, false);
+  const first = "9007199254740992", second = "9007199254740993";
+  let partial = false;
+  await page.route("**/api/dashboard?*", async route => {
+    const response = await route.fetch();
+    const report = await response.json();
+    const data = report.access_keys.data;
+    const base = data.items.find(row => row.id === 1);
+    data.items = [
+      partial ? { id: "key-a", name: "", error: "offline" } : { ...base, id: "key-a", name: "", request_count: 12 },
+      { ...base, id: "key-b", name: "", request_count: 75 },
+    ];
+    // Insert the original JSON integer literals without passing them through Number.
+    const body = JSON.stringify(report).replace('"key-a"', first).replace('"key-b"', second);
+    await route.fulfill({ response, body });
+  });
+  await page.locator("#refresh-btn").click();
+  for (const id of [first, second]) {
+    const legend = page.locator(`[data-trend-key-id="${id}"]`);
+    await legend.waitFor();
+    assert.equal(await legend.count(), 1);
+    assert.ok((await legend.innerText()).includes(id));
+  }
+  partial = true;
+  await page.locator("#refresh-btn").click();
+  const stale = page.locator("#access-keys-body tr").filter({ hasText: "上次数据" });
+  await stale.waitFor();
+  assert.ok((await stale.innerText()).includes(first));
+  assert.equal(await stale.locator("td").nth(2).innerText(), "12");
+  assert.equal(await page.locator(`[data-trend-key-id="${first}"]`).count(), 0);
+  assert.equal(await page.locator(`[data-trend-key-id="${second}"]`).count(), 1);
+});
