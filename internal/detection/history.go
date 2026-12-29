@@ -2,6 +2,7 @@ package detection
 
 import (
 	"strings"
+	"time"
 )
 
 type Candidate struct {
@@ -121,4 +122,19 @@ func (history History) WithRecord(rec Record) History {
 	next[0] = rec
 	copy(next[1:], history[:n])
 	return next
+}
+
+// LastRunAt resumes older records that only included the start time.
+func (history History) LastRunAt() time.Time {
+	if len(history) == 0 {
+		return time.Time{}
+	}
+	ms := history[0].FinishedAt
+	if ms == 0 {
+		ms = history[0].StartedAt
+	}
+	if ms <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
 }

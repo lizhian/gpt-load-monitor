@@ -132,6 +132,15 @@ func scoredResult(model, name string, prob float64) detection.Result {
 	}
 }
 
+func runManualDetection(t *testing.T, runner *modelDetectRunner, ctx context.Context) {
+	t.Helper()
+	runner.SetBaseContext(ctx)
+	if _, err := runner.StartManualRun(); err != nil {
+		t.Fatal(err)
+	}
+	runner.Wait()
+}
+
 func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	fake := newFakeAccessKeyUpstream()
 	srv := fake.server(t)
@@ -164,10 +173,7 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 		t.Fatalf("SaveConfig: %v", err)
 	}
 
-	if !runner.tryClaimRun() {
-		t.Fatal("failed to claim run")
-	}
-	runner.executeRun(context.Background(), "manual", runner.store.Snapshot().Config)
+	runManualDetection(t, runner, context.Background())
 
 	if seenKey != "sk-gl-secret-plaintext-10" {
 		t.Fatalf("probe saw key %q, want revealed plaintext", seenKey)
@@ -215,10 +221,7 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 		cancel()
 		return detection.Result{}, "", ctx.Err()
 	}
-	if !runner.tryClaimRun() {
-		t.Fatal("failed to claim run")
-	}
-	runner.executeRun(probeCtx, "manual", runner.store.Snapshot().Config)
+	runManualDetection(t, runner, probeCtx)
 	if !slices.Equal(fake.actions, []string{"list", "update:active", "reveal", "update:disabled"}) {
 		t.Fatalf("actions after probe error = %v", fake.actions)
 	}
@@ -232,10 +235,7 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	runner.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 		return scoredResult("claude-opus-4-6", "Claude Opus 4.6", 0.9), "2026-12-14", nil
 	}
-	if !runner.tryClaimRun() {
-		t.Fatal("failed to claim run")
-	}
-	runner.executeRun(context.Background(), "manual", runner.store.Snapshot().Config)
+	runManualDetection(t, runner, context.Background())
 	disableCalls := 0
 	for _, a := range fake.actions {
 		if a == "update:disabled" {
@@ -346,10 +346,7 @@ func TestModelDetectSchedule(t *testing.T) {
 		}
 		close(release)
 
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) && runner.Status().Running {
-			time.Sleep(10 * time.Millisecond)
-		}
+		runner.Wait()
 		if runner.Status().Running || runs.Load() != 1 {
 			t.Fatalf("expected 1 completed run, running=%v runs=%d", runner.Status().Running, runs.Load())
 		}
@@ -641,12 +638,10 @@ func TestDetectDisablesKeyAfterAmbiguousActivation(t *testing.T) {
 	}))
 	loader := testStores(t).modelDetect
 	runner := newModelDetectRunner(client, config{autoWeightEnabled: true}, loader, time.Now)
-	cfg := detection.DefaultConfig()
-	cfg.ModelID = "test"
-	if !runner.tryClaimRun() {
-		t.Fatal("claim")
+	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: strPtr("test")}); err != nil {
+		t.Fatal(err)
 	}
-	runner.executeRun(t.Context(), "manual", cfg)
+	runManualDetection(t, runner, t.Context())
 	if active || runner.Status().AccessKeyStatus != "disabled" || runner.Status().Error == "" {
 		t.Fatal("uncertain activation must be followed by explicit cleanup and an error report")
 	}
@@ -664,20 +659,14 @@ func TestDetectProbeErrorsCannotPersistPlaintext(t *testing.T) {
 	runner.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
 		return detection.Result{}, "", fmt.Errorf("failed for Bearer %s", req.APIKey)
 	}
-	if !runner.tryClaimRun() {
-		t.Fatal("claim")
-	}
-	runner.executeRun(t.Context(), "manual", runner.store.Snapshot().Config)
+	runManualDetection(t, runner, t.Context())
 	if runner.Status().Error == "" {
 		t.Fatal("probe failure not reported")
 	}
 	runner.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
 		return scoredResult(req.APIKey, req.APIKey, .9), req.APIKey, nil
 	}
-	if !runner.tryClaimRun() {
-		t.Fatal("claim")
-	}
-	runner.executeRun(t.Context(), "manual", runner.store.Snapshot().Config)
+	runManualDetection(t, runner, t.Context())
 	raw, err := os.ReadFile(cfg.configFile)
 	if err != nil {
 		t.Fatal(err)

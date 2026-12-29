@@ -8,7 +8,6 @@ import (
 	"log"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"gpt-load-monitor/internal/detection"
@@ -50,12 +49,13 @@ type modelDetectRunner struct {
 
 	mu          sync.Mutex
 	baseCtx     context.Context
-	running     bool
+	active      chan struct{}
+	lastRunAt   time.Time
 	nextRunAt   time.Time
 	statusError string
 	bankBuiltAt string
 	notifyCh    chan struct{}
-	seq         atomic.Int64
+	seq         int64
 }
 
 func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStore, now func() time.Time) *modelDetectRunner {
@@ -66,7 +66,7 @@ func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStor
 	if len(snap.History) > 0 {
 		lastErr = snap.History[0].Failure()
 	}
-	return &modelDetectRunner{
+	runner := &modelDetectRunner{
 		key:         newDetectionKey(up, store),
 		endpointURL: cfg.modelDetectEndpointURL,
 		store:       store,
@@ -76,14 +76,15 @@ func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStor
 		baseCtx:     context.Background(),
 		statusError: lastErr,
 		notifyCh:    make(chan struct{}, 1),
+		lastRunAt:   snap.History.LastRunAt(),
 	}
+	runner.reschedule(snap.Config, false)
+	return runner
 }
 
 func (r *modelDetectRunner) SetBaseContext(ctx context.Context) {
 	r.mu.Lock()
-	if ctx != nil {
-		r.baseCtx = ctx
-	}
+	r.baseCtx = ctx
 	r.mu.Unlock()
 }
 
@@ -95,18 +96,18 @@ func (r *modelDetectRunner) notify() {
 }
 
 func (r *modelDetectRunner) Status() modelDetectStatus {
-	snap := r.store.Snapshot()
 	r.mu.Lock()
-	running := r.running
-	nextRunAt := r.nextRunAt
+	defer r.mu.Unlock()
+	return r.statusLocked()
+}
+
+func (r *modelDetectRunner) statusLocked() modelDetectStatus {
+	snap := r.store.Snapshot()
 	keyStatus, keyErr := r.key.status()
-	statusErr := r.statusError
-	bankBuiltAt := r.bankBuiltAt
-	r.mu.Unlock()
 
 	var nextMS int64
-	if !nextRunAt.IsZero() && snap.Config.Enabled {
-		nextMS = nextRunAt.UnixMilli()
+	if !r.nextRunAt.IsZero() {
+		nextMS = r.nextRunAt.UnixMilli()
 	}
 	var latest *detection.Record
 	if len(snap.History) > 0 {
@@ -117,7 +118,7 @@ func (r *modelDetectRunner) Status() modelDetectStatus {
 		Config:          snap.Config,
 		EndpointURL:     r.endpointURL,
 		Writable:        r.writable,
-		Running:         running,
+		Running:         r.active != nil,
 		AccessKeyName:   modelDetectAccessKeyName,
 		AccessKeyID:     snap.AccessKeyID,
 		AccessKeyStatus: keyStatus,
@@ -125,116 +126,116 @@ func (r *modelDetectRunner) Status() modelDetectStatus {
 		NextRunAt:       nextMS,
 		Latest:          latest,
 		History:         snap.History,
-		Error:           statusErr,
+		Error:           r.statusError,
 		KeyError:        keyErr,
-		BankBuiltAt:     bankBuiltAt,
+		BankBuiltAt:     r.bankBuiltAt,
+	}
+}
+
+// reschedule runs under mu (or during construction). Startup resumes an
+// overdue run. A settings save alone never initiates an immediate probe.
+func (r *modelDetectRunner) reschedule(cfg detection.Config, saved bool) {
+	r.nextRunAt = time.Time{}
+	if !r.writable || !cfg.Enabled || r.active != nil {
+		return
+	}
+	now := r.now()
+	interval := time.Duration(cfg.IntervalMinutes) * time.Minute
+	r.nextRunAt = detection.NextTime(now, r.lastRunAt, interval)
+	if saved && !r.nextRunAt.After(now) {
+		r.nextRunAt = detection.NextTime(now, now, interval)
 	}
 }
 
 func (r *modelDetectRunner) SaveConfig(input modelDetectConfigInput) (modelDetectStatus, error) {
-	if _, err := r.store.SaveConfig(input); err != nil {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cfg, err := r.store.SaveConfig(input)
+	if err != nil {
 		return modelDetectStatus{}, err
 	}
+	r.reschedule(cfg, true)
 	r.notify()
-	return r.Status(), nil
+	return r.statusLocked(), nil
 }
 
 func (r *modelDetectRunner) StartManualRun() (modelDetectStatus, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	cfg := r.store.Config()
 	if cfg.ModelID == "" {
 		return modelDetectStatus{}, errModelDetectModelRequired
 	}
-	r.mu.Lock()
-	if r.running {
-		r.mu.Unlock()
+	if r.active != nil {
 		return modelDetectStatus{}, errModelDetectRunning
 	}
-	r.running = true
-	baseCtx := r.baseCtx
-	r.mu.Unlock()
+	if err := r.baseCtx.Err(); err != nil {
+		return modelDetectStatus{}, err
+	}
+	r.launchLocked(r.baseCtx, "manual", cfg)
+	return r.statusLocked(), nil
+}
 
-	go r.executeRun(baseCtx, "manual", cfg)
-	return r.Status(), nil
+// Manual and scheduled runs atomically claim the same execution slot.
+func (r *modelDetectRunner) launchLocked(ctx context.Context, trigger string, cfg detection.Config) {
+	r.active = make(chan struct{})
+	r.nextRunAt = time.Time{}
+	r.seq++
+	go r.executeRun(ctx, trigger, cfg)
+}
+
+// Wait includes independent key cleanup and the history commit.
+func (r *modelDetectRunner) Wait() {
+	r.mu.Lock()
+	done := r.active
+	r.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 }
 
 func (r *modelDetectRunner) Start(ctx context.Context) {
 	r.SetBaseContext(ctx)
+	defer r.Wait()
 	r.key.ensureDisabled(ctx)
-	for {
-		snap := r.store.Snapshot()
-		if !snap.Config.Enabled {
-			r.mu.Lock()
-			r.nextRunAt = time.Time{}
-			r.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return
-			case <-r.notifyCh:
-				continue
-			}
-		}
-		var lastRun time.Time
-		if len(snap.History) > 0 {
-			ts := snap.History[0].FinishedAt
-			if ts == 0 {
-				ts = snap.History[0].StartedAt
-			}
-			if ts > 0 {
-				lastRun = time.UnixMilli(ts)
-			}
-		}
-		interval := time.Duration(snap.Config.IntervalMinutes) * time.Minute
-		next := detection.NextTime(r.now(), lastRun, interval)
+	for ctx.Err() == nil {
+		// A timer is only a wakeup. Check the current schedule under the
+		// same lock as saves and manual starts before claiming a due run.
 		r.mu.Lock()
-		r.nextRunAt = next
+		now := r.now()
+		if !r.nextRunAt.IsZero() && !r.nextRunAt.After(now) {
+			cfg := r.store.Config()
+			if detection.InWindow(now) {
+				r.launchLocked(ctx, "scheduled", cfg)
+			} else {
+				r.reschedule(cfg, false)
+			}
+		}
+		next := r.nextRunAt
 		r.mu.Unlock()
 
-		wait := next.Sub(r.now())
-		if wait <= 0 {
-			if ctx.Err() != nil {
-				return
-			}
-			if detection.InWindow(r.now()) && r.tryClaimRun() {
-				r.executeRun(ctx, "scheduled", snap.Config)
-				continue
-			}
-			wait = time.Second
+		var timer *time.Timer
+		var wake <-chan time.Time
+		if !next.IsZero() {
+			timer = time.NewTimer(next.Sub(r.now()))
+			wake = timer.C
 		}
-		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			return
 		case <-r.notifyCh:
+		case <-wake:
+		}
+		if timer != nil {
 			timer.Stop()
-			continue
-		case <-timer.C:
-			latest := r.store.Config()
-			if !latest.Enabled {
-				continue
-			}
-			if detection.InWindow(r.now()) && r.tryClaimRun() {
-				r.executeRun(ctx, "scheduled", latest)
-			}
 		}
 	}
-}
-
-func (r *modelDetectRunner) tryClaimRun() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.running {
-		return false
-	}
-	r.running = true
-	return true
 }
 
 func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg detection.Config) {
 	started := r.now()
 	api := detection.ResolveProtocol(cfg.Protocol, cfg.ModelID)
 	rec := detection.Record{
-		ID:        fmt.Sprintf("%d-%d", started.UnixMilli(), r.seq.Add(1)),
+		ID:        fmt.Sprintf("%d-%d", started.UnixMilli(), r.seq),
 		Trigger:   trigger,
 		ModelID:   cfg.ModelID,
 		Protocol:  api,
@@ -243,25 +244,7 @@ func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg 
 	}
 	var builtAt string
 
-	defer func() {
-		finished := r.now()
-		rec.FinishedAt = finished.UnixMilli()
-		rec.DurationMS = max(finished.Sub(started).Milliseconds(), int64(0))
-		saved, err := r.store.AppendRecord(rec)
-		if err != nil {
-			log.Printf("GPT-Load model detect save history: %v", err)
-		} else {
-			rec = saved
-		}
-		r.mu.Lock()
-		r.statusError = rec.Failure()
-		if builtAt != "" {
-			r.bankBuiltAt = builtAt
-		}
-		r.running = false
-		r.mu.Unlock()
-		r.notify()
-	}()
+	defer func() { r.finish(rec, started, builtAt) }()
 
 	err := r.key.withKey(ctx, cfg.ModelID, func(plaintext string) {
 		result, bank, err := r.probe(ctx, detection.Request{BaseURL: r.endpointURL, APIKey: plaintext, Model: cfg.ModelID, API: api})
@@ -276,4 +259,26 @@ func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg 
 	if err != nil {
 		rec.Error = err.Error()
 	}
+}
+
+func (r *modelDetectRunner) finish(rec detection.Record, started time.Time, builtAt string) {
+	finished := r.now()
+	rec.FinishedAt = finished.UnixMilli()
+	rec.DurationMS = max(finished.Sub(started).Milliseconds(), int64(0))
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statusError = rec.Failure()
+	if _, err := r.store.AppendRecord(rec); err != nil {
+		log.Printf("GPT-Load model detect save history: %v", err)
+		r.statusError = "检测历史保存失败，请检查存储目录权限。"
+	}
+	if builtAt != "" {
+		r.bankBuiltAt = builtAt
+	}
+	// Even if the file is unavailable, respect the interval in this process.
+	r.lastRunAt = finished
+	close(r.active)
+	r.active = nil
+	r.reschedule(r.store.Config(), false)
+	r.notify()
 }

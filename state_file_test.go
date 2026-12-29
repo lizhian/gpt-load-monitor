@@ -66,10 +66,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("modelDetect.SaveConfig: %v", err)
 	}
-	if !app1.modelDetect.tryClaimRun() {
-		t.Fatal("failed to claim model detect run")
-	}
-	app1.modelDetect.executeRun(context.Background(), "manual", app1.modelDetect.store.Snapshot().Config)
+	runManualDetection(t, app1.modelDetect, context.Background())
 
 	// Only config.json should exist in dir.
 	entries, err := os.ReadDir(dir)
