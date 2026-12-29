@@ -102,9 +102,14 @@ export function createAccessKeyTrend() {
     byId("access-keys-trend-selected-metric").textContent = label;
     byId("access-keys-trend-details-summary").textContent = `查看${label}分桶明细`;
     byId("access-keys-trend-table-caption").textContent = `AccessKey ${label}分桶明细`;
-    live.textContent = "";
+    announce("");
     render(current);
   });
+
+  /** @param {string} message */
+  function announce(message) {
+    if (live.textContent !== message) live.textContent = message;
+  }
 
   function visibleSeriesForChart() {
     return model.series.filter((s) => !chart.hiddenKeyIds.has(s.keyId));
@@ -125,7 +130,7 @@ export function createAccessKeyTrend() {
     ) : -1;
     if (chart.focusedIndex < 0) {
       chart.interactionSource = null;
-      live.textContent = "";
+      announce("");
     }
 
     const winLabelEl = byId("access-keys-trend-window-label");
@@ -139,7 +144,8 @@ export function createAccessKeyTrend() {
     }
 
     renderLegend();
-    draw(false);
+    // A refresh can change values without moving the selected bucket.
+    draw(chart.focusedIndex >= 0);
     renderTable();
   }
 
@@ -225,7 +231,7 @@ export function createAccessKeyTrend() {
 
     if (visibleSeries.length === 0) {
       inspectEl.textContent = ALL_HIDDEN;
-      if (announceLive) live.textContent = ALL_HIDDEN;
+      if (announceLive) announce(ALL_HIDDEN);
       return;
     }
 
@@ -262,15 +268,13 @@ export function createAccessKeyTrend() {
       inspectEl.appendChild(createEl("span", { className: "ak-inspect-time measured", text: span }));
       inspectEl.appendChild(createEl("span", { className: "ak-inspect-list" }, itemNodes));
 
-      if (announceLive) {
-        live.textContent = `${label} ${span}：${liveParts.join("，")}`;
-      }
+      if (announceLive) announce(`${label} ${span}：${liveParts.join("，")}`);
       return;
     }
 
     const summary = `共 ${model.buckets.length} 个时间分桶，显示 ${visibleSeries.length}/${model.series.length} 条曲线`;
     inspectEl.textContent = `${summary}（悬停、轻点或聚焦图表按左右方向键查看明细）。`;
-    if (announceLive) live.textContent = summary;
+    if (announceLive) announce(summary);
   }
 
   /** @param {boolean} announceLive */
@@ -279,7 +283,7 @@ export function createAccessKeyTrend() {
     const emptyEl = byId("access-keys-trend-empty");
 
     const visibleSeries = visibleSeriesForChart();
-    updateInspect(visibleSeries, Boolean(announceLive));
+    updateInspect(visibleSeries, announceLive);
 
     canvas.hidden = !visibleSeries.length || !model.buckets.length;
     emptyEl.hidden = !canvas.hidden;
@@ -543,7 +547,7 @@ export function createAccessKeyTrend() {
     if (chart.interactionSource === "keyboard" && chart.focusedIndex !== -1) {
       chart.focusedIndex = -1;
       chart.interactionSource = null;
-      live.textContent = "";
+      announce("");
       draw(false);
     }
   });

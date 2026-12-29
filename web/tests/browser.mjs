@@ -258,3 +258,32 @@ test("a deleted key keeps its current identity when statistics fall back", async
   assert.doesNotMatch(text, /First <sample>/);
   assert.equal(await page.locator("#access-keys-trend-legend button").count(), 1);
 });
+
+test("a focused bucket announces changed values once across automatic refreshes", async t => {
+  const page = await openDashboard(t, false);
+  const canvas = page.locator("#access-keys-trend-canvas");
+  const live = page.locator("#access-keys-trend-live");
+  await page.locator("[data-metric=requests]").click();
+  await canvas.press("Home");
+  assert.match(await live.textContent(), /First <sample> 15/);
+  await page.route("**/api/dashboard?*", async route => {
+    const response = await route.fetch();
+    const report = await response.json();
+    report.access_keys.data.items.find(row => row.id === 1).series[0].request_count = 127;
+    await route.fulfill({ response, json: report });
+  });
+  await live.evaluate(el => {
+    el.dataset.changes = "0";
+    new MutationObserver(() => { el.dataset.changes = String(Number(el.dataset.changes) + 1); })
+      .observe(el, { childList: true, characterData: true, subtree: true });
+  });
+  for (let i = 0; i < 2; i++) {
+    // A programmatic refresh preserves keyboard focus like the timer.
+    await page.locator("#refresh-btn").evaluate(btn => btn.click());
+    await page.waitForFunction(() => !document.querySelector("#refresh-btn").disabled);
+    assert.equal(await canvas.evaluate(el => el === document.activeElement), true);
+    assert.match(await page.locator("#access-keys-trend-inspect").innerText(), /127/);
+    assert.match(await live.textContent(), /First <sample> 127/);
+    assert.equal(await live.getAttribute("data-changes"), "1");
+  }
+});
