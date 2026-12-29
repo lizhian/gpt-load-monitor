@@ -596,6 +596,8 @@ func TestMissingPathCannotBecomeAnAliasOnFirstWrite(t *testing.T) {
 func TestStorageNamesRespectUnicodeEquivalence(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"café", "cafe\u0301"},
+		{"j\u030c", "J\u030c"}, // only the lowercase form composes in NFC
+		{"i\u0307", "I\u0307"}, // only the uppercase form composes in NFC
 		{"Straße", "STRASSE"},
 		{"İ", "i\u0307"},
 		{"ﬃ", "ffi"},
