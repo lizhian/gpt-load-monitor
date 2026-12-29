@@ -113,25 +113,39 @@ func request[T any](ctx context.Context, c *Client, method, path string, write w
 		return zero, err
 	}
 	defer response.Body.Close()
+	return decodeResponse[T](response, method)
+}
+
+var errInvalidResponse = errors.New("invalid management API response")
+
+func decodeResponse[T any](response *http.Response, method string) (T, error) {
+	const maxBytes = 4 << 20
+	var zero T
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
+	if err != nil || len(raw) > maxBytes {
+		return zero, errInvalidResponse
+	}
+	// Some proxies return a plain HTTP error (notably 429). A damaged
+	// JSON reply, however, may have lost a business code that overrides
+	// the status. Never confirm or reject a write from a partial document.
+	body := bytes.TrimSpace(raw)
+	if response.StatusCode != http.StatusOK && (len(body) == 0 || body[0] != '{' && body[0] != '[') {
+		return zero, &apiError{status: response.StatusCode}
+	}
 	var envelope struct {
-		Code      any    `json:"code"`
-		ErrorCode string `json:"error_code"`
-		Message   string `json:"message"`
-		Data      *T     `json:"data"`
+		Code      json.RawMessage `json:"code"`
+		ErrorCode string          `json:"error_code"`
+		Message   string          `json:"message"`
+		Data      *T              `json:"data"`
 	}
-	// Observe one byte past the budget to distinguish a bounded document
-	// from a valid prefix of a larger response.
-	limited := &io.LimitedReader{R: response.Body, N: (4 << 20) + 1}
-	decoder := json.NewDecoder(limited)
-	decoder.UseNumber()
-	err = decoder.Decode(&envelope)
-	if response.StatusCode == http.StatusOK {
-		if err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || limited.N == 0 {
-			return zero, errors.New("invalid management API response")
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return zero, errInvalidResponse
+	}
+	if response.StatusCode != http.StatusOK || string(envelope.Code) != "0" || envelope.ErrorCode != "" {
+		var code string
+		if len(envelope.Code) > 0 && envelope.Code[0] == '"' {
+			_ = json.Unmarshal(envelope.Code, &code)
 		}
-	}
-	if response.StatusCode != http.StatusOK || envelope.Code != json.Number("0") || envelope.ErrorCode != "" {
-		code, _ := envelope.Code.(string)
 		return zero, &apiError{
 			status: response.StatusCode, code: code, errorCode: envelope.ErrorCode, message: envelope.Message,
 		}

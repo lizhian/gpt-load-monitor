@@ -150,3 +150,30 @@ func TestDamagedCreditAcknowledgementIsUncertain(t *testing.T) {
 		t.Fatalf("damaged acknowledgement cannot confirm success or allow a new attempt: %v", err)
 	}
 }
+
+type brokenResponse struct{ io.Reader }
+
+func (b brokenResponse) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+func TestUnreliableRejectionCannotAuthorizeFreshCreditAttempt(t *testing.T) {
+	for name, body := range map[string]io.Reader{
+		"interrupted": brokenResponse{strings.NewReader(`{"code":"reset_credit_rejected"}`)},
+		"oversized":   strings.NewReader(`{"code":"reset_credit_rejected"}` + strings.Repeat(" ", 4<<20)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New("https://upstream.test", "admin", transportFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(body)}, nil
+			}))
+			err := c.ConsumeResetCredit(t.Context(), 1, 2, "pending")
+			if err == nil || ClassifyCreditFailure(err) != CreditUncertain {
+				t.Fatalf("failure=%v, want uncertain", err)
+			}
+		})
+	}
+}
