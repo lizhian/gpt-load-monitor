@@ -25,6 +25,22 @@
 退出 → 取消请求与后台任务 → 并行等待 HTTP 关闭、任务退出及检测收尾
 ```
 
+## 生产包依赖
+
+Go 编译器检查导入环，[边界测试](../architecture_test.go) 检查直接依赖、适配器与环境读取。根包负责装配、调度、持久化和 HTTP。包间允许的直接依赖如下。
+
+```text
+internal/period        → 无内部依赖
+internal/usage         → period
+internal/subscription  → period, usage
+internal/fastmode      → subscription
+internal/detection     → period
+internal/gptload       → period, subscription, usage
+internal/fingerprint   → detection, Dubias SDK
+```
+
+前端由 [dashboard.js](../web/assets/dashboard.js) 组装。[模块测试](../web/tests/architecture.test.js) 从入口遍历全部导入，检查可达性、环、浏览器副作用和静态控件引用。用量、健康、额度与 AccessKey 各自渲染只读快照。策略与模型检测通过 DashboardData 的保存操作提交修改。
+
 ## 所有权与契约
 
 | 改动入口 | 唯一所有者与有效期 | 不变量 |

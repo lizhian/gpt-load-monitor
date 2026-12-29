@@ -25,7 +25,7 @@ func (a *app) handler(serviceCtx context.Context) http.Handler {
 	mux.HandleFunc("GET /{$}", a.viewer.index)
 	mux.HandleFunc("POST /login", a.viewer.login)
 	mux.HandleFunc("POST /logout", a.viewer.logout)
-	api := func(pattern string, handler http.HandlerFunc) {
+	for pattern, handler := range a.apiRoutes(serviceCtx) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !a.viewer.authenticated(r) {
 				writeError(w, http.StatusUnauthorized, "请重新登录。")
@@ -38,21 +38,28 @@ func (a *app) handler(serviceCtx context.Context) http.Handler {
 			handler(w, r)
 		})
 	}
-	api("GET /api/dashboard", a.dashboard)
-	api("GET /api/model-cache-rates", a.modelCacheRates)
-	api("PUT /api/fast-mode", policyHandler(a.subscriptions.UpdateFastMode))
-	api("PUT /api/reset-credit-policy", policyHandler(a.resetCredits.Update))
-	api("GET /api/model-detect", a.getModelDetect)
-	api("PUT /api/model-detect/config", policyHandler(a.updateModelDetectConfig))
-	// Accepted jobs outlive the HTTP response, but stop with the service.
-	api("POST /api/model-detect/run", func(w http.ResponseWriter, _ *http.Request) {
-		a.runModelDetect(serviceCtx, w)
-	})
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return securityHeaders(http.NewCrossOriginProtection().Handler(mux))
+}
+
+// Register all dashboard API operations here. The HTTP boundary and the
+// access matrix tests each traverse this table, including future routes.
+func (a *app) apiRoutes(serviceCtx context.Context) map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
+		"GET /api/dashboard":           a.dashboard,
+		"GET /api/model-cache-rates":   a.modelCacheRates,
+		"PUT /api/fast-mode":           policyHandler(a.subscriptions.UpdateFastMode),
+		"PUT /api/reset-credit-policy": policyHandler(a.resetCredits.Update),
+		"GET /api/model-detect":        a.getModelDetect,
+		"PUT /api/model-detect/config": policyHandler(a.updateModelDetectConfig),
+		// Accepted jobs outlive the HTTP response, but stop with the service.
+		"POST /api/model-detect/run": func(w http.ResponseWriter, _ *http.Request) {
+			a.runModelDetect(serviceCtx, w)
+		},
+	}
 }
 
 func securityHeaders(next http.Handler) http.Handler {

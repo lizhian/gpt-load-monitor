@@ -37,51 +37,57 @@ func loginCookie(t *testing.T, h http.Handler, password string) *http.Cookie {
 
 func TestAPIAccess(t *testing.T) {
 	cfg := config{baseURL: "https://upstream.test", password: "viewer", sessionKey: strings.Repeat("k", 32)}
-	readOnly := testApp(t, cfg, time.Now).handler(t.Context())
+	app := testApp(t, cfg, time.Now)
+	readOnly := app.handler(t.Context())
 	cfg.autoWeightEnabled = true
 	writable := testApp(t, cfg, time.Now).handler(t.Context())
 	cookie := loginCookie(t, readOnly, cfg.password)
-	for _, route := range []struct{ method, path string }{
-		{"GET", "/api/dashboard"}, {"GET", "/api/model-cache-rates"}, {"GET", "/api/model-detect"},
-		{"PUT", "/api/fast-mode"}, {"PUT", "/api/reset-credit-policy"}, {"PUT", "/api/model-detect/config"}, {"POST", "/api/model-detect/run"},
-	} {
-		t.Run(route.method+route.path, func(t *testing.T) {
-			check := func(h http.Handler, auth, crossSite bool, body string, want int) {
-				t.Helper()
-				req := httptest.NewRequest(route.method, route.path, strings.NewReader(body))
-				if auth {
-					req.AddCookie(cookie)
+	check := func(t *testing.T, h http.Handler, method, path string, auth, crossSite bool, body string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if auth {
+			req.AddCookie(cookie)
+		}
+		if crossSite {
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Security-Policy") == "" {
+			t.Fatalf("status=%d, want %d, headers=%v", w.Code, want, w.Header())
+		}
+		if !crossSite {
+			var problem struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil || problem.Error == "" {
+				t.Fatalf("invalid error response: %s", w.Body)
+			}
+		}
+	}
+
+	for pattern := range app.apiRoutes(t.Context()) {
+		method, path, _ := strings.Cut(pattern, " ")
+		methods := []string{method}
+		if method == "GET" {
+			methods = append(methods, "HEAD")
+		}
+		for _, method := range methods {
+			t.Run(method+path, func(t *testing.T) {
+				check(t, readOnly, method, path, false, false, "", 401)
+				check(t, writable, method, path, false, false, "", 401)
+				if method == "GET" || method == "HEAD" {
+					return
 				}
-				if crossSite {
-					req.Header.Set("Sec-Fetch-Site", "cross-site")
-				}
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, req)
-				if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Security-Policy") == "" {
-					t.Fatalf("status=%d, want %d, headers=%v", w.Code, want, w.Header())
-				}
-				if !crossSite {
-					var problem struct {
-						Error string `json:"error"`
+				check(t, readOnly, method, path, true, false, "invalid", 403)
+				check(t, writable, method, path, true, true, "", 403)
+				if method == "PUT" {
+					for _, body := range []string{`{"unexpected":1}`, `{} {}`, `{}` + strings.Repeat(" ", 4096)} {
+						check(t, writable, method, path, true, false, body, 400)
 					}
-					if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil || problem.Error == "" {
-						t.Fatalf("invalid error response: %s", w.Body)
-					}
 				}
-			}
-			check(readOnly, false, false, "", 401)
-			check(writable, false, false, "", 401)
-			if route.method == "GET" {
-				return
-			}
-			check(readOnly, true, false, "invalid", 403)
-			check(writable, true, true, "", 403)
-			if route.method == "PUT" {
-				for _, body := range []string{`{"unexpected":1}`, `{} {}`, `{}` + strings.Repeat(" ", 4096)} {
-					check(writable, true, false, body, 400)
-				}
-			}
-		})
+			})
+		}
 	}
 }
 
