@@ -8,9 +8,9 @@ test("aligns missing, zero, unpriced and deleted keys without plotting stale fal
       { bucket_start_ms: 20, estimated_cost_nano_usd: "5" },
       { bucket_start_ms: 0, bucket_end_ms: 10, estimated_cost_nano_usd: "0" },
     ] },
-    { id: 2, deleted: true, series: [{ bucket_start_ms: 10, pricing_incomplete: true }] },
-    { id: 3, stale: true, series: [{ bucket_start_ms: 30, estimated_cost_nano_usd: "2" }] },
-    { id: 4, series: [{ bucket_start_ms: 40, total_tokens: 12 }] },
+    { id: 2, name: "", deleted: true, series: [{ bucket_start_ms: 10, pricing_incomplete: true }] },
+    { id: 3, name: "", stale: true, series: [{ bucket_start_ms: 30, estimated_cost_nano_usd: "2" }] },
+    { id: 4, name: "", series: [{ bucket_start_ms: 40, total_tokens: 12 }] },
   ];
   const model = accessKeyTrend({ items }, { hours: 6 }, "cost", new Map(), 12);
   assert.equal(model.bucketWidthMs, 10);
@@ -30,7 +30,7 @@ test("aligns missing, zero, unpriced and deleted keys without plotting stale fal
 test("colors are stable across reordering, resolving collisions without mutating earlier state", () => {
   const ids = [1, 4, 7];
   const build = (ids, colors) => accessKeyTrend({
-    items: ids.map(id => ({ id, series: [{ bucket_start_ms: 0, request_count: id }] })),
+    items: ids.map(id => ({ id, name: "", series: [{ bucket_start_ms: 0, request_count: id }] })),
   }, { hours: 24 }, "requests", colors, 3);
   const first = build(ids, new Map());
   assert.deepEqual(first.series.map(s => s.colorIndex), [1, 2, 0]);
@@ -44,12 +44,12 @@ test("colors are stable across reordering, resolving collisions without mutating
 test("bucket widths fall back to median spacing and only complete intervals set daily labels", () => {
   const hour = 3600000;
   const series = [0, 1, 25, 49].map(h => ({ bucket_start_ms: hour * h, total_tokens: 0 }));
-  const project = () => accessKeyTrend({ items: [{ id: 2, series }] }, { hours: 168 }, "tokens", new Map(), 12);
+  const project = () => accessKeyTrend({ items: [{ id: 2, name: "", series }] }, { hours: 168 }, "tokens", new Map(), 12);
   assert.equal(project().bucketWidthMs, 24 * hour);
   assert.equal(project().isDay, true);
   series[0].bucket_end_ms = hour;
   assert.equal(project().isDay, false);
-  assert.equal(getAccessKeyDisplayName({ name: "  " }), "未命名 AccessKey");
+  assert.equal(getAccessKeyDisplayName({ id: 42, name: "  " }), "AccessKey #42");
 });
 
 test("an exact decimal peak does not expand the cost axis by another tick", () => {
@@ -61,7 +61,7 @@ test("an exact decimal peak does not expand the cost axis by another tick", () =
 });
 
 test("an isolated point uses monthly labels only for a long range without bucket width", () => {
-  const items = [{ id: 1, series: [{ bucket_start_ms: 0, request_count: 1 }] }];
+  const items = [{ id: 1, name: "", series: [{ bucket_start_ms: 0, request_count: 1 }] }];
   const trend = hours => accessKeyTrend({ items }, { hours }, "requests", new Map(), 12);
   assert.equal(trend(7 * 24).isDay, false);
   assert.equal(trend(30 * 24).isDay, true);
@@ -69,7 +69,7 @@ test("an isolated point uses monthly labels only for a long range without bucket
 
 test("series, labels and inspection share one selected range and time window", () => {
   const range = { hours: 6 };
-  const items = [{ id: 1, series: [
+  const items = [{ id: 1, name: "", series: [
     { bucket_start_ms: 40, request_count: 2 },
     { bucket_start_ms: 10, bucket_end_ms: 20, request_count: 0 },
   ] }];

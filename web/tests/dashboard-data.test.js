@@ -226,3 +226,25 @@ test("a late response without optional task status preserves the current weight 
   assert.deepEqual(app.weightAdjust, { enabled: true, last_run_at_ms: 1, fast_mode_error: "" });
   assert.equal(app.health.data.version, 2);
 });
+
+test("failed key readings reuse only the table metrics, never the old identity", async t => {
+  const queue = requests(t);
+  const app = new DashboardData();
+  async function update(row) {
+    const done = app.refresh(dayRange);
+    const body = snapshot(10);
+    body.access_keys.data.items = [row, { id: 4, name: "other", request_count: 7 }];
+    queue.shift().send(body);
+    await done;
+    return app.period(dayRange).accessKeys.data.items[0];
+  }
+  await update({ id: 3, name: "original", request_count: 5, series: [{ bucket_start_ms: 0, request_count: 5 }] });
+  assert.deepEqual(await update({ id: 3, name: "", deleted: true, error: "failed" }), {
+    id: 3, name: "", deleted: true, error: "failed", stale: true, request_count: 5,
+  });
+  assert.deepEqual(await update({ id: 3, name: "restored", error: "again" }), {
+    id: 3, name: "restored", error: "again", stale: true, request_count: 5,
+  });
+  const fresh = { id: 3, name: "renamed", request_count: 0 };
+  assert.deepEqual(await update(fresh), fresh);
+});

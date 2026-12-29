@@ -19,24 +19,7 @@ const metrics = {
 
 /** @param {KeyRow} item */
 export function getAccessKeyDisplayName(item) {
-  const rawName = item && item.name != null ? String(item.name).trim() : "";
-  if (rawName) return rawName;
-  if (item?.id != null) return `AccessKey #${item.id}`;
-  return "未命名 AccessKey";
-}
-
-/** @param {string} id @param {number} paletteSize */
-function preferredColor(id, paletteSize) {
-  const num = toFiniteNum(id);
-  if (num !== null) {
-    return Math.abs(Math.trunc(num)) % paletteSize;
-  }
-  const str = String(id == null ? "" : id);
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = ((hash * 31) + str.charCodeAt(i)) >>> 0;
-  }
-  return hash % paletteSize;
+  return item.name.trim() || `AccessKey #${item.id}`;
 }
 
 /**
@@ -58,7 +41,7 @@ function assignAccessKeyColors(rows, previous, paletteSize) {
     }
   }
   for (const row of pending) {
-    let color = preferredColor(row.keyId, paletteSize);
+    let color = row.colorIndex;
     while (assigned.size < paletteSize && assigned.has(color)) {
       color = (color + 1) % paletteSize;
     }
@@ -135,15 +118,12 @@ export function accessKeyTrend(data, range, metric, previous, paletteSize) {
       }
     }
 
-    const name = getAccessKeyDisplayName(item);
-    const hasId = item.id != null;
-    const keyId = hasId ? String(item.id) : name;
     eligibleRows.push({
-      keyId,
-      name,
+      keyId: String(item.id),
+      name: getAccessKeyDisplayName(item),
       deleted: Boolean(item.deleted),
       pointsByStart,
-      colorIndex: -1,
+      colorIndex: item.id % paletteSize,
     });
   }
 

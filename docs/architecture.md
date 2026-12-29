@@ -58,7 +58,7 @@ internal/fingerprint   → detection, Dubias SDK
 | 页面 | `page.go` 将公开默认值与边界传给 `web/index.html`，登录模板和 `web/assets/` 随 Go 二进制嵌入 | `api.js` 统一处理七个同源接口。浏览器端接口类型由 `web_contract_test.go` 从 Go 结构生成，使用 `go generate .` 更新。`dom.js` 创建文本节点，`format.js` 管理数值和金额，`time.js` 管理北京日期和分桶。模块受同源 CSP 保护，动态文本用 DOM 文本节点。保留键盘、读屏、触控、缩减动画和时段切换。 |
 | 分区展示 | `section.js` 管理更新时间、观测时间与旧值提示，`quota.js` 和 `health.js` 只读各自快照 | 观测过期不重算上游额度。周窗口标签只影响显示，不能用作自动用卡的依据。 |
 | 趋势图 | `chart.js` 绘制画布和网格，`usage-trend.js` 计算请求分桶和明细 | 缩放上限为 2 倍。键盘可覆盖静止指针的悬停状态。读屏数据、检查文字与图形使用相同分桶。 |
-| AccessKey 展示 | `access-key-data.js` 只做序列和指标投影，`access-key-trend.js` 持有图例、颜色、触控和键盘状态，`access-keys.js` 管理排序表格 | 以分桶起点对齐曲线，断点和零分开，回退行只进表格。按表头 aria-sort 和原始纳美元排序。 |
+| AccessKey 展示 | `access-key-data.js` 只做序列和指标投影，`access-key-trend.js` 持有图例、颜色、触控和键盘状态，`access-keys.js` 管理排序表格 | 以分桶起点对齐曲线，断点和零分开，回退行只进表格。按表头 aria-sort 和原始纳美元排序。单行失败仅复用上次表格数值，名称和删除状态由新行决定。 |
 | 页面入口 | `dashboard.js` 组装模块、控制刷新与 URL 时段，`usage.js` 汇总展示用量和模型路由，`cost.js` 持有两处费用偏好 | 新鲜的额度比例适用于所有时段。切换人民币只更新相对费用，不替换表格、图表。 |
 | 浏览器状态 | 每个标签页的 `DashboardData` 管理服务器状态和按时段缓存。`policy-form.js` 管理控件草稿，`strategies.js` 和 `model-detect.js` 负责各自的表单、反馈与交互 | 仅费用偏好进 localStorage。URL 保存时段，分区失败保留旧数据并提示。 |
 

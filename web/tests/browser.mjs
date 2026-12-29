@@ -239,3 +239,22 @@ test("time controls, cache lookups and bucket counts agree for every preset", as
   await page.goForward();
   await page.waitForFunction(() => document.querySelectorAll("#usage-buckets-body tr").length === 7);
 });
+
+test("a deleted key keeps its current identity when statistics fall back", async t => {
+  const page = await openDashboard(t, false);
+  await page.route("**/api/dashboard?*", async route => {
+    const response = await route.fetch();
+    const report = await response.json();
+    report.access_keys.data.items = report.access_keys.data.items.map(row => row.id === 1
+      ? { id: 1, name: "", deleted: true, error: "用量暂时无法更新" } : row);
+    await route.fulfill({ response, json: report });
+  });
+  await page.locator("#refresh-btn").click();
+  const key = page.locator("#access-keys-body tr").filter({ hasText: "上次数据" });
+  await key.waitFor();
+  const text = await key.innerText();
+  assert.match(text, /已删除/);
+  assert.match(text, /AccessKey #1/);
+  assert.doesNotMatch(text, /First <sample>/);
+  assert.equal(await page.locator("#access-keys-trend-legend button").count(), 1);
+});

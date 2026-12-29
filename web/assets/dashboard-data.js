@@ -31,7 +31,11 @@ function accessKeys(previous, payload, period, nowMs) {
   const items = next.data.items.map(row => {
     if (!row.error) return row;
     const prior = cached.get(row.id);
-    return prior?.request_count != null ? { ...prior, error: row.error, stale: true } : row;
+    if (prior?.request_count == null) return row;
+    // The new options list owns identity, even when deleted is omitted.
+    // Only table metrics can fall back. Never plot an old time series.
+    const { id, name, deleted, series, ...metrics } = prior;
+    return { ...metrics, ...row, stale: true };
   });
   return { ...next, data: { ...next.data, items } };
 }
