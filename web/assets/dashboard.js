@@ -1,18 +1,19 @@
 import { DashboardData } from "./dashboard-data.js";
 import { byId, clearChildren, createEl, setAlert } from "./dom.js";
 import {
-  formatAccessKeyTokens, formatAmount, formatCompactInt, formatInt, formatPercent, formatRawUnitValue,
-  formatSafeLevelPercent, formatTokensPerRequest, formatUsdFixed2, formatUsdFromNano, parseNanoUsd,
-  toFiniteNum,
+  formatAccessKeyTokens, formatAmount, formatCompactInt, formatInt, formatPercent,
+  formatTokensPerRequest, formatUsdFromNano, parseNanoUsd, toFiniteNum,
 } from "./format.js";
 import {
-  formatBucketAxisLabel, formatBucketSpan, formatBucketWidthLabel, formatDurationSeconds,
-  formatGranularityLabel, formatLocalDateTime, formatLocalShortTime, formatResetCountdown,
-  formatWindowDuration, isDayGranularity,
+  formatBucketAxisLabel, formatBucketSpan, formatBucketWidthLabel, formatGranularityLabel,
+  formatLocalDateTime, formatLocalShortTime, isDayGranularity,
 } from "./time.js";
+import { sectionError, sectionMeta } from "./section.js";
 import { createStrategies } from "./strategies.js";
 import { createDetection } from "./model-detect.js";
 import { createRankings } from "./rankings.js";
+import { renderHealth } from "./health.js";
+import { renderQuota, tickCountdowns } from "./quota.js";
 
 const rangeOptions = [...document.querySelectorAll("#topbar-range-select option")];
 const RANGE_LABELS = new Map(rangeOptions.map(option => [option.value, option.textContent]));
@@ -86,22 +87,6 @@ function costCell(usd, sortValue, fallback = "暂无") {
 
 function rangeLabel(range) {
   return RANGE_LABELS.get(range) || RANGE_LABELS.get(DEFAULT_RANGE);
-}
-
-function mapStatusBadge(status) {
-  const raw = status == null ? "" : String(status).trim();
-  const key = raw.toLowerCase();
-  if (!key) return { text: "未知状态", tone: "neutral" };
-  if (key === "available" || key === "active" || key === "enabled" || key === "ok" || key === "healthy") {
-    return { text: "可用", tone: "ok" };
-  }
-  if (key === "cooldown" || key === "model_cooldown" || key === "rate_limited" || key === "limited") {
-    return { text: "冷却中", tone: "warn" };
-  }
-  if (key === "blacklisted" || key === "disabled" || key === "invalid" || key === "error" || key === "exhausted") {
-    return { text: key === "blacklisted" ? "已拉黑" : key === "exhausted" ? "已耗尽" : "异常", tone: "bad" };
-  }
-  return { text: raw, tone: "neutral" };
 }
 
 /* ------------------------------------------------------------------------
@@ -210,27 +195,8 @@ function renderAccessKeysSection() {
     sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !akState.data));
   }
 
-  updateRangeControls();
-
-  if (metaEl) {
-    const parts = [];
-    if (akState.updatedAtMs) {
-      parts.push(`更新 ${formatLocalDateTime(akState.updatedAtMs)}`);
-    }
-    if (akState.data && toFiniteNum(akState.data.observed_at_ms)) {
-      parts.push(`上游观测 ${formatLocalDateTime(akState.data.observed_at_ms)}`);
-    }
-    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (dashboard.isLoading ? "加载中…" : "暂无更新时间");
-  }
-
-  setAlert(
-    byId("access-keys-error"),
-    akState.error
-      ? akState.data
-        ? `${rangeLabel(activeRange)} AccessKey 统计获取失败：${akState.error}（当前保留该范围上次成功数据）`
-        : `${rangeLabel(activeRange)} AccessKey 统计获取失败：${akState.error}`
-      : null
-  );
+  metaEl.textContent = sectionMeta(akState, dashboard.isLoading);
+  setAlert(byId("access-keys-error"), sectionError(`${rangeLabel(activeRange)} AccessKey 统计`, akState, true));
 
   const data = akState.data;
   const items = data && Array.isArray(data.items) ? data.items : [];
@@ -364,197 +330,6 @@ function setAccessKeySort(button) {
     `按${button.textContent.trim()}${direction === "ascending" ? "升序" : "降序"}排列，共 ${count} 项。`;
 }
 
-function renderHealthSection() {
-  const sectionEl = byId("section-health");
-  const healthState = dashboard.health;
-  const concState = dashboard.concurrency;
-
-  if (sectionEl) {
-    sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !healthState.data && !concState.data));
-  }
-
-  // Reachability badge
-  const badgeEl = byId("health-reachability");
-  if (badgeEl) {
-    if (healthState.error) {
-      badgeEl.textContent = healthState.data ? "异常（缓存）" : "不可达";
-      badgeEl.className = healthState.data ? "badge badge--warn" : "badge badge--bad";
-    } else if (healthState.data) {
-      badgeEl.textContent = "服务可达";
-      badgeEl.className = "badge badge--ok";
-    } else if (dashboard.isLoading) {
-      badgeEl.textContent = "检查中";
-      badgeEl.className = "badge badge--neutral";
-    } else {
-      badgeEl.textContent = "未知";
-      badgeEl.className = "badge badge--neutral";
-    }
-  }
-
-  // Section timestamp meta
-  const metaEl = byId("health-meta");
-  if (metaEl) {
-    const parts = [];
-    if (healthState.updatedAtMs) {
-      parts.push(`健康更新 ${formatLocalDateTime(healthState.updatedAtMs)}`);
-    }
-    if (healthState.data && toFiniteNum(healthState.data.observed_at_ms)) {
-      parts.push(`上游观测 ${formatLocalDateTime(healthState.data.observed_at_ms)}`);
-    }
-    if (concState.updatedAtMs && concState.updatedAtMs !== healthState.updatedAtMs) {
-      parts.push(`并发更新 ${formatLocalDateTime(concState.updatedAtMs)}`);
-    }
-    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (dashboard.isLoading ? "加载中…" : "暂无更新时间");
-  }
-
-  // Errors (preserve last successful data visible underneath)
-  setAlert(
-    byId("health-error"),
-    healthState.error
-      ? healthState.data
-        ? `服务健康获取失败：${healthState.error}（当前保留上次成功数据）`
-        : `服务健康获取失败：${healthState.error}`
-      : null
-  );
-  setAlert(
-    byId("concurrency-error"),
-    concState.error
-      ? concState.data
-        ? `并发状态获取失败：${concState.error}（当前保留上次成功数据）`
-        : `并发状态获取失败：${concState.error}`
-      : null
-  );
-
-  // Health summary metrics
-  const hData = healthState.data;
-  const versionEl = byId("health-version");
-  const uptimeEl = byId("health-uptime");
-  const availEl = byId("health-available");
-  const totalCredsEl = byId("health-total-creds");
-  const degradedEl = byId("health-degraded");
-  const degradedDetailEl = byId("health-degraded-detail");
-
-  if (hData) {
-    if (versionEl) versionEl.textContent = hData.version ? String(hData.version) : "未知版本";
-    if (uptimeEl) uptimeEl.textContent = `运行时间 ${formatDurationSeconds(hData.uptime_seconds)}`;
-
-    const counts = hData.counts || {};
-    const total = toFiniteNum(counts.credentials);
-    const available = toFiniteNum(counts.available);
-    const cooldown = toFiniteNum(counts.cooldown);
-    const blacklisted = toFiniteNum(counts.blacklisted);
-
-    if (availEl) {
-      availEl.textContent = total !== null && available !== null
-        ? `${formatInt(available)} / ${formatInt(total)}`
-        : formatInt(available);
-    }
-    if (totalCredsEl) {
-      totalCredsEl.textContent = total !== null ? `总凭证 ${formatInt(total)}` : "总凭证 —";
-    }
-
-    const degradedSum = (cooldown || 0) + (blacklisted || 0);
-    if (degradedEl) {
-      degradedEl.textContent = cooldown === null && blacklisted === null ? "—" : formatInt(degradedSum);
-    }
-    if (degradedDetailEl) {
-      degradedDetailEl.textContent = `冷却 ${formatInt(cooldown)} / 拉黑 ${formatInt(blacklisted)}`;
-    }
-  } else {
-    if (versionEl) versionEl.textContent = "—";
-    if (uptimeEl) uptimeEl.textContent = "运行时间 —";
-    if (availEl) availEl.textContent = "—";
-    if (totalCredsEl) totalCredsEl.textContent = "总凭证 —";
-    if (degradedEl) degradedEl.textContent = "—";
-    if (degradedDetailEl) degradedDetailEl.textContent = "冷却 — / 拉黑 —";
-  }
-
-  // Concurrency tile
-  const cData = concState.data;
-  const concReadingEl = byId("concurrency-reading");
-  const concSubEl = byId("concurrency-sub");
-  if (cData) {
-    const current = toFiniteNum(cData.current);
-    const limit = toFiniteNum(cData.limit);
-    const unlimited = limit !== null && limit <= 0;
-    if (concReadingEl) {
-      concReadingEl.textContent = unlimited
-        ? `${formatInt(current)} / 无限制`
-        : `${formatInt(current)} / ${formatInt(limit)}`;
-    }
-    if (concSubEl) {
-      if (unlimited) {
-        concSubEl.textContent = "并发上限未限制";
-      } else if (current !== null && limit !== null && limit > 0) {
-        concSubEl.textContent = `占用率 ${formatPercent(current / limit)}`;
-      } else {
-        concSubEl.textContent = "实时并发计数";
-      }
-    }
-  } else {
-    if (concReadingEl) concReadingEl.textContent = "—";
-    if (concSubEl) concSubEl.textContent = concState.error ? "并发暂不可用" : "等待并发数据";
-  }
-
-  // Groups table
-  const groups = hData && Array.isArray(hData.groups) ? hData.groups : [];
-  const groupsCountEl = byId("health-groups-count");
-  const groupsEmptyEl = byId("health-groups-empty");
-  const groupsScrollEl = byId("health-groups-scroll");
-  const groupsBodyEl = byId("health-groups-body");
-
-  if (groupsCountEl) groupsCountEl.textContent = `${groups.length} 个分组`;
-  clearChildren(groupsBodyEl);
-
-  if (!hData) {
-    if (groupsEmptyEl) {
-      groupsEmptyEl.textContent = healthState.error ? "暂无可用分组状态" : "正在加载分组状态…";
-      groupsEmptyEl.hidden = false;
-    }
-    if (groupsScrollEl) groupsScrollEl.hidden = true;
-    return;
-  }
-
-  if (groups.length === 0) {
-    if (groupsEmptyEl) {
-      groupsEmptyEl.textContent = "暂无分组数据";
-      groupsEmptyEl.hidden = false;
-    }
-    if (groupsScrollEl) groupsScrollEl.hidden = true;
-    return;
-  }
-
-  if (groupsEmptyEl) groupsEmptyEl.hidden = true;
-  if (groupsScrollEl) groupsScrollEl.hidden = false;
-
-  for (const grp of groups) {
-    if (!grp || typeof grp !== "object") continue;
-    const gCounts = grp.counts || {};
-    const enabled = Boolean(grp.enabled);
-    const nameText = grp.name ? String(grp.name) : (grp.id != null ? `分组 #${grp.id}` : "未命名分组");
-
-    const tr = createEl("tr", null, [
-      createEl("th", { attrs: { scope: "row" }, className: "col-sticky" }, [
-        createEl("span", { className: "cell-entity" }, [
-          createEl("span", { className: "cell-entity-name", text: nameText, attrs: { title: nameText } }),
-        ]),
-      ]),
-      createEl("td", null, [
-        createEl("span", {
-          className: enabled ? "badge badge--ok" : "badge badge--neutral",
-          text: enabled ? "启用" : "停用",
-        }),
-      ]),
-      createEl("td", { className: "num", text: formatInt(gCounts.credentials) }),
-      createEl("td", { className: "num text-ok", text: formatInt(gCounts.available) }),
-      createEl("td", { className: "num" + (toFiniteNum(gCounts.cooldown) > 0 ? " text-warn" : ""), text: formatInt(gCounts.cooldown) }),
-      createEl("td", { className: "num" + (toFiniteNum(gCounts.model_cooldown) > 0 ? " text-warn" : ""), text: formatInt(gCounts.model_cooldown) }),
-      createEl("td", { className: "num" + (toFiniteNum(gCounts.blacklisted) > 0 ? " text-bad" : ""), text: formatInt(gCounts.blacklisted) }),
-    ]);
-    groupsBodyEl.appendChild(tr);
-  }
-}
-
 function renderUsageSection() {
   const activeRange = state.range;
   const usageState = dashboard.period(activeRange).usage;
@@ -564,28 +339,8 @@ function renderUsageSection() {
     sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !usageState.data));
   }
 
-  updateRangeControls();
-
-  const metaEl = byId("usage-meta");
-  if (metaEl) {
-    const parts = [];
-    if (usageState.updatedAtMs) {
-      parts.push(`更新 ${formatLocalDateTime(usageState.updatedAtMs)}`);
-    }
-    if (usageState.data && toFiniteNum(usageState.data.observed_at_ms)) {
-      parts.push(`上游观测 ${formatLocalDateTime(usageState.data.observed_at_ms)}`);
-    }
-    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (dashboard.isLoading ? "加载中…" : "暂无更新时间");
-  }
-
-  setAlert(
-    byId("usage-error"),
-    usageState.error
-      ? usageState.data
-        ? `${rangeLabel(activeRange)}用量获取失败：${usageState.error}（当前保留该范围上次成功数据）`
-        : `${rangeLabel(activeRange)}用量获取失败：${usageState.error}`
-      : null
-  );
+  byId("usage-meta").textContent = sectionMeta(usageState, dashboard.isLoading);
+  setAlert(byId("usage-error"), sectionError(`${rangeLabel(activeRange)}用量`, usageState, true));
 
   const data = usageState.data;
   const summary = data && data.summary && typeof data.summary === "object" ? data.summary : null;
@@ -749,333 +504,6 @@ function renderBucketTable(series, range, granularity) {
         createEl("td", { className: "num", text: rateText }),
       ])
     );
-  }
-}
-
-function formatCredentialWeight(cred) {
-  const wMin = toFiniteNum(cred.weight_min);
-  const wMax = toFiniteNum(cred.weight_max);
-  if (wMin !== null && wMax !== null && wMin !== wMax) {
-    return `${formatInt(wMin)}–${formatInt(wMax)}`;
-  }
-  const w = toFiniteNum(cred.weight);
-  return w !== null ? formatInt(w) : "—";
-}
-
-function renderQuotaSection() {
-  const quotaState = dashboard.quota;
-  const sectionEl = byId("section-quota");
-  const countBadgeEl = byId("quota-count-badge");
-  const metaEl = byId("quota-meta");
-  const emptyEl = byId("quota-empty");
-  const listEl = byId("quota-list");
-
-  if (sectionEl) {
-    sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !quotaState.data));
-  }
-
-  setAlert(
-    byId("quota-error"),
-    quotaState.error
-      ? quotaState.data
-        ? `订阅额度获取失败：${quotaState.error}（当前保留上次成功数据）`
-        : `订阅额度获取失败：${quotaState.error}`
-      : null
-  );
-  const wa = dashboard.weightAdjust;
-  setAlert(
-    byId("quota-weight-error"),
-    wa && wa.error ? `自动调权异常：${wa.error}` : null
-  );
-
-  const data = quotaState.data;
-  strategies.render();
-  const items = data && Array.isArray(data.items) ? data.items : [];
-
-  if (countBadgeEl) countBadgeEl.textContent = `${items.length} 项`;
-  if (metaEl) {
-    const parts = [];
-    if (quotaState.updatedAtMs) {
-      parts.push(`更新 ${formatLocalDateTime(quotaState.updatedAtMs)}`);
-    }
-    if (data && toFiniteNum(data.observed_at_ms)) {
-      parts.push(`上游观测 ${formatLocalDateTime(data.observed_at_ms)}`);
-    }
-    if (wa && wa.enabled) {
-      if (toFiniteNum(wa.last_run_at_ms)) {
-        parts.push(`调权 ${formatLocalDateTime(wa.last_run_at_ms)}`);
-      } else {
-        parts.push("自动调权已启用");
-      }
-    }
-    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (dashboard.isLoading ? "加载中…" : "暂无更新时间");
-  }
-
-  clearChildren(listEl);
-
-  if (!data) {
-    if (emptyEl) {
-      emptyEl.textContent = quotaState.error ? "暂无可用订阅额度数据" : "正在加载订阅额度…";
-      emptyEl.hidden = false;
-    }
-    if (listEl) listEl.hidden = true;
-    return;
-  }
-
-  if (items.length === 0) {
-    if (emptyEl) {
-      emptyEl.textContent = "暂无订阅额度记录";
-      emptyEl.hidden = false;
-    }
-    if (listEl) listEl.hidden = true;
-    return;
-  }
-
-  if (emptyEl) emptyEl.hidden = true;
-  if (listEl) listEl.hidden = false;
-
-  const nowMs = Date.now();
-
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-
-    const cred = item.credential && typeof item.credential === "object" ? item.credential : {};
-    const obs = cred.observation && typeof cred.observation === "object" ? cred.observation : {};
-    const snap = obs.snapshot && typeof obs.snapshot === "object" ? obs.snapshot : null;
-    const planSummary = snap && snap.plan_summary && typeof snap.plan_summary === "object" ? snap.plan_summary : null;
-    const windows = snap && Array.isArray(snap.quota_windows) ? snap.quota_windows : [];
-
-    const credId = cred.credential_id != null && cred.credential_id !== "" ? String(cred.credential_id) : "—";
-    const accountName = cred.display_name || `#${credId}`;
-    const channelName = item.channel_name ? String(item.channel_name) : "未命名渠道";
-    const planName = planSummary && planSummary.name ? String(planSummary.name) : "未识别套餐";
-    const statusBadge = mapStatusBadge(cred.effective_status);
-
-    const groupCount = toFiniteNum(item.group_count);
-    const availGroupCount = toFiniteNum(item.available_group_count);
-    const groupRatioText = groupCount !== null
-      ? `${formatInt(availGroupCount)} / ${formatInt(groupCount)}`
-      : "—";
-
-    const obsTimeMs = toFiniteNum(obs.observed_at_ms) || toFiniteNum(data.observed_at_ms);
-
-    const badges = [
-      createEl("span", { className: `badge badge--${statusBadge.tone}`, text: statusBadge.text }),
-    ];
-    if (obs.state && String(obs.state).toLowerCase() !== "ok") {
-      badges.push(createEl("span", { className: "badge badge--neutral", text: `观测：${String(obs.state)}` }));
-    }
-
-    const metaList = createEl("dl", { className: "quota-meta-list" }, [
-      createEl("div", { className: "quota-meta-pair" }, [
-        createEl("dt", { text: "套餐" }),
-        createEl("dd", { text: planName }),
-      ]),
-      createEl("div", { className: "quota-meta-pair" }, [
-        createEl("dt", { text: "可用分组" }),
-        createEl("dd", { className: "measured", text: groupRatioText }),
-      ]),
-      createEl("div", { className: "quota-meta-pair" }, [
-        createEl("dt", { text: "当前权重" }),
-        createEl("dd", { className: "measured", text: formatCredentialWeight(cred) }),
-      ]),
-      createEl("div", { className: "quota-meta-pair" }, [
-        createEl("dt", { text: "上游观测" }),
-        createEl("dd", { className: "measured", text: obsTimeMs ? formatLocalDateTime(obsTimeMs) : "—" }),
-      ]),
-    ]);
-
-    const windowsContainer = createEl("div", { className: "quota-windows" });
-    if (windows.length === 0) {
-      const emptyWinText = obs.state && String(obs.state).toLowerCase() !== "ok"
-        ? `暂无额度窗口快照（观测状态：${String(obs.state)}）`
-        : "暂无额度窗口快照";
-      windowsContainer.appendChild(createEl("p", { className: "quota-empty-windows", text: emptyWinText }));
-    } else {
-      for (const win of windows) {
-        if (!win || typeof win !== "object") continue;
-        windowsContainer.appendChild(buildQuotaWindowNode(win, nowMs));
-      }
-    }
-
-    const card = createEl("article", { className: "quota-item" }, [
-      createEl("div", { className: "quota-item-header" }, [
-        createEl("div", { className: "quota-identity" }, [
-          createEl("h3", { className: "quota-account measured", text: `订阅账号 ${accountName}` }),
-          createEl("p", { className: "quota-channel", text: `渠道：${channelName}` }),
-        ]),
-        createEl("div", { className: "quota-badges" }, badges),
-      ]),
-      metaList,
-      windowsContainer,
-    ]);
-
-    listEl.appendChild(card);
-  }
-}
-
-function isWeeklyQuotaWindow(win) {
-  if (!win || typeof win !== "object") return false;
-  const secs = toFiniteNum(win.window_seconds);
-  if (secs === 604800) return true;
-  const descriptor = `${win.id || ""} ${win.label || ""}`;
-  return /(?:^|[^a-z0-9])7d(?:[^a-z0-9]|$)/i.test(descriptor) || /7\s*天/.test(descriptor);
-}
-
-function buildQuotaStatCell(label, valueText, extraClass) {
-  const isUnavailable = valueText === "暂无";
-  return createEl("div", { className: extraClass ? `quota-stat ${extraClass}` : "quota-stat" }, [
-    createEl("span", { className: "quota-stat-label", text: label }),
-    createEl("span", {
-      className: isUnavailable ? "quota-stat-value measured quota-stat-value--unavailable" : "quota-stat-value measured",
-      text: valueText,
-      attrs: { title: valueText },
-    }),
-  ]);
-}
-
-function buildQuotaWindowNode(win, nowMs) {
-  const unit = win.unit ? String(win.unit) : "";
-  const durText = formatWindowDuration(win.window_seconds);
-  const baseLabel = win.label
-    ? String(win.label)
-    : (durText || (win.scope ? String(win.scope) : (win.id ? String(win.id) : "额度窗口")));
-
-  let titleText = baseLabel;
-  if (durText && !baseLabel.includes(durText) && !(win.window_seconds === 18000 && /5h/i.test(baseLabel)) && !(win.window_seconds === 604800 && /7d/i.test(baseLabel))) {
-    titleText = `${baseLabel}（${durText}）`;
-  }
-  if (win.scope && !titleText.toLowerCase().includes(String(win.scope).toLowerCase())) {
-    titleText = `${titleText} [${String(win.scope)}]`;
-  }
-
-  // Utilization ratio 0..1 (fallback to used/limit only if both are finite upstream numbers)
-  let ratio = toFiniteNum(win.utilization);
-  const usedNum = toFiniteNum(win.used);
-  const limitNum = toFiniteNum(win.limit);
-  const remainingNum = toFiniteNum(win.remaining);
-
-  if (ratio === null && usedNum !== null && limitNum !== null && limitNum > 0) {
-    ratio = usedNum / limitNum;
-  }
-
-  let pctText = "—";
-  let progressClass = "quota-progress quota-progress--unknown";
-  let progressVal = 0;
-
-  if (ratio !== null) {
-    const clamped = Math.max(0, Math.min(1, ratio));
-    progressVal = clamped;
-    pctText = formatPercent(ratio);
-    if (ratio >= 0.9) {
-      progressClass = "quota-progress quota-progress--crit";
-    } else if (ratio >= 0.7) {
-      progressClass = "quota-progress quota-progress--warn";
-    } else {
-      progressClass = "quota-progress";
-    }
-  }
-
-  const usedAmountUsd = toFiniteNum(win.used_amount_usd);
-  const estimatedLimitUsd = toFiniteNum(win.estimated_limit_usd);
-  const safeLevelPercent = toFiniteNum(win.safe_level_percent);
-  const safeAmountUsd = toFiniteNum(win.safe_amount_usd);
-  const aheadAmountUsd = toFiniteNum(win.ahead_amount_usd);
-
-  const limitLabel = isWeeklyQuotaWindow(win) ? "预估周额度" : "预估额度";
-  const isOverSafeLine = Boolean(
-    (aheadAmountUsd !== null && aheadAmountUsd > 0) ||
-    (ratio !== null && safeLevelPercent !== null && (ratio * 100) > safeLevelPercent) ||
-    (safeAmountUsd !== null && safeAmountUsd < 0)
-  );
-
-  const safeLabel = isOverSafeLine ? "超出安全额度" : "安全额度";
-  const safeValueText = isOverSafeLine
-    ? formatUsdFixed2(
-        aheadAmountUsd !== null
-          ? aheadAmountUsd
-          : (safeAmountUsd !== null && safeAmountUsd < 0 ? Math.abs(safeAmountUsd) : null)
-      )
-    : formatUsdFixed2(safeAmountUsd);
-  const safeCellClass = isOverSafeLine
-    ? "quota-stat--over"
-    : (safeAmountUsd !== null ? "quota-stat--safe" : "");
-
-  const detailParts = [];
-  const usedFmt = formatRawUnitValue(usedNum, unit);
-  const limitFmt = formatRawUnitValue(limitNum, unit);
-  const remFmt = formatRawUnitValue(remainingNum, unit);
-
-  if (usedFmt !== null && limitFmt !== null) {
-    detailParts.push(`已用 ${usedFmt} / ${limitFmt}`);
-  } else if (usedFmt !== null) {
-    detailParts.push(`已用 ${usedFmt}`);
-  }
-  if (remFmt !== null) {
-    detailParts.push(`剩余 ${remFmt}`);
-  }
-  if (win.state && String(win.state).toLowerCase() !== "ok") {
-    detailParts.push(`状态 ${String(win.state)}`);
-  }
-
-  const resetMs = toFiniteNum(win.reset_at_ms);
-  const countdownEl = createEl("span", {
-    className: "quota-countdown measured",
-    text: formatResetCountdown(resetMs, nowMs),
-    dataset: resetMs && resetMs > 0 ? { resetAtMs: String(Math.round(resetMs)) } : null,
-  });
-
-  const progressAttrs = {
-    max: "1",
-    value: String(progressVal),
-    "aria-label": `${titleText} 已使用 ${pctText}`,
-  };
-  const progress = createEl("div", { className: "quota-progress-track" }, [
-    createEl("progress", { className: progressClass, attrs: progressAttrs }),
-  ]);
-  if (safeLevelPercent !== null) {
-    const marker = createEl("span", {
-      className: "quota-safety-marker",
-      attrs: { "aria-hidden": "true", title: `安全线 ${formatSafeLevelPercent(safeLevelPercent)}` },
-    });
-    marker.style.setProperty("--safety-position", `${Math.max(0, Math.min(100, safeLevelPercent))}%`);
-    progress.appendChild(marker);
-  }
-
-  const titleGroupChildren = [
-    createEl("span", { className: "quota-window-label", text: titleText }),
-  ];
-
-  const metricsGrid = createEl("div", { className: "quota-window-metrics" }, [
-    buildQuotaStatCell("已用金额", formatUsdFixed2(usedAmountUsd), "quota-stat--primary"),
-    buildQuotaStatCell(limitLabel, formatUsdFixed2(estimatedLimitUsd), "quota-stat--primary"),
-    buildQuotaStatCell("安全线", formatSafeLevelPercent(safeLevelPercent), ""),
-    buildQuotaStatCell(safeLabel, safeValueText, safeCellClass),
-  ]);
-
-  return createEl("div", { className: "quota-window" }, [
-    createEl("div", { className: "quota-window-top" }, [
-      createEl("span", { className: "quota-window-title-group" }, titleGroupChildren),
-      createEl("span", { className: "quota-window-pct measured", text: `已用 ${pctText}` }),
-    ]),
-    progress,
-    metricsGrid,
-    createEl("div", { className: "quota-window-bottom" }, [
-      createEl("span", { className: "measured", text: detailParts.join("，") }),
-      countdownEl,
-    ]),
-  ]);
-}
-
-function tickCountdowns() {
-  const nodes = document.querySelectorAll("[data-reset-at-ms]");
-  if (nodes.length === 0) return;
-  const nowMs = Date.now();
-  for (const node of nodes) {
-    const target = toFiniteNum(node.dataset.resetAtMs);
-    if (target !== null) {
-      node.textContent = formatResetCountdown(target, nowMs);
-    }
   }
 }
 
@@ -2023,10 +1451,11 @@ async function fetchDashboard() {
 
 function renderAll() {
   renderTopStatus();
-  renderQuotaSection();
+  renderQuota(dashboard);
+  strategies.render();
   detection.render();
   renderAccessKeysSection();
-  renderHealthSection();
+  renderHealth(dashboard);
   renderUsageSection();
 }
 
