@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"gpt-load-monitor/internal/jsondoc"
 )
 
 const (
@@ -41,7 +43,9 @@ func parseRules(raw json.RawMessage) ([]rule, error) {
 			return nil, errors.New("parameter override rule must be a JSON object")
 		}
 		if match, ok := r.fields["match"]; ok {
-			if err := json.Unmarshal(match, &r.match); err != nil {
+			// The outer rule is a case-sensitive dictionary. At this point
+			// model and protocol become struct fields with case aliases.
+			if err := jsondoc.Unmarshal(match, &r.match); err != nil {
 				return nil, err
 			}
 		}

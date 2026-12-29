@@ -48,7 +48,7 @@ func checkGoBoundaries(t *testing.T, files *token.FileSet, name string, file *as
 		"period":       {},
 		"usage":        {"period"},
 		"subscription": {"period", "usage"},
-		"fastmode":     {"subscription"},
+		"fastmode":     {"jsondoc", "subscription"},
 		"detection":    {"period"},
 		"jsondoc":      {},
 		"gptload":      {"jsondoc", "period", "subscription", "usage"},

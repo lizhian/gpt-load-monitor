@@ -33,7 +33,7 @@ Go 编译器检查导入环，[边界测试](../architecture_test.go) 检查直�
 internal/period        → 无内部依赖
 internal/usage         → period
 internal/subscription  → period, usage
-internal/fastmode      → subscription
+internal/fastmode      → subscription, jsondoc
 internal/detection     → period
 internal/jsondoc       → 无内部依赖
 internal/gptload       → jsondoc, period, subscription, usage

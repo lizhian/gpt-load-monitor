@@ -303,3 +303,21 @@ func FuzzIdempotentOverrides(f *testing.F) {
 		}
 	})
 }
+
+func TestRejectAmbiguousOverrideMatch(t *testing.T) {
+	for _, match := range []string{
+		`{"model":"other","MODEL":"luna"}`,
+		`{"model":"luna","protocol":"messages","PROTOCOL":""}`,
+		`{"model":"luna","proto\u0063ol":"messages","protocol":""}`,
+	} {
+		rules := `[{"match":` + match + `,"set":{"service_tier":"flex"}}]`
+		overrides := map[string]json.RawMessage{"parameter_overrides": json.RawMessage(rules)}
+		models := []string{"luna"}
+		if _, err := Inspect(overrides, models); err == nil {
+			t.Errorf("ambiguous inspection: %s", match)
+		}
+		if _, changed, err := Apply(overrides, models, true); err == nil || changed || string(overrides["parameter_overrides"]) != rules {
+			t.Errorf("ambiguous edit: %s changed=%v err=%v", match, changed, err)
+		}
+	}
+}
