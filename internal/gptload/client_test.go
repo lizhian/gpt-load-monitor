@@ -177,3 +177,33 @@ func TestUnreliableRejectionCannotAuthorizeFreshCreditAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestConcurrencyRequiresBothReadings(t *testing.T) {
+	for _, tc := range []struct {
+		name, home string
+		want       *Concurrency
+	}{
+		{"no readings", `{}`, nil},
+		{"missing limit", `{"concurrency":{"current":5}}`, nil},
+		{"null limit", `{"concurrency":{"current":5,"limit":null}}`, nil},
+		{"missing current", `{"concurrency":{"limit":3}}`, nil},
+		{"null current", `{"concurrency":{"current":null,"limit":0}}`, nil},
+		{"unlimited", `{"concurrency":{"current":5,"limit":0}}`, &Concurrency{Current: 5}},
+		{"idle", `{"concurrency":{"current":0,"limit":5}}`, &Concurrency{Limit: 5}},
+		{"negative sentinel", `{"concurrency":{"current":5,"limit":-1}}`, &Concurrency{Current: 5, Limit: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New("https://upstream.test", "admin", transportFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":` + tc.home + `}`))}, nil
+			}))
+			got, err := c.Concurrency(t.Context())
+			if tc.want == nil {
+				if err == nil {
+					t.Errorf("accepted incomplete reading %+v", got)
+				}
+			} else if err != nil || got != *tc.want {
+				t.Fatalf("got %+v %v want %+v", got, err, tc.want)
+			}
+		})
+	}
+}

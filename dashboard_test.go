@@ -99,6 +99,9 @@ func TestDashboardSectionFailures(t *testing.T) {
 			}
 			preset, _ := period.Parse("24h")
 			resp := a.dashboardData(t.Context(), preset)
+			if resp.Concurrency.Data != nil || resp.Concurrency.Error != "并发数据暂时无法更新。" || resp.Concurrency.UpdatedAt != 0 {
+				t.Errorf("missing concurrency became a reading: %+v", resp.Concurrency)
+			}
 			keys := resp.AccessKeys
 			if keys.Error != tc.keyError || (keys.Data == nil) != (keys.Error != "") || (keys.UpdatedAt == 0) != (keys.Error != "") {
 				t.Fatalf("key section=%+v", keys)

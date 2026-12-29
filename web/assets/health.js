@@ -55,14 +55,13 @@ function renderConcurrency({ data, error }) {
     sub.textContent = error ? "并发暂不可用" : "等待并发数据";
     return;
   }
-  const current = toFiniteNum(data.current);
-  const limit = toFiniteNum(data.limit);
-  if (limit !== null && limit <= 0) {
+  const { current, limit } = data;
+  if (limit <= 0) {
     reading.textContent = `${formatInt(current)} / 无限制`;
     sub.textContent = "并发上限未限制";
   } else {
     reading.textContent = `${formatInt(current)} / ${formatInt(limit)}`;
-    sub.textContent = current !== null && limit !== null ? `占用率 ${formatPercent(current / limit)}` : "实时并发计数";
+    sub.textContent = `占用率 ${formatPercent(current / limit)}`;
   }
 }
 

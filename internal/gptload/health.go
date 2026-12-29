@@ -2,6 +2,7 @@ package gptload
 
 import (
 	"context"
+	"errors"
 )
 
 // These response types select the dashboard's fields from upstream JSON.
@@ -30,10 +31,6 @@ type groupHealth struct {
 	} `json:"counts"`
 }
 
-type homeData struct {
-	Concurrency Concurrency `json:"concurrency"`
-}
-
 type Concurrency struct {
 	Current int `json:"current"`
 	Limit   int `json:"limit"`
@@ -44,6 +41,20 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 }
 
 func (c *Client) Concurrency(ctx context.Context) (Concurrency, error) {
-	data, err := get[homeData](ctx, c, "/api/home")
-	return data.Concurrency, err
+	// An explicit zero means idle or unlimited. A missing reading must
+	// fail this section so the dashboard can retain the last observation.
+	data, err := get[struct {
+		Concurrency struct {
+			Current *int `json:"current"`
+			Limit   *int `json:"limit"`
+		} `json:"concurrency"`
+	}](ctx, c, "/api/home")
+	if err != nil {
+		return Concurrency{}, err
+	}
+	v := data.Concurrency
+	if v.Current == nil || v.Limit == nil {
+		return Concurrency{}, errors.New("incomplete concurrency reading")
+	}
+	return Concurrency{Current: *v.Current, Limit: *v.Limit}, nil
 }
