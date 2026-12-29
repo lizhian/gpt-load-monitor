@@ -5,18 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-const (
-	minAutoWeight       = 5
-	maxAutoWeight       = 100
-	nearQuotaReset      = 24 * time.Hour
-	weightAdjustTimeout = 45 * time.Second
-)
+const weightAdjustTimeout = 45 * time.Second
 
 type weightAdjustStatus struct {
 	Enabled       bool   `json:"enabled"`
@@ -76,19 +70,6 @@ func (w *weightAdjuster) Start(ctx context.Context) {
 	}
 }
 
-type groupWeightEntry struct {
-	credentialID int64
-	safeUSD      float64
-	safeKnown    bool
-	resetIn      time.Duration
-}
-
-type plannedWeightUpdate struct {
-	groupID      int64
-	credentialID int64
-	target       int
-}
-
 func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 	if !w.enabled {
 		return nil
@@ -101,39 +82,14 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 		return err
 	}
 
-	// Snapshot memberships are sorted by group, then credential.
-	var planned []plannedWeightUpdate
-	for remaining := snap.Memberships; len(remaining) > 0; {
-		end := 1
-		for end < len(remaining) && remaining[end].GroupID == remaining[0].GroupID {
-			end++
-		}
-		members := remaining[:end]
-		remaining = remaining[end:]
-		targets := computeGroupTargetWeights(members, now)
-		for _, m := range members {
-			target, ok := targets[m.CredentialID]
-			if !ok {
-				continue
-			}
-			if m.CurrentWeight != nil && *m.CurrentWeight == target {
-				continue
-			}
-			planned = append(planned, plannedWeightUpdate{
-				groupID:      m.GroupID,
-				credentialID: m.CredentialID,
-				target:       target,
-			})
-		}
-	}
-
+	planned := snap.WeightUpdates(now)
 	var failed atomic.Int64
 	var wg sync.WaitGroup
 	for _, item := range planned {
 		wg.Go(func() {
-			if err := w.upstream.updateCredentialWeight(ctx, item.groupID, item.credentialID, item.target); err != nil {
+			if err := w.upstream.updateCredentialWeight(ctx, item.GroupID, item.CredentialID, item.Target); err != nil {
 				failed.Add(1)
-				log.Printf("GPT-Load auto-weight update group=%d credential=%d target=%d: %v", item.groupID, item.credentialID, item.target, err)
+				log.Printf("GPT-Load auto-weight update group=%d credential=%d target=%d: %v", item.GroupID, item.CredentialID, item.Target, err)
 			}
 		})
 	}
@@ -166,99 +122,4 @@ func (w *weightAdjuster) recordFastModeError(errMsg string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.status.FastModeError = errMsg
-}
-
-func (o *observation) nextQuotaResetIn(now time.Time) time.Duration {
-	if o == nil || o.Snapshot == nil {
-		return 0
-	}
-	var next time.Duration
-	var hasWeekly bool
-	for _, window := range o.Snapshot.Windows {
-		if !window.isAccountPercent() {
-			continue
-		}
-		weekly := window.isWeeklyAccountPercent()
-		if weekly && !hasWeekly {
-			hasWeekly, next = true, 0
-		}
-		if (hasWeekly && !weekly) || window.ResetAt == nil || *window.ResetAt <= 0 {
-			continue
-		}
-		if remaining := time.UnixMilli(*window.ResetAt).Sub(now); remaining > 0 && (next == 0 || remaining < next) {
-			next = remaining
-		}
-	}
-	return next
-}
-
-func (w quotaWindow) remainingCents() (float64, bool) {
-	if w.usageFetchFailed || w.EstimateUSD == nil || w.UsedUSD == nil {
-		return 0, false
-	}
-	return max(0, math.Round(*w.EstimateUSD*100)-math.Round(*w.UsedUSD*100)), true
-}
-
-func computeGroupTargetWeights(members []subscriptionCredentialLink, now time.Time) map[int64]int {
-	entries := make([]groupWeightEntry, 0, len(members))
-	allSafeZero := true
-	var hasNearReset bool
-	var maxUrgency time.Duration
-	var maxNearSafe float64
-	for _, member := range members {
-		resetIn := member.Observation.nextQuotaResetIn(now)
-		safe, known := member.Observation.remainingSafeQuota()
-		allSafeZero = allSafeZero && known && safe == 0
-		entries = append(entries, groupWeightEntry{credentialID: member.CredentialID, safeUSD: safe, safeKnown: known, resetIn: resetIn})
-		if resetIn > 0 && resetIn < nearQuotaReset {
-			hasNearReset = true
-			if safe > 0 {
-				maxUrgency = max(maxUrgency, nearQuotaReset-resetIn)
-				maxNearSafe = max(maxNearSafe, safe)
-			}
-		}
-	}
-
-	scores := make(map[int64]float64, len(entries))
-	var bestScore float64
-	for i, entry := range entries {
-		score := entry.safeUSD
-		if allSafeZero {
-			remaining, known := members[i].Observation.minQuota(quotaWindow.remainingCents)
-			if !known {
-				continue
-			}
-			score = remaining
-		} else if hasNearReset {
-			switch {
-			case entry.resetIn <= 0:
-				continue
-			case entry.resetIn >= nearQuotaReset:
-				score = 0
-			case !entry.safeKnown:
-				continue
-			case entry.safeUSD > 0:
-				urgency := nearQuotaReset - entry.resetIn
-				score = (float64(urgency)/float64(maxUrgency) + entry.safeUSD/maxNearSafe) / 2
-			}
-		} else if !entry.safeKnown {
-			continue
-		}
-		scores[entry.credentialID] = score
-		bestScore = max(bestScore, score)
-	}
-
-	minPositive := minAutoWeight
-	if hasNearReset && !allSafeZero {
-		minPositive++
-	}
-	targets := make(map[int64]int, len(scores))
-	for credentialID, score := range scores {
-		weight := minAutoWeight
-		if score > 0 {
-			weight = max(minPositive, int(math.Round(score*maxAutoWeight/bestScore)))
-		}
-		targets[credentialID] = weight
-	}
-	return targets
 }

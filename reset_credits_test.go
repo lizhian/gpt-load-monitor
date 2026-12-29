@@ -14,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"gpt-load-monitor/internal/subscription"
 )
 
 func TestResetCreditPolicyStore(t *testing.T) {
@@ -97,7 +99,7 @@ func TestResetCreditTrigger(t *testing.T) {
 		{"missing snapshot", "either", "both", "snapshot", "absent", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var obs upstreamObservation
+			var obs subscription.CredentialObservation
 			if err := json.Unmarshal([]byte(strings.Replace(creditObservation, tc.old, tc.replacement, 1)), &obs); err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +130,7 @@ func TestWeeklyResetGuard(t *testing.T) {
 		{"expiry wins", "either", "both", 180, 5, "expiry:1600000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var obs upstreamObservation
+			var obs subscription.CredentialObservation
 			if err := json.Unmarshal([]byte(creditObservation), &obs); err != nil {
 				t.Fatal(err)
 			}
@@ -141,7 +143,7 @@ func TestWeeklyResetGuard(t *testing.T) {
 			if tc.window == "five_hour" {
 				weekly.Seconds, weekly.LabelKey, weekly.Remaining = 0, "weekly", nil
 			}
-			obs.Snapshot.Windows = []quotaWindow{session, weekly}
+			obs.Snapshot.Windows = []subscription.Window{session, weekly}
 			p := resetCreditPolicy{tc.mode, 1, tc.window, 10, tc.guard}
 			if got := resetCreditTrigger(p, &obs, now); got != tc.want {
 				t.Errorf("trigger = %q, want %q", got, tc.want)
@@ -446,10 +448,10 @@ func TestResetCreditPendingTarget(t *testing.T) {
 		}
 		return creditData(`{}`)
 	})
-	key := accountKey{channel: "codex", email: "user@example.com"}
-	members := []activeCredentialMember{
-		{groupID: 1, cred: upstreamCredential{ID: 7}},
-		{groupID: 2, cred: upstreamCredential{ID: 11}},
+	key := subscription.AccountKey{}
+	members := []creditMember{
+		{groupID: 1, cred: subscription.Credential{ID: 7}},
+		{groupID: 2, cred: subscription.Credential{ID: 11}},
 	}
 	p := runner.store.Get()
 	if err := runner.processAccount(t.Context(), p, key, members[1:]); err == nil {

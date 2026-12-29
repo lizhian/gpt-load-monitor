@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"gpt-load-monitor/internal/subscription"
 	"gpt-load-monitor/internal/usage"
 )
 
@@ -166,7 +167,7 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 				Policy *resetCreditPolicyStatus `json:"reset_credit_policy"`
 				Quota  section[struct {
 					Items []struct {
-						Credential subscriptionCredential `json:"credential"`
+						Credential subscription.DisplayCredential `json:"credential"`
 					} `json:"items"`
 				}] `json:"quota"`
 			}
@@ -248,7 +249,7 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 	}
 }
 
-func TestRelativeCostRatio(t *testing.T) {
+func TestSubscriptionPrices(t *testing.T) {
 	prices, err := subscriptionPrices("")
 	if err != nil {
 		t.Fatal(err)
@@ -257,11 +258,11 @@ func TestRelativeCostRatio(t *testing.T) {
 		"Plus": 20, "Pro 5x": 100, "pro100": 100, "PRO-5X": 100,
 		"Pro": 200, "pro 20x": 200, "Pro200": 200,
 	} {
-		if got := prices[planKey(name)]; got != want {
+		if got := prices[subscription.PlanKey(name)]; got != want {
 			t.Errorf("%s costs %v, want %v", name, got, want)
 		}
 	}
-	prices, err = subscriptionPrices(`{"pro-100":90,"Team":30}`)
+	_, err = subscriptionPrices(`{"pro-100":90,"Team":30}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,28 +271,7 @@ func TestRelativeCostRatio(t *testing.T) {
 			t.Errorf("accepted invalid prices %s", raw)
 		}
 	}
-	account := func(name string, windows ...quotaWindow) subscription {
-		var obs observation
-		if err := json.Unmarshal([]byte(`{"snapshot":{"plan_summary":{}}}`), &obs); err != nil {
-			t.Fatal(err)
-		}
-		obs.Snapshot.Plan.Name = name
-		obs.Snapshot.Windows = windows
-		return subscription{Credential: subscriptionCredential{Observation: &obs}}
-	}
-	weekly := quotaWindow{Unit: "percent", Seconds: weekSeconds, EstimateUSD: roundedUSD(100)}
-	partial := weekly
-	partial.Incomplete = true
-	short := weekly
-	short.Seconds = 18000
-	items := []subscription{{}, account("Unknown", weekly), account("Plus", short), account("Pro")}
-	if got := relativeCostRatio(items, prices); got != 0 {
-		t.Errorf("no usable accounts: got %v", got)
-	}
-	items = append(items, account("Pro 5x", partial), account("Team", weekly, weekly), account("Pro", weekly))
-	if got, want := relativeCostRatio(items, prices), (90.+30+200)*12/(300*52); got != want {
-		t.Errorf("ratio = %v, want %v", got, want)
-	}
+
 }
 
 func TestDashboardQuotaAndAccessKeyWindow(t *testing.T) {

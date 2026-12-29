@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/usage"
 )
 
@@ -46,7 +47,7 @@ func TestModelCacheRates(t *testing.T) {
 	defer upstream.Close()
 
 	var clock atomic.Int64
-	beforeMidnight := time.Date(2026, 11, 30, 23, 59, 30, 0, shanghai)
+	beforeMidnight := time.Date(2026, 11, 30, 23, 59, 30, 0, period.Beijing)
 	clock.Store(beforeMidnight.UnixMilli())
 	a := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, func() time.Time {
 		return time.UnixMilli(clock.Load())

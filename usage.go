@@ -7,10 +7,9 @@ import (
 	"sync"
 	"time"
 
+	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/usage"
 )
-
-var shanghai = time.FixedZone("Asia/Shanghai", 8*60*60)
 
 func usageRange(value string) string {
 	switch value {
@@ -22,22 +21,17 @@ func usageRange(value string) string {
 	return ""
 }
 
-func localMidnight(t time.Time) time.Time {
-	local := t.In(shanghai)
-	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, shanghai)
-}
-
-func selectedUsageSpan(period string, now time.Time) usage.Span {
+func selectedUsageSpan(key string, now time.Time) usage.Span {
 	to, from := now, now.Add(-24*time.Hour)
-	switch period {
+	switch key {
 	case "6h":
 		from = now.Add(-6 * time.Hour)
 	case "12h":
 		from = now.Add(-12 * time.Hour)
 	case "today":
-		from = localMidnight(now)
+		from = period.Midnight(now)
 	case "yesterday":
-		to = localMidnight(now)
+		to = period.Midnight(now)
 		from = to.AddDate(0, 0, -1)
 	case "7d":
 		from = now.Add(-7 * 24 * time.Hour)

@@ -9,10 +9,10 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
+	"gpt-load-monitor/internal/subscription"
 	"gpt-load-monitor/internal/usage"
 )
 
@@ -74,9 +74,12 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 			response.Quota = section[quotaData]{Error: "订阅额度暂时无法更新。"}
 			return
 		}
-		snap.Data.FastMode = a.upstream.loadFastModeStatus(ctx, snap, a.fastMode.Get(), a.autoWeightEnabled)
-		snap.Data.RelativeCostRatio = relativeCostRatio(snap.Data.Items, a.monthlyPrices)
-		response.Quota = section[quotaData]{Data: &snap.Data, UpdatedAt: time.Now().UnixMilli()}
+		data := quotaData{
+			Snapshot:          snap.Snapshot,
+			FastMode:          a.upstream.loadFastModeStatus(ctx, snap, a.fastMode.Get(), a.autoWeightEnabled),
+			RelativeCostRatio: snap.RelativeCostRatio(a.monthlyPrices),
+		}
+		response.Quota = section[quotaData]{Data: &data, UpdatedAt: time.Now().UnixMilli()}
 	})
 	group.Go(func() {
 		data, err := a.upstream.readUsage(ctx, span, nil)
@@ -268,132 +271,7 @@ type concurrencyData struct {
 }
 
 type quotaData struct {
-	RelativeCostRatio float64         `json:"relative_cost_ratio,omitempty"`
-	ObservedAt        int64           `json:"observed_at_ms"`
-	Items             []subscription  `json:"items"`
-	FastMode          *fastModeStatus `json:"fast_mode,omitempty"`
-}
-
-type subscription struct {
-	ChannelName         string                 `json:"channel_name"`
-	GroupCount          int                    `json:"group_count"`
-	AvailableGroupCount int                    `json:"available_group_count"`
-	Credential          subscriptionCredential `json:"credential"`
-}
-
-type subscriptionCredential struct {
-	ID              int64        `json:"credential_id"`
-	DisplayName     string       `json:"display_name,omitempty"`
-	EffectiveStatus string       `json:"effective_status"`
-	Weight          *int         `json:"weight,omitempty"`
-	WeightMin       *int         `json:"weight_min,omitempty"`
-	WeightMax       *int         `json:"weight_max,omitempty"`
-	Observation     *observation `json:"observation,omitempty"`
-}
-
-func maskSubscriptionName(name string) string {
-	chars := []rune(strings.TrimSpace(name))
-	switch len(chars) {
-	case 0:
-		return ""
-	case 1:
-		return "***"
-	case 2:
-		return string(chars[0]) + "***"
-	default:
-		return string(chars[0]) + "***" + string(chars[len(chars)-1])
-	}
-}
-
-type observation struct {
-	State      string               `json:"state"`
-	ObservedAt int64                `json:"observed_at_ms"`
-	Snapshot   *observationSnapshot `json:"snapshot,omitempty"`
-}
-
-type observationSnapshot struct {
-	Plan *struct {
-		Name string `json:"name"`
-	} `json:"plan_summary,omitempty"`
-	Windows               []quotaWindow `json:"quota_windows"`
-	ResetCreditsAvailable *int64        `json:"reset_credits_available,omitempty"`
-}
-
-type quotaWindow struct {
-	ID               string   `json:"id"`
-	Label            string   `json:"label"`
-	LabelKey         string   `json:"label_key,omitempty"`
-	Scope            string   `json:"scope"`
-	Unit             string   `json:"unit"`
-	Used             *float64 `json:"used,omitempty"`
-	Limit            *float64 `json:"limit,omitempty"`
-	Remaining        *float64 `json:"remaining,omitempty"`
-	Utilization      *float64 `json:"utilization,omitempty"`
-	ResetAt          *int64   `json:"reset_at_ms,omitempty"`
-	Seconds          int64    `json:"window_seconds"`
-	State            string   `json:"state"`
-	SafeLevel        *float64 `json:"safe_level_percent,omitempty"`
-	UsedUSD          *float64 `json:"used_amount_usd,omitempty"`
-	EstimateUSD      *float64 `json:"estimated_limit_usd,omitempty"`
-	SafeUSD          *float64 `json:"safe_amount_usd,omitempty"`
-	AheadUSD         *float64 `json:"ahead_amount_usd,omitempty"`
-	Incomplete       bool     `json:"pricing_incomplete,omitempty"`
-	usageFetchFailed bool
-}
-
-func (w quotaWindow) isAccountPercent() bool {
-	return w.Unit == "percent" && (w.Scope == "" || w.Scope == "account")
-}
-
-func (w quotaWindow) isWeeklyAccountPercent() bool {
-	return w.isAccountPercent() && w.Seconds == weekSeconds
-}
-
-func (w quotaWindow) remainingSafeQuota() (float64, bool) {
-	if w.usageFetchFailed {
-		return 0, false
-	}
-	if w.AheadUSD != nil {
-		return 0, true
-	}
-	if w.SafeUSD != nil {
-		if *w.SafeUSD <= 0 {
-			return 0, true
-		}
-		return *w.SafeUSD, true
-	}
-	return 0, false
-}
-
-func (o *observation) remainingSafeQuota() (float64, bool) {
-	return o.minQuota(quotaWindow.remainingSafeQuota)
-}
-
-func (o *observation) minQuota(amount func(quotaWindow) (float64, bool)) (float64, bool) {
-	if o == nil || o.Snapshot == nil || len(o.Snapshot.Windows) == 0 {
-		return 0, false
-	}
-	hasWeekly := false
-	for _, w := range o.Snapshot.Windows {
-		if w.isWeeklyAccountPercent() {
-			hasWeekly = true
-			break
-		}
-	}
-	var minimum float64
-	found := false
-	for _, w := range o.Snapshot.Windows {
-		if hasWeekly && !w.isWeeklyAccountPercent() {
-			continue
-		}
-		value, ok := amount(w)
-		if !ok {
-			continue
-		}
-		if !found || value < minimum {
-			minimum = value
-			found = true
-		}
-	}
-	return minimum, found
+	RelativeCostRatio float64 `json:"relative_cost_ratio,omitempty"`
+	subscription.Snapshot
+	FastMode *fastModeStatus `json:"fast_mode,omitempty"`
 }

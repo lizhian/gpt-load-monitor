@@ -20,6 +20,8 @@ import (
 	"unicode"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+
+	"gpt-load-monitor/internal/period"
 )
 
 const (
@@ -315,18 +317,18 @@ func (s *modelDetectStore) AppendRecord(rec modelDetectRecord) (modelDetectRecor
 }
 
 func inModelDetectWindow(t time.Time) bool {
-	hour := t.In(shanghai).Hour()
+	hour := t.In(period.Beijing).Hour()
 	return hour >= modelDetectWindowStartHour && hour < modelDetectWindowEndHour
 }
 
 func clampToModelDetectWindow(t time.Time) time.Time {
-	local := t.In(shanghai)
+	local := t.In(period.Beijing)
 	if local.Hour() < modelDetectWindowStartHour {
-		return time.Date(local.Year(), local.Month(), local.Day(), modelDetectWindowStartHour, 0, 0, 0, shanghai)
+		return time.Date(local.Year(), local.Month(), local.Day(), modelDetectWindowStartHour, 0, 0, 0, period.Beijing)
 	}
 	if local.Hour() >= modelDetectWindowEndHour {
 		nextDay := local.AddDate(0, 0, 1)
-		return time.Date(nextDay.Year(), nextDay.Month(), nextDay.Day(), modelDetectWindowStartHour, 0, 0, 0, shanghai)
+		return time.Date(nextDay.Year(), nextDay.Month(), nextDay.Day(), modelDetectWindowStartHour, 0, 0, 0, period.Beijing)
 	}
 	return local
 }

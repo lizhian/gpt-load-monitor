@@ -721,29 +721,6 @@ func TestLoadConfigFastModeFile(t *testing.T) {
 	}
 }
 
-func TestFastModeResetCredits(t *testing.T) {
-	count := int64(2)
-	other := int64(8)
-	snap := subscriptionSnapshot{
-		FastTargets: []fastModeTargetGroup{{GroupID: 1}, {GroupID: 2}},
-		Memberships: []subscriptionCredentialLink{
-			{GroupID: 1, AccountIndex: 0}, {GroupID: 2, AccountIndex: 0},
-			{GroupID: 2, AccountIndex: 1}, {GroupID: 3, AccountIndex: 2},
-		},
-		Data: quotaData{Items: make([]subscription, 3)},
-	}
-	snap.Data.Items[0].Credential.Observation = &observation{Snapshot: &observationSnapshot{ResetCreditsAvailable: &count}}
-	snap.Data.Items[2].Credential.Observation = &observation{Snapshot: &observationSnapshot{ResetCreditsAvailable: &other}}
-	totals := calculateFastModeTotals(snap)
-	if totals.TotalSafeUSD != nil || totals.TotalResetCredits == nil || *totals.TotalResetCredits != 2 {
-		t.Fatalf("unexpected totals: %+v", totals)
-	}
-	snap.Data.Items[0].Credential.Observation = nil
-	if calculateFastModeTotals(snap).TotalResetCredits != nil {
-		t.Fatal("missing counts must remain unknown")
-	}
-}
-
 func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	now := time.Date(2026, 11, 23, 6, 0, 0, 0, time.UTC)
 	start := now.Add(-5 * time.Hour)

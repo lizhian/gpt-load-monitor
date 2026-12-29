@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gpt-load-monitor/internal/subscription"
 )
 
 type resetCreditPolicy struct {
@@ -130,11 +132,11 @@ func (s *resetCreditPolicyStore) Save(input resetCreditPolicyInput) error {
 	return nil
 }
 
-func isResetCreditWeeklyWindow(w quotaWindow) bool {
-	return w.Seconds == weekSeconds || (w.Seconds == 0 && w.LabelKey == "weekly")
+func isResetCreditWeeklyWindow(w subscription.Window) bool {
+	return w.Seconds == subscription.WeekSeconds || (w.Seconds == 0 && w.LabelKey == "weekly")
 }
 
-func resetCreditTrigger(p resetCreditPolicy, obs *upstreamObservation, now time.Time) string {
+func resetCreditTrigger(p resetCreditPolicy, obs *subscription.CredentialObservation, now time.Time) string {
 	if obs == nil || obs.State != "fresh" || obs.LastErrorCode != "" || obs.Snapshot == nil ||
 		obs.Snapshot.ResetCreditsAvailable == nil || *obs.Snapshot.ResetCreditsAvailable <= 0 {
 		return ""
@@ -197,14 +199,14 @@ func resetCreditIdempotencyKey(groupID, credentialID int64, trigger string, avai
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func (u upstream) refreshCredentialObservation(ctx context.Context, groupID, credentialID int64) (upstreamObservation, error) {
+func (u upstream) refreshCredentialObservation(ctx context.Context, groupID, credentialID int64) (subscription.CredentialObservation, error) {
 	path := fmt.Sprintf("/api/groups/%d/credentials/%d/observation-refresh", groupID, credentialID)
-	obs, err := doUpstream[*upstreamObservation](ctx, u, http.MethodPost, path, struct{}{})
+	obs, err := doUpstream[*subscription.CredentialObservation](ctx, u, http.MethodPost, path, struct{}{})
 	if err != nil {
-		return upstreamObservation{}, err
+		return subscription.CredentialObservation{}, err
 	}
 	if obs == nil {
-		return upstreamObservation{}, errors.New("management API did not return observation data")
+		return subscription.CredentialObservation{}, errors.New("management API did not return observation data")
 	}
 	return *obs, nil
 }
@@ -258,6 +260,11 @@ type resetCreditRetry struct {
 	pendingCredentialID int64
 }
 
+type creditMember struct {
+	groupID int64
+	cred    subscription.Credential
+}
+
 type resetCreditRunner struct {
 	upstream   upstream
 	store      *resetCreditPolicyStore
@@ -265,11 +272,11 @@ type resetCreditRunner struct {
 	runMu      sync.Mutex
 	running    chan struct{}
 	cancelScan context.CancelFunc
-	retries    map[accountKey]resetCreditRetry
+	retries    map[subscription.AccountKey]resetCreditRetry
 }
 
 func newResetCreditRunner(u upstream, store *resetCreditPolicyStore, now func() time.Time) *resetCreditRunner {
-	return &resetCreditRunner{upstream: u, store: store, now: now, retries: make(map[accountKey]resetCreditRetry)}
+	return &resetCreditRunner{upstream: u, store: store, now: now, retries: make(map[subscription.AccountKey]resetCreditRetry)}
 }
 
 func (r *resetCreditRunner) Save(input resetCreditPolicyInput) error {
@@ -345,16 +352,14 @@ func (r *resetCreditRunner) RunOnce(ctx context.Context) error {
 	return err
 }
 
-func (u upstream) resetCreditAccounts(ctx context.Context) (map[accountKey][]activeCredentialMember, error) {
+func (u upstream) resetCreditAccounts(ctx context.Context) (map[subscription.AccountKey][]creditMember, error) {
 	groups, err := fetchUpstream[upstreamModernGroups](ctx, u, "/api/modern/groups")
 	if err != nil {
 		return nil, err
 	}
-	accounts := make(map[accountKey][]activeCredentialMember)
+	accounts := make(map[subscription.AccountKey][]creditMember)
 	for _, g := range groups.Items {
-		channel := strings.ToLower(strings.TrimSpace(g.ChannelID))
-		if !g.Enabled || g.ID <= 0 || !strings.EqualFold(strings.TrimSpace(g.ConnectionType), "subscription") ||
-			(channel != "codex" && channel != "claude") {
+		if !g.CanUseResetCredits() {
 			continue
 		}
 		creds, _, err := u.fetchGroupCredentialsAllPages(ctx, g.ID)
@@ -362,12 +367,11 @@ func (u upstream) resetCreditAccounts(ctx context.Context) (map[accountKey][]act
 			return nil, err
 		}
 		for _, cred := range creds {
-			if cred.ID <= 0 || !isCredentialActive(cred.ConfiguredStatus, cred.EffectiveStatus) ||
-				!strings.EqualFold(strings.TrimSpace(cred.AuthState), "ready") {
+			if !cred.Ready() {
 				continue
 			}
-			key := subscriptionAccountKey(channel, cred)
-			accounts[key] = append(accounts[key], activeCredentialMember{groupID: g.ID, cred: cred})
+			key := g.AccountKey(cred)
+			accounts[key] = append(accounts[key], creditMember{groupID: g.ID, cred: cred})
 		}
 	}
 	return accounts, nil
@@ -388,7 +392,7 @@ func (r *resetCreditRunner) scan(ctx context.Context, p resetCreditPolicy) error
 			return err
 		}
 		// The upstream idempotency digest binds the operation to both IDs.
-		slices.SortFunc(members, func(a, b activeCredentialMember) int {
+		slices.SortFunc(members, func(a, b creditMember) int {
 			return cmp.Or(cmp.Compare(a.groupID, b.groupID), cmp.Compare(a.cred.ID, b.cred.ID))
 		})
 		if err := r.processAccount(ctx, p, key, members); err != nil {
@@ -402,7 +406,7 @@ func (r *resetCreditRunner) scan(ctx context.Context, p resetCreditPolicy) error
 	return nil
 }
 
-func (r *resetCreditRunner) processAccount(ctx context.Context, p resetCreditPolicy, key accountKey, members []activeCredentialMember) error {
+func (r *resetCreditRunner) processAccount(ctx context.Context, p resetCreditPolicy, key subscription.AccountKey, members []creditMember) error {
 	rep := members[0]
 	now := r.now()
 	retry := r.retries[key]
@@ -442,7 +446,7 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p resetCreditPol
 	return r.consume(ctx, p, key, members, retry)
 }
 
-func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, key accountKey, members []activeCredentialMember, retry resetCreditRetry) error {
+func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, key subscription.AccountKey, members []creditMember, retry resetCreditRetry) error {
 	groupID, credentialID, idempotencyKey := retry.pendingGroupID, retry.pendingCredentialID, retry.pendingKey
 	if idempotencyKey == "" {
 		groupID, credentialID = members[0].groupID, members[0].cred.ID

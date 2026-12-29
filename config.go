@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"gpt-load-monitor/internal/subscription"
 )
 
 const defaultAutoWeightInterval = 30 * time.Minute
@@ -111,7 +113,7 @@ func subscriptionPrices(raw string) (map[string]float64, error) {
 	}
 	seen := make(map[string]float64)
 	for name, price := range overrides {
-		key := planKey(name)
+		key := subscription.PlanKey(name)
 		if key == "" || price <= 0 {
 			return nil, errors.New("SUBSCRIPTION_MONTHLY_PRICES requires nonempty plan names and positive prices")
 		}

@@ -18,6 +18,8 @@ import (
 	"time"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+
+	"gpt-load-monitor/internal/period"
 )
 
 type fakeAccessKeyUpstream struct {
@@ -158,7 +160,7 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	fake := newFakeAccessKeyUpstream()
 	srv := fake.server(t)
 	cfgPath := filepath.Join(t.TempDir(), "model-detect.json")
-	now := time.Date(2026, 12, 21, 10, 0, 0, 0, shanghai)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, period.Beijing)
 
 	cfg := config{modelDetectEndpointURL: "http://gpt-load:3001", modelDetectConfigFile: cfgPath, autoWeightEnabled: true}
 	stores, err := openStores(cfg)
@@ -305,28 +307,28 @@ func TestModelDetectSchedule(t *testing.T) {
 			{23, 30, false},
 		}
 		for _, tc := range cases {
-			ts := time.Date(2026, 12, 21, tc.hour, tc.min, 0, 0, shanghai)
+			ts := time.Date(2026, 12, 21, tc.hour, tc.min, 0, 0, period.Beijing)
 			if got := inModelDetectWindow(ts); got != tc.wantIn {
 				t.Errorf("%02d:%02d inModelDetectWindow = %v, want %v", tc.hour, tc.min, got, tc.wantIn)
 			}
 		}
 
-		early := time.Date(2026, 12, 21, 7, 59, 0, 0, shanghai)
-		wantToday8 := time.Date(2026, 12, 21, 8, 0, 0, 0, shanghai)
+		early := time.Date(2026, 12, 21, 7, 59, 0, 0, period.Beijing)
+		wantToday8 := time.Date(2026, 12, 21, 8, 0, 0, 0, period.Beijing)
 		if got := nextModelDetectTime(early, time.Time{}, 30*time.Minute); !got.Equal(wantToday8) {
 			t.Fatalf("early next = %v, want %v", got, wantToday8)
 		}
-		late := time.Date(2026, 12, 21, 21, 0, 0, 0, shanghai)
-		wantNext8 := time.Date(2026, 12, 22, 8, 0, 0, 0, shanghai)
+		late := time.Date(2026, 12, 21, 21, 0, 0, 0, period.Beijing)
+		wantNext8 := time.Date(2026, 12, 22, 8, 0, 0, 0, period.Beijing)
 		if got := nextModelDetectTime(late, time.Time{}, 30*time.Minute); !got.Equal(wantNext8) {
 			t.Fatalf("late next = %v, want %v", got, wantNext8)
 		}
-		mid := time.Date(2026, 12, 21, 10, 0, 0, 0, shanghai)
-		lastRecent := time.Date(2026, 12, 21, 9, 45, 0, 0, shanghai)
+		mid := time.Date(2026, 12, 21, 10, 0, 0, 0, period.Beijing)
+		lastRecent := time.Date(2026, 12, 21, 9, 45, 0, 0, period.Beijing)
 		if got := nextModelDetectTime(mid, lastRecent, 30*time.Minute); !got.Equal(lastRecent.Add(30 * time.Minute)) {
 			t.Fatalf("resume next = %v, want %v", got, lastRecent.Add(30*time.Minute))
 		}
-		lastOld := time.Date(2026, 12, 21, 9, 0, 0, 0, shanghai)
+		lastOld := time.Date(2026, 12, 21, 9, 0, 0, 0, period.Beijing)
 		if got := nextModelDetectTime(mid, lastOld, 30*time.Minute); !got.Equal(mid) {
 			t.Fatalf("overdue next = %v, want %v", got, mid)
 		}
@@ -335,7 +337,7 @@ func TestModelDetectSchedule(t *testing.T) {
 	t.Run("SaveDoesNotRunAndManualBypassesWindowWithSingleFlight", func(t *testing.T) {
 		fake := newFakeAccessKeyUpstream()
 		srv := fake.server(t)
-		outside := time.Date(2026, 12, 21, 22, 30, 0, 0, shanghai)
+		outside := time.Date(2026, 12, 21, 22, 30, 0, 0, period.Beijing)
 		cfg := config{modelDetectEndpointURL: srv.URL, autoWeightEnabled: true}
 		stores, err := openStores(cfg)
 		if err != nil {

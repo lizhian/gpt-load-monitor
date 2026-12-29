@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"gpt-load-monitor/internal/subscription"
 )
 
 const (
@@ -130,14 +132,9 @@ func (s *fastModeStore) Apply(input fastModeInput) (fastModeConfig, error) {
 	return next, nil
 }
 
-type fastModeTotals struct {
-	TotalSafeUSD      *float64 `json:"total_safe_usd,omitempty"`
-	TotalResetCredits *int64   `json:"total_reset_credits,omitempty"`
-}
-
 type fastModeStatus struct {
 	fastModeConfig
-	fastModeTotals
+	subscription.Totals
 	State    string `json:"state"`
 	Writable bool   `json:"writable"`
 	Error    string `json:"error,omitempty"`
@@ -172,43 +169,6 @@ func extractFastModeModels(names []string) []string {
 	}
 	slices.Sort(matched)
 	return matched
-}
-
-func calculateFastModeTotals(snap subscriptionSnapshot) fastModeTotals {
-	if len(snap.FastTargets) == 0 {
-		return fastModeTotals{}
-	}
-	targetGroups := make(map[int64]bool, len(snap.FastTargets))
-	for _, t := range snap.FastTargets {
-		targetGroups[t.GroupID] = true
-	}
-	seenAccounts := make(map[int]bool)
-	var totals fastModeTotals
-	var total float64
-	safeComplete := true
-	for _, m := range snap.Memberships {
-		if !targetGroups[m.GroupID] || seenAccounts[m.AccountIndex] {
-			continue
-		}
-		seenAccounts[m.AccountIndex] = true
-		obs := snap.Data.Items[m.AccountIndex].Credential.Observation
-		safe, ok := obs.remainingSafeQuota()
-		safeComplete = safeComplete && ok
-		total += safe
-		if obs == nil || obs.Snapshot == nil {
-			continue
-		}
-		if count := obs.Snapshot.ResetCreditsAvailable; count != nil && *count >= 0 {
-			if totals.TotalResetCredits == nil {
-				totals.TotalResetCredits = new(int64)
-			}
-			*totals.TotalResetCredits += *count
-		}
-	}
-	if safeComplete && len(seenAccounts) > 0 {
-		totals.TotalSafeUSD = roundedUSD(total)
-	}
-	return totals
 }
 
 type upstreamGroupSettings struct {
@@ -487,7 +447,7 @@ func applyGroupFastMode(overrides map[string]json.RawMessage, models []string, e
 func (groups upstreamModernGroups) fastModeTargets() []fastModeTargetGroup {
 	var targets []fastModeTargetGroup
 	for _, g := range groups.Items {
-		if g.ID <= 0 || !g.Enabled || !strings.EqualFold(strings.TrimSpace(g.ConnectionType), "subscription") {
+		if !g.Enabled || !g.IsSubscription() {
 			continue
 		}
 		if models := extractFastModeModels(g.ModelNames); len(models) > 0 {
@@ -511,7 +471,7 @@ func (u upstream) loadFastModeStatus(ctx context.Context, snap subscriptionSnaps
 	status := &fastModeStatus{
 		fastModeConfig: cfg,
 		State:          fastModeStateUnknown,
-		fastModeTotals: snap.FastTotals,
+		Totals:         snap.FastTotals,
 		Writable:       writable,
 	}
 
