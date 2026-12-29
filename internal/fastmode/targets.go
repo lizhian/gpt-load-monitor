@@ -13,13 +13,16 @@ type Target struct {
 	Models  []string
 }
 
+func ModelFamilies() []string {
+	return []string{"luna", "terra", "sol", "astra"}
+}
+
 func isTarget(name string) bool {
 	parts := strings.FieldsFunc(strings.ToLower(strings.TrimSpace(name)), func(r rune) bool {
 		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
 	})
 	for _, part := range parts {
-		switch part {
-		case "luna", "terra", "sol", "astra":
+		if slices.Contains(ModelFamilies(), part) {
 			return true
 		}
 	}

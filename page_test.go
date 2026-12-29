@@ -1,0 +1,62 @@
+package main
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"gpt-load-monitor/internal/detection"
+	"gpt-load-monitor/internal/fastmode"
+	"gpt-load-monitor/internal/subscription"
+)
+
+func TestPagePolicyInputs(t *testing.T) {
+	index, err := renderIndex("https://example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(index)
+	fast, credits, detect := fastmode.DefaultConfig(), subscription.DefaultCreditPolicy(), detection.DefaultConfig()
+	check := func(id, attr string, want any) {
+		t.Helper()
+		tag := regexp.MustCompile(`<input\s[^>]*id="` + regexp.QuoteMeta(id) + `"[^>]*>`).FindString(page)
+		if !strings.Contains(tag, fmt.Sprintf(`%s="%v"`, attr, want)) {
+			t.Errorf("%s missing %s=%v in %s", id, attr, want, tag)
+		}
+	}
+	check("fast-mode-threshold-input", "value", fast.ThresholdUSD)
+	check("fast-mode-threshold-input", "max", int64(fastmode.MaxThresholdUSD))
+	check("fast-mode-credit-input", "value", fast.ResetCreditThreshold)
+	check("reset-credit-percent-input", "max", subscription.MaxCreditPercent)
+	check("reset-credit-percent-input", "value", credits.Percent)
+	check("reset-credit-minutes-input", "value", credits.Minutes)
+	check("reset-credit-guard-input", "value", credits.WeeklyResetGuardMinutes)
+	for _, id := range []string{"reset-credit-guard-input", "reset-credit-minutes-input"} {
+		check(id, "max", subscription.MaxCreditMinutes)
+	}
+	check("model-detect-model-input", "maxlength", detection.MaxModelIDLen)
+	check("model-detect-interval-input", "value", detect.IntervalMinutes)
+	check("model-detect-interval-input", "min", detection.MinIntervalMinutes)
+	check("model-detect-interval-input", "max", detection.MaxIntervalMinutes)
+	for attr, selected := range map[string]string{"fast-mode": fast.Mode, "reset-window": credits.Window, "detect-protocol": detect.Protocol} {
+		pattern := regexp.MustCompile(`data-` + attr + `="([^"]+)"[^>]*aria-pressed="true"`)
+		matches := pattern.FindAllStringSubmatch(page, -1)
+		if len(matches) != 1 || matches[0][1] != selected {
+			t.Errorf("%s default: %v", attr, matches)
+		}
+	}
+	if !strings.Contains(page, detection.WindowText()) || !strings.Contains(page, strings.Join(fastmode.ModelFamilies(), "/")) {
+		t.Error("missing detection window or Fast family labels")
+	}
+	form := regexp.MustCompile(`(?s)<form [^>]*id="model-detect-form".*?</form>`).FindString(page)
+	controls := regexp.MustCompile(`<(?:button|input)\s[^>]*>`).FindAllString(form, -1)
+	if len(controls) == 0 {
+		t.Fatal("missing detection controls")
+	}
+	for _, control := range controls {
+		if !strings.Contains(control, " disabled") {
+			t.Errorf("enabled before the access mode arrives: %s", control)
+		}
+	}
+}

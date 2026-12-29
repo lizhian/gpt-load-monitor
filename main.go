@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"embed"
 	"errors"
-	"html/template"
 	"log"
 	"net"
 	"net/http"
@@ -16,11 +13,7 @@ import (
 	"time"
 
 	"gpt-load-monitor/internal/gptload"
-	"gpt-load-monitor/internal/period"
 )
-
-//go:embed web/*.html web/assets/*
-var web embed.FS
 
 func main() {
 	cfg, err := loadConfig()
@@ -97,15 +90,8 @@ func newApp(cfg config, now func() time.Time) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
-	var indexPage bytes.Buffer
-	indexTemplate := template.Must(template.ParseFS(web, "web/index.html"))
-	defaultRange, _ := period.Parse("")
-	page := struct {
-		MainSiteURL       string
-		Ranges            []period.Preset
-		DefaultRangeLabel string
-	}{cfg.baseURL, period.Presets(), defaultRange.Label}
-	if err := indexTemplate.ExecuteTemplate(&indexPage, "index.html", page); err != nil {
+	indexPage, err := renderIndex(cfg.baseURL)
+	if err != nil {
 		return nil, err
 	}
 	up := gptload.New(cfg.baseURL, cfg.upstreamKey, nil)
@@ -119,6 +105,6 @@ func newApp(cfg config, now func() time.Time) (*app, error) {
 		resetCredits:      newResetCreditRunner(up, stores.resetCredits, cfg.autoWeightEnabled, now),
 		modelDetect:       newModelDetectRunner(up, cfg, stores.modelDetect, now),
 		autoWeightEnabled: cfg.autoWeightEnabled,
-		viewer:            newViewer(cfg, indexPage.Bytes()),
+		viewer:            newViewer(cfg, indexPage),
 	}, nil
 }

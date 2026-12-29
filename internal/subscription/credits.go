@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-const MaxCreditMinutes = int(math.MaxInt64 / time.Minute)
+const (
+	MaxCreditMinutes = int(math.MaxInt64 / time.Minute)
+	MaxCreditPercent = 99
+)
 
 type CreditPolicy struct {
 	Mode                    string `json:"mode"`
@@ -27,8 +30,8 @@ func (p CreditPolicy) Validate() error {
 	default:
 		return errors.New("请选择有效的重置卡使用策略。")
 	}
-	if p.Percent < 0 || p.Percent > 99 {
-		return errors.New("窗口剩余百分比须为 0 到 99 的整数。")
+	if p.Percent < 0 || p.Percent > MaxCreditPercent {
+		return fmt.Errorf("窗口剩余百分比须为 0 到 %d 的整数。", MaxCreditPercent)
 	}
 	switch p.Window {
 	case "weekly", "five_hour", "both":
