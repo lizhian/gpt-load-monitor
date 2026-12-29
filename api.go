@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"time"
+
+	"gpt-load-monitor/internal/gptload"
 )
 
 func (a *app) handler() http.Handler {
@@ -93,6 +95,16 @@ func policyHandler[Input, Output any](update func(context.Context, Input) (Outpu
 
 const dashboardTimeout = 13 * time.Second
 
+func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
+	rangeValue := usageRange(r.URL.Query().Get("range"))
+	if rangeValue == "" {
+		writeError(w, http.StatusBadRequest, "请选择有效的统计时间范围。")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, a.dashboardData(r.Context(), rangeValue))
+}
+
 type fastModeResponse struct {
 	FastMode  *fastModeStatus `json:"fast_mode,omitempty"`
 	SyncError string          `json:"sync_error,omitempty"`
@@ -111,11 +123,11 @@ func (a *app) updateFastMode(ctx context.Context, input fastModeInput) (fastMode
 	source := "订阅额度"
 	if validated.Mode == fastModePolicyAlwaysOn || validated.Mode == fastModePolicyAlwaysOff {
 		source = "目标分组列表"
-		var groups upstreamModernGroups
-		groups, err = fetchUpstream[upstreamModernGroups](ctx, a.upstream, "/api/modern/groups")
-		snap.FastTargets = groups.fastModeTargets()
+		var groups gptload.Groups
+		groups, err = a.upstream.Groups(ctx)
+		snap.FastTargets = fastModeTargets(groups.Items)
 	} else {
-		snap, err = a.upstream.loadSubscriptionSnapshot(ctx, a.now())
+		snap, err = loadSubscriptionSnapshot(ctx, a.upstream, a.now())
 	}
 
 	var status *fastModeStatus
@@ -132,10 +144,10 @@ func (a *app) updateFastMode(ctx context.Context, input fastModeInput) (fastMode
 			Error:          "Fast 模式状态暂时无法更新。",
 		}
 	} else {
-		if err := a.upstream.syncFastMode(ctx, snap, validated); err != nil {
+		if err := syncFastMode(ctx, a.upstream, snap, validated); err != nil {
 			syncErrMsg = err.Error()
 		}
-		status = a.upstream.loadFastModeStatus(ctx, snap, validated, a.autoWeightEnabled)
+		status = loadFastModeStatus(ctx, a.upstream, snap, validated, a.autoWeightEnabled)
 	}
 	a.adjuster.recordFastModeError(syncErrMsg)
 	return fastModeResponse{FastMode: status, SyncError: syncErrMsg}, nil

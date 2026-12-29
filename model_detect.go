@@ -3,13 +3,9 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +17,7 @@ import (
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 
+	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/period"
 )
 
@@ -344,92 +341,6 @@ func nextModelDetectTime(now, lastRunAt time.Time, interval time.Duration) time.
 	return clampToModelDetectWindow(due)
 }
 
-type managedAccessKeyOption struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	KeySuffix string `json:"key_suffix"`
-}
-
-type managedAccessKeyFilter struct {
-	Groups       []int64  `json:"groups"`
-	Protocols    []string `json:"protocols"`
-	Models       []string `json:"models"`
-	AllowedCIDRs []string `json:"allowed_cidrs"`
-}
-
-func (u upstream) listManagedAccessKeys(ctx context.Context) ([]managedAccessKeyOption, error) {
-	return fetchUpstream[[]managedAccessKeyOption](ctx, u, "/api/access-keys/options")
-}
-
-func (u upstream) createManagedAccessKey(ctx context.Context, modelID, idempotencyKey string) (int64, string, error) {
-	payload := struct {
-		Name    string                 `json:"name"`
-		Status  string                 `json:"status"`
-		Filters managedAccessKeyFilter `json:"filters"`
-	}{
-		Name:   modelDetectAccessKeyName,
-		Status: "disabled",
-		Filters: managedAccessKeyFilter{
-			Groups:       []int64{},
-			Protocols:    []string{},
-			Models:       []string{modelID},
-			AllowedCIDRs: []string{},
-		},
-	}
-	resp, err := doUpstreamWithKey[struct {
-		ID     int64  `json:"id"`
-		Status string `json:"status"`
-	}](ctx, u, http.MethodPost, "/api/access-keys", payload, idempotencyKey)
-	if err != nil {
-		return 0, "", err
-	}
-	if resp.ID <= 0 {
-		return 0, "", errors.New("management API did not return created access key ID")
-	}
-	return resp.ID, resp.Status, nil
-}
-
-func (u upstream) setManagedAccessKeyState(ctx context.Context, id int64, status string, modelID string) error {
-	path := fmt.Sprintf("/api/access-keys/%d", id)
-	var payload any
-	if status == "active" {
-		payload = struct {
-			Status  string                 `json:"status"`
-			Filters managedAccessKeyFilter `json:"filters"`
-		}{
-			Status: status,
-			Filters: managedAccessKeyFilter{
-				Groups:       []int64{},
-				Protocols:    []string{},
-				Models:       []string{modelID},
-				AllowedCIDRs: []string{},
-			},
-		}
-	} else {
-		payload = struct {
-			Status string `json:"status"`
-		}{Status: status}
-	}
-	_, err := doUpstream[json.RawMessage](ctx, u, http.MethodPut, path, payload)
-	return err
-}
-
-func (u upstream) revealManagedAccessKey(ctx context.Context, id int64) (string, error) {
-	path := fmt.Sprintf("/api/access-keys/%d/reveal", id)
-	resp, err := doUpstream[struct {
-		ID  int64  `json:"id"`
-		Key string `json:"key"`
-	}](ctx, u, http.MethodPost, path, nil)
-	if err != nil {
-		return "", err
-	}
-	if resp.ID != id || strings.TrimSpace(resp.Key) == "" {
-		return "", errors.New("management API did not return access key plaintext")
-	}
-	return resp.Key, nil
-}
-
 type modelDetectProbeFunc func(ctx context.Context, cfg lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error)
 
 type lmfpdProbeLoader struct {
@@ -490,19 +401,8 @@ func (l *lmfpdProbeLoader) probe(ctx context.Context, cfg lmfpd.DetectConfig) (*
 	return res, det.BuiltAt(), nil
 }
 
-func newModelDetectIdempotencyKey() string {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		sum := sha256.Sum256([]byte(fmt.Sprintf("model-detect:%d", time.Now().UnixNano())))
-		copy(b[:], sum[:16])
-	}
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
 type modelDetectRunner struct {
-	upstream          upstream
+	upstream          *gptload.Client
 	endpointURL       string
 	store             *modelDetectStore
 	probe             modelDetectProbeFunc
@@ -522,7 +422,7 @@ type modelDetectRunner struct {
 	seq             atomic.Int64
 }
 
-func newModelDetectRunner(up upstream, cfg config, store *modelDetectStore, now func() time.Time) *modelDetectRunner {
+func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStore, now func() time.Time) *modelDetectRunner {
 	configPath := cmp.Or(cfg.modelDetectConfigFile, cfg.configFile)
 	loader := newLMFPDProbeLoader(configPath, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir)
 	snap := store.Snapshot()
@@ -715,7 +615,7 @@ func (r *modelDetectRunner) tryClaimRun() bool {
 	return true
 }
 
-func findManagedAccessKey(keys []managedAccessKeyOption, storedID int64) (managedAccessKeyOption, bool) {
+func findManagedAccessKey(keys []gptload.AccessKey, storedID int64) (gptload.AccessKey, bool) {
 	if storedID > 0 {
 		for _, k := range keys {
 			if k.ID == storedID && k.Name == modelDetectAccessKeyName {
@@ -728,14 +628,14 @@ func findManagedAccessKey(keys []managedAccessKeyOption, storedID int64) (manage
 			return k, true
 		}
 	}
-	return managedAccessKeyOption{}, false
+	return gptload.AccessKey{}, false
 }
 
 func (r *modelDetectRunner) disableKeyWithRetry(keyID int64) error {
 	var lastErr error
 	for attempt := 1; attempt <= modelDetectDisableAttempts; attempt++ {
 		disableCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := r.upstream.setManagedAccessKeyState(disableCtx, keyID, "disabled", "")
+		err := r.upstream.DisableKey(disableCtx, keyID)
 		cancel()
 		if err == nil {
 			r.mu.Lock()
@@ -760,7 +660,7 @@ func (r *modelDetectRunner) disableKeyWithRetry(keyID int64) error {
 
 func (r *modelDetectRunner) ensureAccessKeyDisabled(ctx context.Context) {
 	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	keys, err := r.upstream.listManagedAccessKeys(checkCtx)
+	keys, err := r.upstream.AccessKeys(checkCtx)
 	cancel()
 	if err != nil {
 		log.Printf("GPT-Load model detect startup key check: %v", err)
@@ -798,7 +698,7 @@ func (r *modelDetectRunner) ensureAccessKeyDisabled(ctx context.Context) {
 }
 
 func (r *modelDetectRunner) resolveOrCreateAccessKey(ctx context.Context, modelID string) (int64, error) {
-	keys, err := r.upstream.listManagedAccessKeys(ctx)
+	keys, err := r.upstream.AccessKeys(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("查询 AccessKey 列表失败：%w", err)
 	}
@@ -811,7 +711,7 @@ func (r *modelDetectRunner) resolveOrCreateAccessKey(ctx context.Context, modelI
 		}
 		return found.ID, nil
 	}
-	id, _, err := r.upstream.createManagedAccessKey(ctx, modelID, newModelDetectIdempotencyKey())
+	id, err := r.upstream.CreateDisabledKey(ctx, modelDetectAccessKeyName, modelID)
 	if err != nil {
 		return 0, fmt.Errorf("创建检测专用 AccessKey 失败：%w", err)
 	}
@@ -866,7 +766,7 @@ func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg 
 		rec.Error = err.Error()
 		return
 	}
-	if err := r.upstream.setManagedAccessKeyState(ctx, keyID, "active", cfg.ModelID); err != nil {
+	if err := r.upstream.EnableKeyForModel(ctx, keyID, cfg.ModelID); err != nil {
 		rec.Error = fmt.Sprintf("启用检测专用 AccessKey 失败：%v", err)
 		return
 	}
@@ -877,7 +777,7 @@ func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg 
 		_ = r.disableKeyWithRetry(keyID)
 	}()
 
-	plaintext, err := r.upstream.revealManagedAccessKey(ctx, keyID)
+	plaintext, err := r.upstream.RevealKey(ctx, keyID)
 	if err != nil {
 		rec.Error = fmt.Sprintf("读取检测专用 AccessKey 失败：%v", err)
 		return

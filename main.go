@@ -11,6 +11,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"gpt-load-monitor/internal/gptload"
 )
 
 //go:embed web/*.html web/assets/*
@@ -47,7 +49,7 @@ func main() {
 
 type app struct {
 	monthlyPrices     map[string]float64
-	upstream          upstream
+	upstream          *gptload.Client
 	modelCache        modelCacheStore
 	adjuster          *weightAdjuster
 	fastMode          *fastModeStore
@@ -68,17 +70,7 @@ func newApp(cfg config, now func() time.Time) (*app, error) {
 	if err := indexTemplate.ExecuteTemplate(&indexPage, "index.html", struct{ MainSiteURL string }{cfg.baseURL}); err != nil {
 		return nil, err
 	}
-	up := upstream{
-		baseURL: cfg.baseURL,
-		key:     cfg.upstreamKey,
-		slots:   make(chan struct{}, 8),
-		client: &http.Client{
-			Timeout: 8 * time.Second,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}
+	up := gptload.New(cfg.baseURL, cfg.upstreamKey, nil)
 	adjuster := newWeightAdjuster(up, stores.fastMode, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
 	return &app{
 		monthlyPrices:     cfg.monthlyPrices,

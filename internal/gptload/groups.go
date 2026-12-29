@@ -1,0 +1,147 @@
+package gptload
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"gpt-load-monitor/internal/subscription"
+)
+
+const (
+	credentialPageSize = 100
+	maxCredentialPages = 1000
+)
+
+type Groups struct {
+	ObservedAt int64                `json:"observed_at_ms"`
+	Items      []subscription.Group `json:"items"`
+}
+
+type credentialsPage struct {
+	ObservedAt int64                     `json:"observed_at_ms"`
+	Items      []subscription.Credential `json:"items"`
+	Pagination struct {
+		Page       int `json:"page"`
+		PageSize   int `json:"page_size"`
+		TotalItems int `json:"total_items"`
+		TotalPages int `json:"total_pages"`
+	} `json:"pagination"`
+}
+
+func (c *Client) Groups(ctx context.Context) (Groups, error) {
+	return get[Groups](ctx, c, "/api/modern/groups")
+}
+
+func (c *Client) GroupCredentials(ctx context.Context, groupID int64) ([]subscription.Credential, int64, error) {
+	var all []subscription.Credential
+	var observedAtMS int64
+	for page := 1; page <= maxCredentialPages; page++ {
+		path := fmt.Sprintf("/api/modern/groups/%d/credentials?page=%d&page_size=%d", groupID, page, credentialPageSize)
+		resp, err := get[credentialsPage](ctx, c, path)
+		if err != nil {
+			return nil, 0, err
+		}
+		observedAtMS = max(observedAtMS, resp.ObservedAt)
+		all = append(all, resp.Items...)
+		if len(resp.Items) == 0 || page >= resp.Pagination.TotalPages {
+			break
+		}
+	}
+	return all, observedAtMS, nil
+}
+
+func (c *Client) UpdateWeight(ctx context.Context, groupID, credentialID int64, weight int) error {
+	path := fmt.Sprintf("/api/groups/%d/credentials/%d", groupID, credentialID)
+	return c.put(ctx, path, struct {
+		WeightManual int `json:"weight_manual"`
+	}{WeightManual: weight})
+}
+
+type groupSettings struct {
+	Overrides map[string]json.RawMessage `json:"overrides"`
+}
+
+func (c *Client) GroupOverrides(ctx context.Context, groupID int64) (map[string]json.RawMessage, error) {
+	path := fmt.Sprintf("/api/groups/%d/settings", groupID)
+	resp, err := get[groupSettings](ctx, c, path)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Overrides == nil {
+		return map[string]json.RawMessage{}, nil
+	}
+	return resp.Overrides, nil
+}
+
+func (c *Client) UpdateOverrides(ctx context.Context, groupID int64, overrides map[string]json.RawMessage) error {
+	path := fmt.Sprintf("/api/groups/%d/settings", groupID)
+	return c.put(ctx, path, groupSettings{Overrides: overrides})
+}
+
+func (c *Client) RefreshObservation(ctx context.Context, groupID, credentialID int64) (subscription.CredentialObservation, error) {
+	path := fmt.Sprintf("/api/groups/%d/credentials/%d/observation-refresh", groupID, credentialID)
+	obs, err := request[*subscription.CredentialObservation](ctx, c, http.MethodPost, path, struct{}{}, "")
+	if err != nil {
+		return subscription.CredentialObservation{}, err
+	}
+	if obs == nil {
+		return subscription.CredentialObservation{}, errors.New("management API did not return observation data")
+	}
+	return *obs, nil
+}
+
+// CreditKey must stay stable across uncertain responses and restarts.
+// Only an explicit rejection changes the attempt for an unchanged trigger.
+func CreditKey(groupID, credentialID int64, trigger string, available int64, attempt int) string {
+	b := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%s:%d:%d", groupID, credentialID, trigger, available, attempt)))
+	return formatIdempotencyKey([16]byte(b[:16]))
+}
+
+func (c *Client) ConsumeResetCredit(ctx context.Context, groupID, credentialID int64, key string) error {
+	path := fmt.Sprintf("/api/groups/%d/credentials/%d/reset-credits/consume", groupID, credentialID)
+	_, err := request[json.RawMessage](ctx, c, http.MethodPost, path, struct{}{}, key)
+	return err
+}
+
+type CreditFailure int
+
+const (
+	CreditUncertain CreditFailure = iota
+	CreditRejected
+	CreditUnauthorized
+	CreditNotSent
+)
+
+// A business code takes precedence over HTTP status: a rejection can be a
+// 502, while a 409 can mean that the credential needs reauthorization.
+func ClassifyCreditFailure(err error) CreditFailure {
+	// In-flight cancellation is wrapped by http.Client and remains uncertain.
+	if err == context.Canceled || err == context.DeadlineExceeded {
+		return CreditNotSent
+	}
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) {
+		return CreditUncertain
+	}
+	for _, code := range []string{apiErr.errorCode, apiErr.code, apiErr.message} {
+		switch strings.ToLower(strings.TrimSpace(code)) {
+		case "reset_credit_rejected", "reset_credit_unavailable", "credential_reauthorization_required":
+			return CreditRejected
+		case "reset_credit_outcome_unknown", "reset_credit_preparation_failed":
+			return CreditUncertain
+		}
+	}
+	switch apiErr.status {
+	case http.StatusTooManyRequests, http.StatusConflict:
+		return CreditRejected
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return CreditUnauthorized
+	default:
+		return CreditUncertain
+	}
+}

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"gpt-load-monitor/internal/gptload"
 )
 
 const weightAdjustTimeout = 45 * time.Second
@@ -20,7 +22,7 @@ type weightAdjustStatus struct {
 }
 
 type weightAdjuster struct {
-	upstream upstream
+	upstream *gptload.Client
 	enabled  bool
 	interval time.Duration
 	now      func() time.Time
@@ -30,7 +32,7 @@ type weightAdjuster struct {
 	status weightAdjustStatus
 }
 
-func newWeightAdjuster(u upstream, store *fastModeStore, enabled bool, interval time.Duration, now func() time.Time) *weightAdjuster {
+func newWeightAdjuster(u *gptload.Client, store *fastModeStore, enabled bool, interval time.Duration, now func() time.Time) *weightAdjuster {
 	return &weightAdjuster{
 		upstream: u,
 		enabled:  enabled,
@@ -75,7 +77,7 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 		return nil
 	}
 	now := w.now()
-	snap, err := w.upstream.loadSubscriptionSnapshot(ctx, now)
+	snap, err := loadSubscriptionSnapshot(ctx, w.upstream, now)
 	if err != nil {
 		log.Printf("GPT-Load auto-weight snapshot: %v", err)
 		w.recordStatus(now, "订阅账号与额度拉取失败，本轮未调整权重。", "")
@@ -87,7 +89,7 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for _, item := range planned {
 		wg.Go(func() {
-			if err := w.upstream.updateCredentialWeight(ctx, item.GroupID, item.CredentialID, item.Target); err != nil {
+			if err := w.upstream.UpdateWeight(ctx, item.GroupID, item.CredentialID, item.Target); err != nil {
 				failed.Add(1)
 				log.Printf("GPT-Load auto-weight update group=%d credential=%d target=%d: %v", item.GroupID, item.CredentialID, item.Target, err)
 			}
@@ -101,7 +103,7 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 		weightErrMsg = fmt.Sprintf("本轮 %d/%d 个凭据权重更新失败，详见服务端日志。", count, len(planned))
 		weightErr = errors.New(weightErrMsg)
 	}
-	fastErr := w.upstream.syncFastMode(ctx, snap, w.fastMode.Get())
+	fastErr := syncFastMode(ctx, w.upstream, snap, w.fastMode.Get())
 	var fastErrMsg string
 	if fastErr != nil {
 		fastErrMsg = fastErr.Error()

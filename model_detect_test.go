@@ -19,12 +19,13 @@ import (
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 
+	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/period"
 )
 
 type fakeAccessKeyUpstream struct {
 	mu                 sync.Mutex
-	keys               []managedAccessKeyOption
+	keys               []gptload.AccessKey
 	nextID             int64
 	plaintext          map[int64]string
 	actions            []string
@@ -57,7 +58,7 @@ func (f *fakeAccessKeyUpstream) server(t *testing.T) *httptest.Server {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/access-keys/options":
 			f.actions = append(f.actions, "list")
-			out := make([]managedAccessKeyOption, len(f.keys))
+			out := make([]gptload.AccessKey, len(f.keys))
 			copy(out, f.keys)
 			writeOK(out)
 
@@ -77,7 +78,7 @@ func (f *fakeAccessKeyUpstream) server(t *testing.T) *httptest.Server {
 			f.nextID++
 			name, _ := body["name"].(string)
 			status, _ := body["status"].(string)
-			f.keys = append(f.keys, managedAccessKeyOption{ID: id, Name: name, Status: status, KeySuffix: "demo"})
+			f.keys = append(f.keys, gptload.AccessKey{ID: id, Name: name, Status: status})
 			f.plaintext[id] = fmt.Sprintf("sk-gl-secret-plaintext-%d", id)
 			writeOK(map[string]any{"id": id, "status": status, "key": f.plaintext[id]})
 
@@ -119,15 +120,6 @@ func (f *fakeAccessKeyUpstream) server(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func testUpstreamForURL(baseURL string) upstream {
-	return upstream{
-		baseURL: baseURL,
-		key:     "admin-key",
-		client:  &http.Client{Timeout: 5 * time.Second},
-		slots:   make(chan struct{}, 8),
-	}
-}
-
 func floatPtr(v float64) *float64 { return &v }
 func strPtr(v string) *string     { return &v }
 func boolPtr(v bool) *bool        { return &v }
@@ -167,7 +159,7 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openStores: %v", err)
 	}
-	runner := newModelDetectRunner(testUpstreamForURL(srv.URL), cfg, stores.modelDetect, func() time.Time { return now })
+	runner := newModelDetectRunner(gptload.New(srv.URL, "admin-key", nil), cfg, stores.modelDetect, func() time.Time { return now })
 	runner.disableRetryDelay = 0
 
 	var seenKey string
@@ -343,7 +335,7 @@ func TestModelDetectSchedule(t *testing.T) {
 		if err != nil {
 			t.Fatalf("openStores: %v", err)
 		}
-		runner := newModelDetectRunner(testUpstreamForURL(srv.URL), cfg, stores.modelDetect, func() time.Time { return outside })
+		runner := newModelDetectRunner(gptload.New(srv.URL, "admin-key", nil), cfg, stores.modelDetect, func() time.Time { return outside })
 		runner.disableRetryDelay = 0
 
 		started := make(chan struct{})

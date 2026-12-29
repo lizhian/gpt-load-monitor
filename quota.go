@@ -2,19 +2,12 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"net/url"
-	"strconv"
 	"sync"
 	"time"
 
+	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/subscription"
 	"gpt-load-monitor/internal/usage"
-)
-
-const (
-	credentialPageSize = 100
-	maxCredentialPages = 1000
 )
 
 type subscriptionSnapshot struct {
@@ -28,24 +21,8 @@ type fastModeTargetGroup struct {
 	Models  []string
 }
 
-type upstreamModernGroups struct {
-	ObservedAt int64                `json:"observed_at_ms"`
-	Items      []subscription.Group `json:"items"`
-}
-
-type upstreamGroupCredentials struct {
-	ObservedAt int64                     `json:"observed_at_ms"`
-	Items      []subscription.Credential `json:"items"`
-	Pagination struct {
-		Page       int `json:"page"`
-		PageSize   int `json:"page_size"`
-		TotalItems int `json:"total_items"`
-		TotalPages int `json:"total_pages"`
-	} `json:"pagination"`
-}
-
-func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (subscriptionSnapshot, error) {
-	groupsResp, err := fetchUpstream[upstreamModernGroups](ctx, u, "/api/modern/groups")
+func loadSubscriptionSnapshot(ctx context.Context, u *gptload.Client, now time.Time) (subscriptionSnapshot, error) {
+	groupsResp, err := u.Groups(ctx)
 	if err != nil {
 		return subscriptionSnapshot{}, err
 	}
@@ -61,7 +38,7 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 	for i := range groups {
 		wg.Go(func() {
 			g := &groups[i]
-			g.Items, g.ObservedAt, errs[i] = u.fetchGroupCredentialsAllPages(ctx, g.Group.ID)
+			g.Items, g.ObservedAt, errs[i] = u.GroupCredentials(ctx, g.Group.ID)
 		})
 	}
 	wg.Wait()
@@ -72,14 +49,14 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 	}
 	snap := subscriptionSnapshot{
 		Snapshot:    subscription.Aggregate(groupsResp.ObservedAt, groups),
-		FastTargets: groupsResp.fastModeTargets(),
+		FastTargets: fastModeTargets(groupsResp.Items),
 	}
 	load := func(span usage.Span, ids []int64) []*usage.Summary {
 		results := make([]*usage.Summary, len(ids))
 		var group sync.WaitGroup
 		for i, id := range ids {
 			group.Go(func() {
-				summary, err := u.readUsageSummary(ctx, span, url.Values{"credential_id": {strconv.FormatInt(id, 10)}})
+				summary, err := u.CredentialUsage(ctx, span, id)
 				if err == nil {
 					results[i] = &summary
 				}
@@ -98,22 +75,4 @@ func (u upstream) loadSubscriptionSnapshot(ctx context.Context, now time.Time) (
 	}
 	snap.FastTotals = snap.Totals(groupIDs)
 	return snap, nil
-}
-
-func (u upstream) fetchGroupCredentialsAllPages(ctx context.Context, groupID int64) ([]subscription.Credential, int64, error) {
-	var all []subscription.Credential
-	var observedAtMS int64
-	for page := 1; page <= maxCredentialPages; page++ {
-		path := fmt.Sprintf("/api/modern/groups/%d/credentials?page=%d&page_size=%d", groupID, page, credentialPageSize)
-		resp, err := fetchUpstream[upstreamGroupCredentials](ctx, u, path)
-		if err != nil {
-			return nil, 0, err
-		}
-		observedAtMS = max(observedAtMS, resp.ObservedAt)
-		all = append(all, resp.Items...)
-		if len(resp.Items) == 0 || page >= resp.Pagination.TotalPages {
-			break
-		}
-	}
-	return all, observedAtMS, nil
 }

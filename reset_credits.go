@@ -3,18 +3,15 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math"
-	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/subscription"
 )
 
@@ -192,64 +189,6 @@ func resetCreditTrigger(p resetCreditPolicy, obs *subscription.CredentialObserva
 	return ""
 }
 
-func resetCreditIdempotencyKey(groupID, credentialID int64, trigger string, available int64, attempt int) string {
-	b := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%s:%d:%d", groupID, credentialID, trigger, available, attempt)))
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
-}
-
-func (u upstream) refreshCredentialObservation(ctx context.Context, groupID, credentialID int64) (subscription.CredentialObservation, error) {
-	path := fmt.Sprintf("/api/groups/%d/credentials/%d/observation-refresh", groupID, credentialID)
-	obs, err := doUpstream[*subscription.CredentialObservation](ctx, u, http.MethodPost, path, struct{}{})
-	if err != nil {
-		return subscription.CredentialObservation{}, err
-	}
-	if obs == nil {
-		return subscription.CredentialObservation{}, errors.New("management API did not return observation data")
-	}
-	return *obs, nil
-}
-
-func (u upstream) consumeCredentialResetCredit(ctx context.Context, groupID, credentialID int64, key string) error {
-	path := fmt.Sprintf("/api/groups/%d/credentials/%d/reset-credits/consume", groupID, credentialID)
-	_, err := doUpstreamWithKey[json.RawMessage](ctx, u, http.MethodPost, path, struct{}{}, key)
-	return err
-}
-
-type resetCreditFailure int
-
-const (
-	resetCreditUncertain resetCreditFailure = iota
-	resetCreditRejected
-	resetCreditUnauthorized
-)
-
-// A business code takes precedence over HTTP status: a rejection can be a
-// 502, while a 409 can mean that the credential needs reauthorization.
-func classifyResetCreditFailure(err error) resetCreditFailure {
-	var apiErr *upstreamAPIError
-	if !errors.As(err, &apiErr) {
-		return resetCreditUncertain
-	}
-	for _, code := range []string{apiErr.errorCode, apiErr.code, apiErr.message} {
-		switch strings.ToLower(strings.TrimSpace(code)) {
-		case "reset_credit_rejected", "reset_credit_unavailable", "credential_reauthorization_required":
-			return resetCreditRejected
-		case "reset_credit_outcome_unknown", "reset_credit_preparation_failed":
-			return resetCreditUncertain
-		}
-	}
-	switch apiErr.status {
-	case http.StatusTooManyRequests, http.StatusConflict:
-		return resetCreditRejected
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return resetCreditUnauthorized
-	default:
-		return resetCreditUncertain
-	}
-}
-
 type resetCreditRetry struct {
 	trigger             string
 	available           int64
@@ -266,7 +205,7 @@ type creditMember struct {
 }
 
 type resetCreditRunner struct {
-	upstream   upstream
+	upstream   *gptload.Client
 	store      *resetCreditPolicyStore
 	now        func() time.Time
 	runMu      sync.Mutex
@@ -275,7 +214,7 @@ type resetCreditRunner struct {
 	retries    map[subscription.AccountKey]resetCreditRetry
 }
 
-func newResetCreditRunner(u upstream, store *resetCreditPolicyStore, now func() time.Time) *resetCreditRunner {
+func newResetCreditRunner(u *gptload.Client, store *resetCreditPolicyStore, now func() time.Time) *resetCreditRunner {
 	return &resetCreditRunner{upstream: u, store: store, now: now, retries: make(map[subscription.AccountKey]resetCreditRetry)}
 }
 
@@ -352,8 +291,8 @@ func (r *resetCreditRunner) RunOnce(ctx context.Context) error {
 	return err
 }
 
-func (u upstream) resetCreditAccounts(ctx context.Context) (map[subscription.AccountKey][]creditMember, error) {
-	groups, err := fetchUpstream[upstreamModernGroups](ctx, u, "/api/modern/groups")
+func (r *resetCreditRunner) accounts(ctx context.Context) (map[subscription.AccountKey][]creditMember, error) {
+	groups, err := r.upstream.Groups(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +301,7 @@ func (u upstream) resetCreditAccounts(ctx context.Context) (map[subscription.Acc
 		if !g.CanUseResetCredits() {
 			continue
 		}
-		creds, _, err := u.fetchGroupCredentialsAllPages(ctx, g.ID)
+		creds, _, err := r.upstream.GroupCredentials(ctx, g.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -378,7 +317,7 @@ func (u upstream) resetCreditAccounts(ctx context.Context) (map[subscription.Acc
 }
 
 func (r *resetCreditRunner) scan(ctx context.Context, p resetCreditPolicy) error {
-	accounts, err := r.upstream.resetCreditAccounts(ctx)
+	accounts, err := r.accounts(ctx)
 	if err != nil {
 		log.Printf("GPT-Load reset credit accounts: %v", err)
 		return errors.New("订阅账号拉取失败，本轮未使用重置卡。")
@@ -430,7 +369,7 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p resetCreditPol
 	if retry.trigger == "" && recent && !anyTriggered {
 		return nil
 	}
-	fresh, err := r.upstream.refreshCredentialObservation(ctx, rep.groupID, rep.cred.ID)
+	fresh, err := r.upstream.RefreshObservation(ctx, rep.groupID, rep.cred.ID)
 	if err != nil {
 		return fmt.Errorf("refresh: %w", err)
 	}
@@ -450,7 +389,7 @@ func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, ke
 	groupID, credentialID, idempotencyKey := retry.pendingGroupID, retry.pendingCredentialID, retry.pendingKey
 	if idempotencyKey == "" {
 		groupID, credentialID = members[0].groupID, members[0].cred.ID
-		idempotencyKey = resetCreditIdempotencyKey(groupID, credentialID, retry.trigger, retry.available, retry.attempt)
+		idempotencyKey = gptload.CreditKey(groupID, credentialID, retry.trigger, retry.available, retry.attempt)
 	}
 	if r.store.Get() != p {
 		return nil
@@ -458,20 +397,17 @@ func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, ke
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := r.upstream.consumeCredentialResetCredit(ctx, groupID, credentialID, idempotencyKey); err != nil {
-		// Waiting for a slot returns ctx.Err() directly. Client.Do wraps
-		// in-flight cancellation, which still needs confirmation.
-		if err == ctx.Err() {
+	if err := r.upstream.ConsumeResetCredit(ctx, groupID, credentialID, idempotencyKey); err != nil {
+		switch gptload.ClassifyCreditFailure(err) {
+		case gptload.CreditNotSent:
 			return err
-		}
-		switch classifyResetCreditFailure(err) {
-		case resetCreditUncertain:
+		case gptload.CreditUncertain:
 			retry.pendingGroupID, retry.pendingCredentialID, retry.pendingKey = groupID, credentialID, idempotencyKey
-		case resetCreditRejected:
+		case gptload.CreditRejected:
 			retry.pendingGroupID, retry.pendingCredentialID, retry.pendingKey = 0, 0, ""
 			retry.cooldownUntil = r.now().Add(time.Minute)
 			retry.attempt++
-		case resetCreditUnauthorized:
+		case gptload.CreditUnauthorized:
 			retry.cooldownUntil = r.now().Add(time.Minute)
 			err = fmt.Errorf("authorization required: %w", err)
 		}
@@ -483,7 +419,7 @@ func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, ke
 		if sibling.groupID == groupID && sibling.cred.ID == credentialID {
 			continue
 		}
-		if _, err := r.upstream.refreshCredentialObservation(ctx, sibling.groupID, sibling.cred.ID); err != nil {
+		if _, err := r.upstream.RefreshObservation(ctx, sibling.groupID, sibling.cred.ID); err != nil {
 			log.Printf("GPT-Load reset credit sibling refresh group=%d credential=%d: %v", sibling.groupID, sibling.cred.ID, err)
 		}
 	}

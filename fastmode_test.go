@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gpt-load-monitor/internal/gptload"
 )
 
 func TestIsFastModeModelAndExtract(t *testing.T) {
@@ -357,7 +359,7 @@ func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	up := upstream{baseURL: srv.URL, key: "secret-key", slots: make(chan struct{}, 8), client: srv.Client()}
+	up := gptload.New(srv.URL, "secret-key", nil)
 	adjuster := newWeightAdjuster(up, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 
 	// 1. Total = $25 + $76 = $101 > $100 -> enables Fast mode on groups 1 and 2 only.
@@ -772,7 +774,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, store.fastMode, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newWeightAdjuster(gptload.New(srv.URL, "k", nil), store.fastMode, true, 30*time.Minute, func() time.Time { return now })
 
 	checkState := func(want string) {
 		t.Helper()

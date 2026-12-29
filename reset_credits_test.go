@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/subscription"
 )
 
@@ -173,7 +174,7 @@ func testCreditRunner(t *testing.T, now func() time.Time, mode string, transport
 	if err := store.resetCredits.Save(resetCreditPolicyInput{Mode: mode}); err != nil {
 		t.Fatal(err)
 	}
-	u := upstream{baseURL: "https://upstream.test", key: "test-key", slots: make(chan struct{}, 1), client: &http.Client{Transport: transport}}
+	u := gptload.New("https://upstream.test", "test-key", transport)
 	return newResetCreditRunner(u, store.resetCredits, now)
 }
 
@@ -263,7 +264,11 @@ type creditScenario struct {
 
 func (s *creditScenario) runner(t *testing.T) *resetCreditRunner {
 	t.Helper()
-	return testCreditRunner(t, func() time.Time { return s.now }, "quota", func(req *http.Request) (*http.Response, error) {
+	return testCreditRunner(t, func() time.Time { return s.now }, "quota", s.transport(t))
+}
+
+func (s *creditScenario) transport(t *testing.T) creditTransport {
+	return func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/api/modern/groups":
 			return creditData(oneCreditGroup)
@@ -282,7 +287,7 @@ func (s *creditScenario) runner(t *testing.T) *resetCreditRunner {
 			t.Errorf("unexpected request %s", req.URL)
 			return creditResponse(404, "")
 		}
-	})
+	}
 }
 
 func TestResetCreditRefreshThrottle(t *testing.T) {
@@ -426,8 +431,8 @@ func TestResetCreditPendingReauthorization(t *testing.T) {
 		s.now = s.now.Add(time.Minute)
 	}
 	s.consume = nil
-	first := resetCreditIdempotencyKey(1, 11, "quota:weekly:0", 2, 0)
-	second := resetCreditIdempotencyKey(1, 11, "quota:weekly:0", 2, 1)
+	first := gptload.CreditKey(1, 11, "quota:weekly:0", 2, 0)
+	second := gptload.CreditKey(1, 11, "quota:weekly:0", 2, 1)
 	if err := runner.RunOnce(t.Context()); err != nil || s.refreshes != 2 || len(runner.retries) != 0 ||
 		!slices.Equal(s.keys, []string{first, first, first, second}) {
 		t.Fatalf("reauthorized: err=%v keys=%v refreshes=%d retries=%v", err, s.keys, s.refreshes, runner.retries)
@@ -492,7 +497,7 @@ func TestResetCreditRecheckAfterRejection(t *testing.T) {
 				if len(s.keys) != 1 {
 					t.Fatalf("unexpected retry %v", s.keys)
 				}
-			} else if len(s.keys) != 2 || s.keys[1] != resetCreditIdempotencyKey(1, 11, tc.trigger, tc.available, 0) {
+			} else if len(s.keys) != 2 || s.keys[1] != gptload.CreditKey(1, 11, tc.trigger, tc.available, 0) {
 				t.Fatalf("attempt did not reset: %v", s.keys)
 			}
 		})
@@ -535,9 +540,13 @@ func TestResetCreditManualCancelsQueuedConsume(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		refreshing, release := make(chan struct{}), make(chan struct{})
 		s := creditScenario{now: time.Now(), local: creditObservation, fresh: creditObservation}
-		runner := s.runner(t)
-		transport := runner.upstream.client.Transport
-		runner.upstream.client.Transport = creditTransport(func(req *http.Request) (*http.Response, error) {
+		transport := s.transport(t)
+		block := make(chan struct{})
+		runner := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/api/health" {
+				<-block
+				return creditData(`{}`)
+			}
 			if strings.HasSuffix(req.URL.Path, "/observation-refresh") {
 				close(refreshing)
 				<-release
@@ -550,8 +559,11 @@ func TestResetCreditManualCancelsQueuedConsume(t *testing.T) {
 			_ = runner.RunOnce(t.Context())
 		}()
 		<-refreshing
-		// Take the only slot as soon as refresh releases it, ahead of consume.
-		go func() { runner.upstream.slots <- struct{}{} }()
+		// Fill every management slot. One waiter will get the refresh slot
+		// before the scan tries to consume the credit.
+		for range 8 {
+			go func() { _, _ = runner.upstream.Health(t.Context()) }()
+		}
 		synctest.Wait()
 		close(release)
 		synctest.Wait()
@@ -571,7 +583,7 @@ func TestResetCreditManualCancelsQueuedConsume(t *testing.T) {
 		default:
 			t.Error("scan still waiting for a slot after manual update")
 		}
-		<-runner.upstream.slots
+		close(block)
 		<-done
 		if len(s.keys) != 0 || len(runner.retries) != 0 {
 			t.Fatalf("keys=%v retries=%v", s.keys, runner.retries)
@@ -646,13 +658,13 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 	cfg.autoWeightEnabled = true
 	a := testApp(t, cfg, func() time.Time { return now })
 	var calls int
-	a.upstream.client.Transport = creditTransport(func(req *http.Request) (*http.Response, error) {
+	a.resetCredits.upstream = gptload.New(cfg.baseURL, "test", creditTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
 		if calls == 1 {
 			return creditResponse(500, `{"code":"private"}`)
 		}
 		return creditData(`{"items":[]}`)
-	})
+	}))
 	for _, invalid := range []string{
 		"{}", "null", body + " {}", body + strings.Repeat(" ", 4096), `{"mode":"invalid"}`, `{"mode":"manual","group_id":1}`,
 		`{"mode":"quota","weekly_reset_guard_minutes":-1}`, `{"mode":"quota","weekly_reset_guard_minutes":153722868}`,

@@ -10,12 +10,12 @@ import (
 	"log"
 	"maps"
 	"math"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 
+	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/subscription"
 )
 
@@ -169,33 +169,6 @@ func extractFastModeModels(names []string) []string {
 	}
 	slices.Sort(matched)
 	return matched
-}
-
-type upstreamGroupSettings struct {
-	Overrides map[string]json.RawMessage `json:"overrides"`
-}
-
-func (u upstream) fetchGroupOverrides(ctx context.Context, groupID int64) (map[string]json.RawMessage, error) {
-	path := fmt.Sprintf("/api/groups/%d/settings", groupID)
-	resp, err := fetchUpstream[upstreamGroupSettings](ctx, u, path)
-	if err != nil {
-		return nil, err
-	}
-	if resp.Overrides == nil {
-		return map[string]json.RawMessage{}, nil
-	}
-	return resp.Overrides, nil
-}
-
-func (u upstream) updateGroupOverrides(ctx context.Context, groupID int64, overrides map[string]json.RawMessage) error {
-	if overrides == nil {
-		overrides = map[string]json.RawMessage{}
-	}
-	path := fmt.Sprintf("/api/groups/%d/settings", groupID)
-	_, err := doUpstream[json.RawMessage](ctx, u, http.MethodPut, path, struct {
-		Overrides map[string]json.RawMessage `json:"overrides"`
-	}{Overrides: overrides})
-	return err
 }
 
 type parameterRuleMatch struct {
@@ -444,9 +417,9 @@ func applyGroupFastMode(overrides map[string]json.RawMessage, models []string, e
 	return nextOverrides, true, nil
 }
 
-func (groups upstreamModernGroups) fastModeTargets() []fastModeTargetGroup {
+func fastModeTargets(groups []subscription.Group) []fastModeTargetGroup {
 	var targets []fastModeTargetGroup
-	for _, g := range groups.Items {
+	for _, g := range groups {
 		if !g.Enabled || !g.IsSubscription() {
 			continue
 		}
@@ -463,7 +436,7 @@ func (groups upstreamModernGroups) fastModeTargets() []fastModeTargetGroup {
 	return targets
 }
 
-func (u upstream) loadFastModeStatus(ctx context.Context, snap subscriptionSnapshot, cfg fastModeConfig, writable bool) *fastModeStatus {
+func loadFastModeStatus(ctx context.Context, u *gptload.Client, snap subscriptionSnapshot, cfg fastModeConfig, writable bool) *fastModeStatus {
 	targets := snap.FastTargets
 	if len(targets) == 0 {
 		return nil
@@ -480,7 +453,7 @@ func (u upstream) loadFastModeStatus(ctx context.Context, snap subscriptionSnaps
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Go(func() {
-			overrides, err := u.fetchGroupOverrides(ctx, target.GroupID)
+			overrides, err := u.GroupOverrides(ctx, target.GroupID)
 			if err != nil {
 				errs[i] = err
 				return
@@ -511,7 +484,7 @@ func (u upstream) loadFastModeStatus(ctx context.Context, snap subscriptionSnaps
 	return status
 }
 
-func (u upstream) syncFastMode(ctx context.Context, snap subscriptionSnapshot, cfg fastModeConfig) error {
+func syncFastMode(ctx context.Context, u *gptload.Client, snap subscriptionSnapshot, cfg fastModeConfig) error {
 	if len(snap.FastTargets) == 0 {
 		return nil
 	}
@@ -541,7 +514,7 @@ func (u upstream) syncFastMode(ctx context.Context, snap subscriptionSnapshot, c
 	var wg sync.WaitGroup
 	for _, target := range targets {
 		wg.Go(func() {
-			overrides, err := u.fetchGroupOverrides(ctx, target.GroupID)
+			overrides, err := u.GroupOverrides(ctx, target.GroupID)
 			if err != nil {
 				failed.Add(1)
 				log.Printf("GPT-Load fast mode fetch group=%d: %v", target.GroupID, err)
@@ -556,7 +529,7 @@ func (u upstream) syncFastMode(ctx context.Context, snap subscriptionSnapshot, c
 			if !changed {
 				return
 			}
-			if err := u.updateGroupOverrides(ctx, target.GroupID, next); err != nil {
+			if err := u.UpdateOverrides(ctx, target.GroupID, next); err != nil {
 				failed.Add(1)
 				log.Printf("GPT-Load fast mode update group=%d enable=%t: %v", target.GroupID, enable, err)
 			}
