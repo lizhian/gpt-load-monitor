@@ -17,6 +17,12 @@ func TestCredentialPaginationMustComplete(t *testing.T) {
 	}{
 		{"legacy", []string{`{"items":[{"credential_id":5}]}`}, []int64{5}},
 		{"no credentials", []string{`{"items":[]}`}, []int64{}},
+		{"no inventory", []string{`{}`}, nil},
+		{"null inventory", []string{`{"items":null}`}, nil},
+		{"null row", []string{`{"items":[{"credential_id":1},null]}`}, nil},
+		{"missing ID", []string{`{"items":[{}]}`}, nil},
+		{"zero ID", []string{`{"items":[{"credential_id":0}]}`}, nil},
+		{"negative ID", []string{`{"items":[{"credential_id":-1}]}`}, nil},
 		{"last page omits metadata", []string{`{"pagination":{"total_pages":2},"items":[{"credential_id":1}]}`, `{"items":[{"credential_id":2}]}`}, []int64{1, 2}},
 		{"middle page omits metadata", []string{`{"pagination":{"total_pages":3},"items":[{"credential_id":1}]}`, `{"items":[{"credential_id":2}]}`, `{"items":[{"credential_id":3}]}`}, []int64{1, 2, 3}},
 		{"above page budget", []string{fmt.Sprintf(`{"pagination":{"total_pages":%d},"items":[{"credential_id":1}]}`, maxCredentialPages+1)}, nil},

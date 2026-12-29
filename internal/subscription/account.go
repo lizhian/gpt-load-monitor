@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+// GroupCredentials contains one complete inventory with positive IDs unique
+// within this group. The management adapter checks them across all pages.
 type GroupCredentials struct {
 	Group      Group
 	ObservedAt int64
@@ -80,9 +82,6 @@ func Aggregate(observedAt int64, groups []GroupCredentials) Snapshot {
 		observedAt = max(observedAt, g.ObservedAt)
 		channelName := cmp.Or(strings.TrimSpace(g.Group.ChannelName), strings.TrimSpace(g.Group.ChannelID))
 		for _, cred := range g.Items {
-			if cred.ID <= 0 {
-				continue
-			}
 			key := g.Group.AccountKey(cred)
 			acc := accountsByKey[key]
 			if acc == nil {

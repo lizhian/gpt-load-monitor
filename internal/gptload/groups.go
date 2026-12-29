@@ -50,6 +50,9 @@ func (c *Client) GroupCredentials(ctx context.Context, groupID int64) ([]subscri
 		if err != nil {
 			return nil, 0, err
 		}
+		if resp.Items == nil {
+			return nil, 0, errors.New("missing credential list")
+		}
 		p := resp.Pagination
 		if p.TotalPages > maxCredentialPages {
 			return nil, 0, errors.New("credential list exceeds pagination limit")
@@ -60,7 +63,10 @@ func (c *Client) GroupCredentials(ctx context.Context, groupID int64) ([]subscri
 			return nil, 0, errors.New("inconsistent credential pagination")
 		}
 		for _, cred := range resp.Items {
-			if cred.ID > 0 && seen[cred.ID] {
+			if cred.ID <= 0 {
+				return nil, 0, errors.New("missing or invalid credential ID")
+			}
+			if seen[cred.ID] {
 				return nil, 0, errors.New("duplicate credential in group")
 			}
 			seen[cred.ID] = true

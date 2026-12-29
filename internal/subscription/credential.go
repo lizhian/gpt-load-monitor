@@ -50,7 +50,7 @@ func (c Credential) active() bool {
 }
 
 func (c Credential) Ready() bool {
-	return c.ID > 0 && c.active() && strings.EqualFold(strings.TrimSpace(c.AuthState), "ready")
+	return c.active() && strings.EqualFold(strings.TrimSpace(c.AuthState), "ready")
 }
 
 func (c Credential) currentWeight() *int {
