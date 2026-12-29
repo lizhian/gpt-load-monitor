@@ -218,6 +218,9 @@ func TestCreditScanMakesProgressAfterTimeout(t *testing.T) {
 			t.Fatalf("pending confirmation did not run first: %v", keys)
 		}
 		rows = rows[1:]
+		if _, err := r.save(resetCreditPolicyInput{Mode: ptr("quota")}); err != nil {
+			t.Fatal(err)
+		}
 		scan()
 		if len(completed) != 7 {
 			t.Fatalf("unserved accounts after two scans: completed=%v", completed)

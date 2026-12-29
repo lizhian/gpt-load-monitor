@@ -95,6 +95,7 @@ func newResetCreditRunner(u *gptload.Client, store *policyStore[subscription.Cre
 func (r *resetCreditRunner) save(input resetCreditPolicyInput) (policyVersion[subscription.CreditPolicy], error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	before := r.store.Snapshot().Value
 	saved, err := r.store.Apply(input)
 	if err != nil {
 		return saved, err
@@ -103,8 +104,11 @@ func (r *resetCreditRunner) save(input resetCreditPolicyInput) (policyVersion[su
 		r.cancelScan()
 		r.cancelScan = nil
 	}
-	// A new policy discards ordering hints, never outstanding operations.
-	r.unfinished = nil
+	// Every commit cancels old work, but reapplying the same policy
+	// must not reset scheduling progress on a slow inventory.
+	if saved.Value != before {
+		r.unfinished = nil
+	}
 	// A new commit has no report until its own scan finishes.
 	r.lastRunAt = 0
 	r.lastError = ""
@@ -163,7 +167,6 @@ func (r *resetCreditRunner) run(ctx context.Context, p policyVersion[subscriptio
 	defer cancel()
 	r.cancelScan = cancel
 	backlog := r.unfinished
-	r.unfinished = nil
 	r.mu.Unlock()
 
 	next, err := r.scan(ctx, p, backlog)
