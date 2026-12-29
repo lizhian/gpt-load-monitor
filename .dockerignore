@@ -2,9 +2,6 @@
 !go.mod
 !go.sum
 !*.go
-!internal/
-!internal/**
-!web/
+!internal/**/*.go
 !web/*.html
-!web/assets/
 !web/assets/**
