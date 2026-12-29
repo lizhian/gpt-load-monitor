@@ -1,0 +1,165 @@
+// Run through go test -tags browser. The Go fixture owns both loopback servers.
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright-core";
+
+let browser;
+before(async () => {
+  browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || undefined });
+});
+after(async () => { await browser?.close(); });
+
+async function openDashboard(t, writable) {
+  const url = writable ? process.env.DASHBOARD_TEST_WRITABLE : process.env.DASHBOARD_TEST_READONLY;
+  const context = await browser.newContext({
+    viewport: { width: writable ? 1440 : 390, height: 860 }, hasTouch: true,
+    reducedMotion: "reduce", timezoneId: "Asia/Shanghai",
+  });
+  const page = await context.newPage();
+  const failures = [];
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(failures, []);
+  });
+  page.setDefaultTimeout(8000);
+  page.on("pageerror", error => failures.push(error.message));
+  page.on("response", res => {
+    if (res.status() >= 400) failures.push(`${res.status()} ${res.url()}`);
+  });
+  await context.route("**/*", route => {
+    if (new URL(route.request().url()).origin === url) return route.continue();
+    failures.push("unexpected external request");
+    return route.abort();
+  });
+
+  await page.goto(url);
+  await page.locator("#password").fill("viewer");
+  await page.getByRole("button", { name: "登录" }).click();
+  await page.waitForFunction(() => document.querySelector("#usage-requests")?.textContent === "15");
+  assert.equal(new URL(page.url()).searchParams.get("range"), "24h");
+  return page;
+}
+
+test("read-only actions, status hints and embedded label references survive narrow layouts", async t => {
+  const page = await openDashboard(t, false);
+  await page.locator("#quota-strategy-accordion summary").click();
+  for (const id of ["fast-mode-apply-btn", "reset-credit-apply-btn", "model-detect-run-btn", "model-detect-save-btn"]) {
+    assert.ok(await page.locator("#" + id).isDisabled());
+  }
+  for (const width of [320, 360, 390, 740, 1440]) {
+    await page.setViewportSize({ width, height: 860 });
+    await page.emulateMedia({ forcedColors: width === 360 ? "active" : "none" });
+    const clipped = await page.locator("[data-form-hint]").evaluateAll(hints => hints.filter(hint => {
+      const rect = hint.getBoundingClientRect();
+      const form = hint.closest("form").getBoundingClientRect();
+      return rect.width === 0 || rect.left < form.left - 1 || rect.right > form.right + 1;
+    }).map(hint => hint.id));
+    assert.deepEqual(clipped, [], `read-only hints at ${width}px`);
+  }
+  assert.deepEqual(await page.evaluate(() => {
+    const ids = Array.from(document.querySelectorAll("[id]"), el => el.id);
+    const errors = ids.filter((id, i) => ids.indexOf(id) !== i);
+    for (const attr of ["aria-labelledby", "aria-describedby", "aria-controls", "commandfor", "for"]) {
+      for (const el of document.querySelectorAll(`[${attr}]`)) {
+        for (const id of el.getAttribute(attr).split(/\s+/)) if (!document.getElementById(id)) errors.push(id);
+      }
+    }
+    return errors;
+  }), []);
+});
+
+test("the graphs, accessible tables and rankings follow the selected period", async t => {
+  const page = await openDashboard(t, false);
+  await page.locator("#usage-bucket-details summary").click();
+  const rows = await page.locator("#usage-buckets-body tr").evaluateAll(rows =>
+    rows.map(row => Array.from(row.cells, cell => cell.textContent)));
+  assert.equal(rows.length, 25);
+  for (const [i, [span, requests, failures, rate]] of rows.entries()) {
+    assert.ok(span && span !== "—");
+    assert.deepEqual([requests, failures, rate], i === 0 ? ["15", "0", "100%"] : ["0", "0", "暂无"]);
+  }
+  const canvas = page.locator("#usage-trend-canvas");
+  await canvas.hover();
+  await canvas.press("Home");
+  assert.match(await page.locator("#usage-chart-inspect").innerText(), /总请求 15/);
+
+  const first = page.locator("#access-keys-body tr").first();
+  assert.match(await first.innerText(), /模型检测/);
+  await page.locator("#access-keys-table th[aria-sort] button").click();
+  assert.match(await first.innerText(), /First <sample>/);
+  const originalRow = await first.elementHandle();
+  await page.locator("[data-relative-cost]").first().check();
+  await page.locator("[data-use-cny]").first().check();
+  assert.equal(await page.evaluate(() => localStorage.getItem("useCny")), "true");
+  assert.match(await first.innerText(), /¥/);
+  assert.ok(await originalRow.evaluate(row => row.isConnected));
+  assert.equal(await page.locator("[data-use-cny]:checked").count(), 2);
+  await page.locator("[data-metric=requests]").click();
+  await page.locator("#access-keys-trend-canvas").tap();
+  assert.match(await page.locator("#access-keys-trend-live").textContent(), /First <sample>/);
+  await page.locator('[data-trend-key-id="1"]').click();
+  await page.locator('[data-trend-key-id="7"]').click();
+  assert.match(await page.locator("#access-keys-trend-empty").innerText(), /已隐藏全部/);
+  await page.locator('[data-trend-key-id="7"]').click();
+  await page.locator("#access-keys-trend-details summary").click();
+  await page.locator("#access-keys-trend-table-body tr").first().waitFor();
+  assert.equal(await page.locator("#access-keys-trend-table-head th").count(), 2);
+
+  await page.locator("#tab-models").press("ArrowRight");
+  assert.equal(await page.locator("#tab-groups").getAttribute("aria-selected"), "true");
+  await page.locator("#tab-groups").press("Home");
+  await page.waitForFunction(() => document.querySelector("[data-model-cache-rate]")?.textContent === "50.0%");
+  await page.locator("[data-rank-expand=models]").click();
+  assert.equal(await page.locator("#rank-models-body tr").count(), 12);
+  assert.match(await page.locator("#model-cache-note").innerText(), /前 10 个/);
+  await page.locator("#topbar-range-select").selectOption("6h");
+  await page.waitForFunction(() => document.querySelectorAll("#usage-buckets-body tr").length === 7);
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelectorAll("#usage-buckets-body tr").length === 25);
+  assert.match(await first.innerText(), /First <sample>/);
+});
+
+test("forms retain edits, accept saves ahead of older reads and publish a completed probe", { timeout: 30000 }, async t => {
+  const page = await openDashboard(t, true);
+  await page.locator("#quota-strategy-accordion summary").click();
+  const threshold = page.locator("#fast-mode-threshold-input");
+  await threshold.fill("3.1415");
+  await page.locator("#fast-mode-apply-btn").click();
+  assert.match(await page.locator("#quota-fast-mode-error").innerText(), /两位小数/);
+  await threshold.fill("18.25");
+  const model = page.locator("#model-detect-model-input");
+  await model.fill("  alias-x  ");
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route("**/api/dashboard?*", async route => {
+    const response = await route.fetch();
+    arrived.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.locator("#refresh-btn").click();
+  try {
+    await arrived.promise;
+    await page.locator("#fast-mode-apply-btn").click();
+    await page.waitForFunction(() => document.querySelector("#fast-mode-control-hint").hidden);
+  } finally {
+    release.resolve();
+  }
+  await page.waitForFunction(() => !document.querySelector("#refresh-btn").disabled);
+  assert.equal(await threshold.inputValue(), "18.25");
+  assert.equal(await model.inputValue(), "  alias-x  ");
+  await page.locator("#reset-credit-quota-toggle").check();
+  await page.locator("#reset-credit-guard-input").fill("0");
+  await page.locator("#reset-credit-apply-btn").click();
+  await page.waitForFunction(() => document.querySelector("#reset-credit-control-hint").hidden);
+  assert.equal(await page.locator("#reset-credit-guard-input").inputValue(), "0");
+
+  await page.locator("[data-detect-protocol=messages]").click();
+  await page.locator("#model-detect-save-btn").click();
+  await page.locator("#model-detect-run-btn").click();
+  await page.locator("#model-detect-latest").waitFor();
+  assert.equal(await model.inputValue(), "alias-x");
+  assert.equal(await page.locator("#model-detect-latest-prediction").innerText(), "Synthetic");
+  assert.equal(await page.locator("#model-detect-history-tbody tr").count(), 1);
+  assert.match(await page.locator("#model-detect-endpoint-info").innerText(), /已停用/);
+});

@@ -106,7 +106,7 @@ AccessKey 用量趋势默认显示估算费用，也可切换到请求数、Toke
 
 ## 本地检查
 
-使用 Go 1.25 及以上版本。浏览器端使用原生模块，只有开发检查需要 Node 和 npm。运行以下命令检查 Go 服务、前端类型、模块边界和行为。
+使用 Go 1.25 及以上版本。浏览器端使用原生模块，只有开发检查需要 Node 22 或更新版本与 npm。运行以下命令检查 Go 服务、前端类型、模块边界和行为。
 
 ```sh
 go vet ./...
@@ -114,6 +114,13 @@ go test -race -shuffle=on ./...
 npm --prefix web ci --ignore-scripts
 npm --prefix web run check
 npm --prefix web test
+```
+
+使用下列命令验证实际登录、嵌入页面、图表明细、只读模式和配置保存。测试只使用回环地址和模拟上游。首次运行需要安装匹配的 Chromium，也可设置 `CHROME_BIN` 使用已有的浏览器可执行文件并略过安装。
+
+```sh
+web/node_modules/.bin/playwright-core install --only-shell --no-remove chromium
+go test -race -tags browser -count=1 -run '^TestBrowser$' .
 ```
 
 ## License

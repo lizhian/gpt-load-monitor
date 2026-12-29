@@ -47,7 +47,13 @@ var uuidV4Pattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[8
 
 func (f *fakeAccessKeyUpstream) server(t *testing.T) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(f.handler())
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func (f *fakeAccessKeyUpstream) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		writeOK := func(data any) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
@@ -115,9 +121,7 @@ func (f *fakeAccessKeyUpstream) server(t *testing.T) *httptest.Server {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 1, "message": "not found"})
 		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv
+	})
 }
 
 func floatPtr(v float64) *float64 { return &v }

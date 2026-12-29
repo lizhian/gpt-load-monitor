@@ -93,3 +93,7 @@ Fast 与重置卡的输入各自定义 apply，policyStore 在锁内合并、校
 ## 22 · 在开发检查中分析原生 JavaScript
 
 使用 TypeScript 的 checkJs 与 AST 检查导入图、浏览器副作用和模板引用，保留原生模块、无构建的生产路径。对控件按具体标签推断能力，并通过真实模板核对。JS 采用渐进式类型检查，未开启全量严格类型推断。容器只复制 HTML 与 assets，不引入 Node、测试脚本和开发依赖。
+
+## 23 · 真实浏览器只用于集成检查
+
+browser 构建标签开启本机 HTTP、Playwright Core 与 Chromium 联合测试。登录、模板、客户端、权限、业务投影和 JSON 都用生产实现，外部管理接口与指纹探测由测试替代，禁止浏览器连接其他源。默认 go test 与生产构建不需要 Node 或浏览器。
