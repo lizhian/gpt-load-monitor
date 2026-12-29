@@ -223,6 +223,19 @@ func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
 		{"APPLICATION/JSON", "null", CreditUncertain},
 		{"application/json", "", CreditRejected},
 		{"text/plain", "too many requests", CreditRejected},
+		{"text/plain", "429 Too Many Requests", CreditRejected},
+		{"text/plain", `0{"error_code":"reset_credit_outcome_unknown"}`, CreditUncertain},
+		{"text/plain", `true{"code":0}`, CreditUncertain},
+		{"text/plain", `"POST /reset-credits/consume": too many requests`, CreditRejected},
+		{"text/plain; charset=ISO-8859-1", "too many requests", CreditRejected},
+		{"text/plain; charset=us-ascii", "中文", CreditUncertain},
+		{"text/plain", "\u00a0" + `{"error_code":"reset_credit_outcome_unknown"}`, CreditUncertain},
+		{"text/plain", "\u3000" + `{"code":0}`, CreditUncertain},
+		{"text/plain", "\u00a0\uFEFF" + `{"code":0}`, CreditUncertain},
+		{"text/plain", `"reset_credit_outcome_unknown"}`, CreditUncertain},
+		{"text/plain", `"reset_credit_outcome_unknown"{"code":1}`, CreditUncertain},
+		{"text/plain", `"reset_credit_outcome_unknown", "code":1}`, CreditUncertain},
+		{"application/json", `{"error_code":null}`, CreditUncertain},
 		{"text/plain", `"account" is over the hourly limit`, CreditRejected},
 		{"text/plain", `"error_code":"reset_credit_outcome_unknown"}`, CreditUncertain},
 		{"text/plain", `"reset_credit_outcome_unknown"`, CreditUncertain},
@@ -257,12 +270,26 @@ func TestAmbiguousReceiptCannotAuthorizeAnotherPurchase(t *testing.T) {
 			{"application/json; charset=utf-8; charset=utf-16"},
 			{"application/octet-stream"},
 			{"arbitrary+json"},
+			{`application/json; charset=""`},
+			{"application/json; charset=utf-16; charset*=UTF-8''utf-8"},
+			{"application/json; charset*=INVALID''utf-16"},
 		} {
 			res := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": types}, Body: io.NopCloser(strings.NewReader(rejected))}
 			_, err := decodeResponse[any](res, http.MethodPost)
 			if err == nil || ClassifyCreditFailure(err) != CreditUncertain {
 				t.Errorf("status=%d types=%v err=%v", status, types, err)
 			}
+		}
+	}
+}
+
+func TestASCIIManagementRepliesRemainReadable(t *testing.T) {
+	for _, ct := range []string{"application/json; charset=iso-8859-1", "text/plain; charset=ISO-8859-1", "application/json; charset=us-ascii"} {
+		body := `{"code":0,"error_code":null,"data":{"items":[{"id":1}]}}`
+		res := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {ct}}, Body: io.NopCloser(strings.NewReader(body))}
+		groups, err := decodeResponse[Groups](res, http.MethodGet)
+		if err != nil || len(groups.Items) != 1 || groups.Items[0].ID != 1 {
+			t.Errorf("content type %q: groups=%+v err=%v", ct, groups, err)
 		}
 	}
 }
