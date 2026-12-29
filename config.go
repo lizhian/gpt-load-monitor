@@ -107,7 +107,8 @@ func sameStorageName(dir, a, b string) (same bool, err error) {
 
 	// Ask the actual volume about ambiguous names, using a private
 	// directory and no user files. Root confines both names to the probe.
-	tmp, err := os.MkdirTemp(dir, ".monitor-path-check-")
+	// Keep this shorter than the atomic writer's temporary file name.
+	tmp, err := os.MkdirTemp(dir, ".mon-")
 	if err != nil {
 		return false, err
 	}

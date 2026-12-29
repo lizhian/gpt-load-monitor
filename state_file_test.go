@@ -662,3 +662,33 @@ func TestStorageNamesRespectUnicodeEquivalence(t *testing.T) {
 		})
 	}
 }
+
+// A private name check must fit in a parent where the writer's
+// .monitor-*.tmp file still fits (Darwin has a 1024-byte path limit).
+func TestStorageProbeFitsWritableParent(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(dir) < 995 {
+		dir = filepath.Join(dir, strings.Repeat("a", min(180, 995-len(dir))))
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config{autoWeightEnabled: true, fastModeConfigFile: filepath.Join(dir, "甲.json"), resetCreditPolicyFile: filepath.Join(dir, "乙.json")}
+	s, err := openStores(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.fastMode.Apply(fastModeInput{Mode: ptr("always_on")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: ptr("quota")}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = openStores(cfg)
+	if err != nil || s.fastMode.Snapshot().Value.Mode != "always_on" || s.resetCredits.Snapshot().Value.Mode != "quota" {
+		t.Fatalf("settings not retained: %v", err)
+	}
+}
