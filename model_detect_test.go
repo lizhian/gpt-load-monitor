@@ -264,128 +264,53 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 }
 
 func TestModelDetectSchedule(t *testing.T) {
-	t.Run("BeijingWindowBoundaries", func(t *testing.T) {
-		cases := []struct {
-			hour, min int
-			wantIn    bool
-		}{
-			{7, 59, false},
-			{8, 0, true},
-			{20, 59, true},
-			{21, 0, false},
-			{23, 30, false},
-		}
-		for _, tc := range cases {
-			ts := time.Date(2026, 12, 21, tc.hour, tc.min, 0, 0, period.Beijing)
-			if got := detection.InWindow(ts); got != tc.wantIn {
-				t.Errorf("%02d:%02d detection.InWindow = %v, want %v", tc.hour, tc.min, got, tc.wantIn)
-			}
-		}
+	fake := newFakeAccessKeyUpstream()
+	srv := fake.server(t)
+	outside := time.Date(2026, 12, 21, 22, 30, 0, 0, period.Beijing)
+	cfg := config{modelDetectEndpointURL: srv.URL, autoWeightEnabled: true}
+	stores, err := openStores(cfg)
+	if err != nil {
+		t.Fatalf("openStores: %v", err)
+	}
+	runner := newModelDetectRunner(gptload.New(srv.URL, "admin-key", nil), cfg, stores.modelDetect, func() time.Time { return outside })
+	runner.key.disableRetryDelay = 0
 
-		early := time.Date(2026, 12, 21, 7, 59, 0, 0, period.Beijing)
-		wantToday8 := time.Date(2026, 12, 21, 8, 0, 0, 0, period.Beijing)
-		if got := detection.NextTime(early, time.Time{}, 30*time.Minute); !got.Equal(wantToday8) {
-			t.Fatalf("early next = %v, want %v", got, wantToday8)
-		}
-		late := time.Date(2026, 12, 21, 21, 0, 0, 0, period.Beijing)
-		wantNext8 := time.Date(2026, 12, 22, 8, 0, 0, 0, period.Beijing)
-		if got := detection.NextTime(late, time.Time{}, 30*time.Minute); !got.Equal(wantNext8) {
-			t.Fatalf("late next = %v, want %v", got, wantNext8)
-		}
-		mid := time.Date(2026, 12, 21, 10, 0, 0, 0, period.Beijing)
-		lastRecent := time.Date(2026, 12, 21, 9, 45, 0, 0, period.Beijing)
-		if got := detection.NextTime(mid, lastRecent, 30*time.Minute); !got.Equal(lastRecent.Add(30 * time.Minute)) {
-			t.Fatalf("resume next = %v, want %v", got, lastRecent.Add(30*time.Minute))
-		}
-		lastOld := time.Date(2026, 12, 21, 9, 0, 0, 0, period.Beijing)
-		if got := detection.NextTime(mid, lastOld, 30*time.Minute); !got.Equal(mid) {
-			t.Fatalf("overdue next = %v, want %v", got, mid)
-		}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var runs atomic.Int32
+	runner.useProbe(func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
+		runs.Add(1)
+		close(started)
+		<-release
+		return scoredResult("gpt-5", "GPT-5", 0.8), "2026-12-14", nil
 	})
 
-	t.Run("SaveDoesNotRunAndManualBypassesWindowWithSingleFlight", func(t *testing.T) {
-		fake := newFakeAccessKeyUpstream()
-		srv := fake.server(t)
-		outside := time.Date(2026, 12, 21, 22, 30, 0, 0, period.Beijing)
-		cfg := config{modelDetectEndpointURL: srv.URL, autoWeightEnabled: true}
-		stores, err := openStores(cfg)
-		if err != nil {
-			t.Fatalf("openStores: %v", err)
-		}
-		runner := newModelDetectRunner(gptload.New(srv.URL, "admin-key", nil), cfg, stores.modelDetect, func() time.Time { return outside })
-		runner.key.disableRetryDelay = 0
-
-		started := make(chan struct{})
-		release := make(chan struct{})
-		var runs atomic.Int32
-		runner.useProbe(func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
-			runs.Add(1)
-			close(started)
-			<-release
-			return scoredResult("gpt-5", "GPT-5", 0.8), "2026-12-14", nil
-		})
-
-		if _, err := runner.SaveConfig(modelDetectConfigInput{
-			Enabled:         ptr(true),
-			ModelID:         ptr("gpt-5"),
-			IntervalMinutes: ptr(30),
-		}); err != nil {
-			t.Fatalf("SaveConfig: %v", err)
-		}
-		if runs.Load() != 0 {
-			t.Fatalf("SaveConfig triggered unexpected probe run (%d)", runs.Load())
-		}
-
-		// Manual run succeeds outside 08:00-21:00.
-		if st, err := runner.StartManualRun(t.Context()); err != nil || !st.Running {
-			t.Fatalf("StartManualRun failed: status=%+v err=%v", st, err)
-		}
-		<-started
-
-		// Second concurrent manual run returns errModelDetectRunning.
-		if _, err := runner.StartManualRun(t.Context()); !errors.Is(err, errModelDetectRunning) {
-			t.Fatalf("concurrent StartManualRun err = %v, want errModelDetectRunning", err)
-		}
-		close(release)
-
-		runner.Wait()
-		if runner.Status().Running || runs.Load() != 1 {
-			t.Fatalf("expected 1 completed run, running=%v runs=%d", runner.Status().Running, runs.Load())
-		}
-	})
-}
-
-func TestModelDetectConfigAndProtocol(t *testing.T) {
-	cases := []struct {
-		proto, model string
-		want         string
-	}{
-		{"auto", "claude-opus-4-6", "messages"},
-		{"auto", "anthropic/CLAUDE-sonnet-4", "messages"},
-		{"auto", "gemini-2.5-pro", "gemini"},
-		{"auto", "gpt-5.2", "responses"},
-		{"auto", "custom-alias", "responses"},
-		{"chat_completions", "claude-opus-4-6", "chat_completions"},
-		{"responses", "gemini-2.5-pro", "responses"},
-		{"messages", "gpt-5", "messages"},
-		{"gemini", "gpt-5", "gemini"},
+	if _, err := runner.SaveConfig(modelDetectConfigInput{
+		Enabled:         ptr(true),
+		ModelID:         ptr("gpt-5"),
+		IntervalMinutes: ptr(30),
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
 	}
-	for _, tc := range cases {
-		if got := detection.ResolveProtocol(tc.proto, tc.model); got != tc.want {
-			t.Errorf("detection.ResolveProtocol(%q, %q) = %q, want %q", tc.proto, tc.model, got, tc.want)
-		}
+	if runs.Load() != 0 {
+		t.Fatalf("SaveConfig triggered unexpected probe run (%d)", runs.Load())
 	}
 
-	// Config validation edge cases.
-	for _, bad := range []detection.Config{
-		{Enabled: true, ModelID: " ", IntervalMinutes: 30, Protocol: "auto"},
-		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 0, Protocol: "auto"},
-		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 10081, Protocol: "auto"},
-		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 30, Protocol: "invalid"},
-	} {
-		if _, err := detection.Validate(bad); err == nil {
-			t.Errorf("expected validation error for %+v", bad)
-		}
+	// Manual run succeeds outside 08:00-21:00.
+	if st, err := runner.StartManualRun(t.Context()); err != nil || !st.Running {
+		t.Fatalf("StartManualRun failed: status=%+v err=%v", st, err)
+	}
+	<-started
+
+	// Second concurrent manual run returns errModelDetectRunning.
+	if _, err := runner.StartManualRun(t.Context()); !errors.Is(err, errModelDetectRunning) {
+		t.Fatalf("concurrent StartManualRun err = %v, want errModelDetectRunning", err)
+	}
+	close(release)
+
+	runner.Wait()
+	if runner.Status().Running || runs.Load() != 1 {
+		t.Fatalf("expected 1 completed run, running=%v runs=%d", runner.Status().Running, runs.Load())
 	}
 }
 

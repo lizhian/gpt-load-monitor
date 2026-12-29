@@ -39,3 +39,32 @@ func TestProbeSecretsStayOutOfJSON(t *testing.T) {
 		t.Fatal("request or reflected result exposed the key")
 	}
 }
+
+func TestLastRunAtUsesLegacyStartOnlyWhenFinishIsAbsent(t *testing.T) {
+	for _, tc := range []struct {
+		history History
+		want    int64
+	}{
+		{nil, 0}, {History{{StartedAt: 123}}, 123},
+		{History{{StartedAt: 123, FinishedAt: 456}, {FinishedAt: 789}}, 456},
+		{History{{StartedAt: -1}}, 0},
+	} {
+		got := tc.history.LastRunAt()
+		if tc.want == 0 && !got.IsZero() || tc.want != 0 && got.UnixMilli() != tc.want {
+			t.Errorf("last run %v want %d", got, tc.want)
+		}
+	}
+}
+
+func TestOnlyFailedDecisionsReportProbeErrors(t *testing.T) {
+	for _, decision := range []string{"scored", "partial", "error", "unscorable", "not_model"} {
+		r := Result{Decision: decision, Error: "diagnostic"}
+		want := "diagnostic"
+		if decision == "scored" || decision == "partial" {
+			want = ""
+		}
+		if got := r.Failure(); got != want {
+			t.Errorf("%s: got %q, want %q", decision, got, want)
+		}
+	}
+}
