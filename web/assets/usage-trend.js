@@ -171,7 +171,7 @@ export function createUsageTrend() {
     });
   }
 
-  function render(range, label, section, loading, globalError) {
+  function render({ range, label, section, loading, globalError }) {
     trend = requestTrend(section.data, range);
     chart.hoveredIndex = chart.focusedIndex = -1;
     chart.bars = [];

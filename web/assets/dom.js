@@ -2,10 +2,6 @@ export function byId(id) {
   return document.getElementById(id);
 }
 
-export function clearChildren(el) {
-  el?.replaceChildren();
-}
-
 export function createEl(tag, options, children) {
   const el = document.createElement(tag);
   if (options) {
@@ -28,7 +24,7 @@ export function createEl(tag, options, children) {
 
 export function setAlert(el, message) {
   if (!el) return;
-  clearChildren(el);
+  el.replaceChildren();
   if (!message) {
     el.hidden = true;
     return;

@@ -183,5 +183,12 @@ export function createStrategies(dashboard, updateTopStatus) {
     setAlert(byId("quota-reset-credit-error"), resetErrors.join("；"));
   }
 
-  return { render, get hasError() { return Boolean(fast.error || reset.error); } };
+  return {
+    render,
+    get hasError() {
+      return Boolean(fast.error || reset.error || dashboard.quota.data?.fast_mode?.error ||
+        dashboard.weightAdjust?.fast_mode_error || dashboard.fastSyncError ||
+        dashboard.resetCreditPolicy?.error || dashboard.resetSyncError);
+    },
+  };
 }

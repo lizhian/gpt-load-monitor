@@ -1,4 +1,4 @@
-import { bindChoice, byId, clearChildren, createEl } from "./dom.js";
+import { bindChoice, byId, createEl } from "./dom.js";
 import { toFiniteNum } from "./format.js";
 import { formatBucketAxisLabel, formatBucketSpan, formatBucketWidthLabel, formatLocalShortTime } from "./time.js";
 import { drawPlot, moveChartFocus, observeSize } from "./chart.js";
@@ -160,7 +160,7 @@ export function createAccessKeyTrend() {
     if (!legendEl) return;
 
     if (chart.series.length === 0) {
-      clearChildren(legendEl);
+      legendEl.replaceChildren();
       legendEl.hidden = true;
       chart.legendSignature = "";
       return;
@@ -181,7 +181,7 @@ export function createAccessKeyTrend() {
     const activeEl = document.activeElement;
     const focusedKeyId = legendEl.contains(activeEl) ? activeEl.getAttribute("data-trend-key-id") : null;
 
-    clearChildren(legendEl);
+    legendEl.replaceChildren();
     let buttonToRefocus = null;
 
     for (const s of chart.series) {
@@ -225,7 +225,7 @@ export function createAccessKeyTrend() {
     if (!inspectEl) return;
 
     const label = metrics.label(chart.metric);
-    clearChildren(inspectEl);
+    inspectEl.replaceChildren();
 
     if (chart.series.length === 0 || chart.buckets.length === 0) {
       const akState = current.section;
@@ -420,8 +420,8 @@ export function createAccessKeyTrend() {
 
     detailsEl.hidden = false;
     if (!detailsEl.open) return;
-    clearChildren(thead);
-    clearChildren(tbody);
+    thead.replaceChildren();
+    tbody.replaceChildren();
     const visibleSeries = visibleSeriesForChart();
 
     if (visibleSeries.length === 0) {

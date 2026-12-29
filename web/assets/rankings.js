@@ -1,5 +1,5 @@
 import * as api from "./api.js";
-import { byId, clearChildren, createEl } from "./dom.js";
+import { byId, createEl } from "./dom.js";
 import {
   formatCompactInt, formatInt, formatPercent, formatTokensPerRequest, parseNanoUsd, toFiniteNum,
 } from "./format.js";
@@ -61,7 +61,7 @@ export function createRankings(costCell, isLoading) {
       if (speedNote) speedNote.hidden = empty;
       if (emptyEl) emptyEl.hidden = !empty;
       if (scrollEl) scrollEl.hidden = empty;
-      clearChildren(bodyEl);
+      bodyEl.replaceChildren();
       if (empty) {
         if (emptyEl) {
           const label = key === "models" ? "模型" : "分组";
