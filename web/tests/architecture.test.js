@@ -1,45 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { edges, location, modules, visit } from "./module-graph.js";
 
-const assets = new URL("../assets/", import.meta.url);
-const modules = new Map();
-for (const file of readdirSync(assets).filter(name => name.endsWith(".js"))) {
-  const source = readFileSync(new URL(file, assets), "utf8");
-  modules.set(file, ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
-}
-
-function visit(node, check) {
-  check(node);
-  ts.forEachChild(node, child => visit(child, check));
-}
-
-function location(source, node) {
-  const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-  return `${source.fileName}:${line + 1}`;
-}
-
-function imports(source) {
-  const edges = new Set();
-  visit(source, node => {
-    let target;
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      target = node.arguments[0];
-    } else if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      target = node.moduleSpecifier;
-    }
-    if (!target) return;
-    assert.ok(ts.isStringLiteralLike(target), `${location(source, node)} cannot verify a computed import`);
-    const path = target.text;
-    assert.ok(path.startsWith("./") && modules.has(path.slice(2)), `${location(source, node)} missing local asset ${path}`);
-    edges.add(path.slice(2));
-  });
-  return edges;
-}
+const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
 test("all embedded modules are reachable from the page with no import cycles", () => {
-  const edges = new Map(Array.from(modules, ([file, source]) => [file, imports(source)]));
+  const scripts = html.match(/<script\b[^>]*>/gi) ?? [];
+  assert.equal(scripts.length, 1, "the dashboard has one module entry");
+  assert.match(scripts[0], /\stype=["']module["']/);
+  const entry = scripts[0].match(/\ssrc=["'](?:\.\/|\/)?assets\/([^"']+)["']/)?.[1];
+  assert.ok(edges.has(entry), `missing embedded entry ${entry}`);
   const seen = new Set();
   function walk(file, ancestors) {
     assert.ok(!ancestors.includes(file), `import cycle: ${[...ancestors, file].join(" → ")}`);
@@ -47,7 +19,7 @@ test("all embedded modules are reachable from the page with no import cycles", (
     seen.add(file);
     for (const next of edges.get(file)) walk(next, [...ancestors, file]);
   }
-  walk("dashboard.js", []);
+  walk(entry, []);
   assert.deepEqual(seen, new Set(modules.keys()));
 });
 
@@ -57,7 +29,7 @@ test("data projections stay independent of DOM and transport, and effects have o
   for (const [file, source] of modules) {
     const data = file === "dashboard-data.js";
     if (pure.has(file) || data) {
-      for (const dependency of imports(source)) {
+      for (const dependency of edges.get(file)) {
         assert.ok(pure.has(dependency) || (data && dependency === "api.js"), `${file} depends on ${dependency}`);
       }
     }
@@ -76,7 +48,6 @@ test("data projections stay independent of DOM and transport, and effects have o
 });
 
 test("static control references resolve to the right element in the embedded template", () => {
-  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const tags = new Map();
   for (const [, tag, id] of html.matchAll(/<([a-z][\w-]*)\b[^>]*?\sid="([\w-]+)"/gi)) {
     assert.ok(!tags.has(id), `duplicate ID ${id}`);
