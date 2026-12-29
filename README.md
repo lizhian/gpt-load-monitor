@@ -2,6 +2,8 @@
 
 包含订阅额度与重置倒计时、AccessKey 统计、网关与分组健康、整体用量趋势，以及自动调整凭据权重、切换 Fast 模式与使用重置卡的后台任务。「订阅额度」板块可配置 Fast 模式策略与重置卡使用策略，其余部分保持只读（设置 `AUTO_WEIGHT_ENABLED=false` 时全站保持纯只读），每 60 秒刷新一次，也可手动刷新。
 
+[架构与改动入口](docs/architecture.md) · [领域术语表](GLOSSARY.md) · [治理进度](docs/progress.md)
+
 ## 本地启动
 
 1. `cp .env.example .env`
