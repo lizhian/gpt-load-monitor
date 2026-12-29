@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { quotaWindowMetrics } from "../assets/quota.js";
-import { sectionError, sectionMeta } from "../assets/section.js";
+import { emptySection, receiveSection, sectionError, sectionMeta } from "../assets/section.js";
 
 test("a missing observation never becomes zero and actual overuse remains visible", () => {
   const missing = quotaWindowMetrics({ used: 1, limit: 0 });
@@ -47,4 +47,18 @@ test("section notices advertise a fallback only when old data exists", () => {
   assert.match(sectionError("用量", section, true), /保留该范围上次成功数据/);
   assert.match(sectionError("服务健康", section), /保留上次成功数据/);
   assert.equal(sectionMeta(section, false, "自动调权已启用"), "上游观测 2027-01-01 00:00:00  |  自动调权已启用");
+});
+
+test("the section receiver keeps its last good payload and timestamp across failures", () => {
+  const initial = emptySection();
+  const good = receiveSection(initial, { data: { count: 0 }, updated_at_ms: 20 }, 30);
+  for (const payload of [null, undefined, { error: "offline" }, { data: null }]) {
+    const stale = receiveSection(good, payload, 40);
+    assert.ok(stale.error);
+    assert.equal(stale.updatedAtMs, 20);
+    assert.equal(stale.data, good.data);
+    assert.equal(good.error, null);
+    const recovered = receiveSection(stale, { data: { count: 1 } }, 50);
+    assert.deepEqual(recovered, { data: { count: 1 }, updatedAtMs: 50, error: null });
+  }
 });

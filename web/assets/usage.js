@@ -3,6 +3,11 @@ import { formatCompactInt, formatInt, formatPercent, formatUsdFromNano, toFinite
 import { formatGranularityLabel, formatLocalShortTime } from "./time.js";
 import { sectionError, sectionMeta } from "./section.js";
 
+/** @import * as Wire from "../contract" */
+/** @import { RangeView } from "./dashboard-data.js" */
+/** @import { Section } from "./section.js" */
+
+/** @param {RangeView<Wire.Dashboard>} view */
 export function renderUsage({ section, range: { label }, loading }) {
   const data = section.data;
   byId("section-usage").setAttribute("aria-busy", String(loading && !data));
@@ -21,6 +26,7 @@ export function renderUsage({ section, range: { label }, loading }) {
   renderModelRoutes(section, loading);
 }
 
+/** @param {Wire.Dashboard["summary"] | undefined} summary @param {string | null} error */
 function renderSummary(summary, error) {
   const requests = toFiniteNum(summary?.request_count);
   const successes = toFiniteNum(summary?.success_count);
@@ -37,22 +43,27 @@ function renderSummary(summary, error) {
   if (!summary) {
     rate.textContent = "—";
     note.textContent = error ? "用量数据不可用" : "等待用量数据";
-  } else if (requests > 0 && successes !== null) {
+  } else if (requests !== null && requests > 0 && successes !== null) {
     rate.textContent = formatPercent(Math.max(0, Math.min(1, successes / requests)));
-    note.textContent = failures > 0 ? `失败请求 ${formatInt(failures)} 次` : "无失败请求";
+    note.textContent = failures === null ? "失败请求数暂无" : failures > 0 ? `失败请求 ${formatInt(failures)} 次` : "无失败请求";
   } else {
     rate.textContent = "暂无";
     note.textContent = "无请求记录，成功率不可用";
   }
 }
 
+/** @param {Wire.ModelRoute[]} routes */
 export function groupModelRoutes(routes) {
+  /** @type {Map<string, {name: string, count: number, sources: Wire.ModelRoute[]}>} */
   const targets = new Map();
   let total = 0;
   for (const route of routes) {
     const name = route.upstream_model;
-    if (!targets.has(name)) targets.set(name, { name, count: 0, sources: [] });
-    const target = targets.get(name);
+    let target = targets.get(name);
+    if (!target) {
+      target = { name, count: 0, sources: [] };
+      targets.set(name, target);
+    }
     target.sources.push(route);
     target.count += route.request_count;
     total += route.request_count;
@@ -62,6 +73,7 @@ export function groupModelRoutes(routes) {
   return { targets: ordered, total };
 }
 
+/** @param {Section<Wire.Dashboard>} section @param {boolean} loading */
 function renderModelRoutes({ data, error }, loading) {
   const routes = data?.model_routes;
   const groups = byId("route-groups");

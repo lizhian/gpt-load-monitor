@@ -5,6 +5,10 @@ import {
 import { formatLocalDateTime, formatResetCountdown, formatWindowDuration } from "./time.js";
 import { sectionError, sectionMeta } from "./section.js";
 
+/** @import * as Wire from "../contract" */
+/** @import { DashboardData } from "./dashboard-data.js" */
+
+/** @param {string} status */
 function mapStatusBadge(status) {
   const raw = status == null ? "" : String(status).trim();
   const key = raw.toLowerCase();
@@ -21,6 +25,7 @@ function mapStatusBadge(status) {
   return { text: raw, tone: "neutral" };
 }
 
+/** @param {Wire.DisplayCredential} cred */
 function formatCredentialWeight(cred) {
   const wMin = toFiniteNum(cred.weight_min);
   const wMax = toFiniteNum(cred.weight_max);
@@ -31,6 +36,7 @@ function formatCredentialWeight(cred) {
   return w !== null ? formatInt(w) : "—";
 }
 
+/** @param {DashboardData} dashboard */
 export function renderQuota({ quota, weightAdjust, isLoading }) {
   const { data, error } = quota;
   byId("section-quota").setAttribute("aria-busy", String(isLoading && !data));
@@ -49,7 +55,7 @@ export function renderQuota({ quota, weightAdjust, isLoading }) {
   list.replaceChildren();
   list.hidden = !items.length;
   empty.hidden = Boolean(items.length);
-  if (!items.length) {
+  if (!data || !items.length) {
     empty.textContent = data ? "暂无订阅额度记录" : error ? "暂无可用订阅额度数据" : "正在加载订阅额度…";
     return;
   }
@@ -57,10 +63,11 @@ export function renderQuota({ quota, weightAdjust, isLoading }) {
   for (const item of items) list.append(buildAccount(item, data.observed_at_ms, now));
 }
 
+/** @param {Wire.Account} item @param {number} observedAtMs @param {number} nowMs */
 function buildAccount(item, observedAtMs, nowMs) {
   const cred = item.credential;
-  const obs = cred.observation ?? {};
-  const snap = obs.snapshot;
+  const obs = cred.observation;
+  const snap = obs?.snapshot;
   const windows = snap?.quota_windows ?? [];
   const accountName = cred.display_name || `#${cred.credential_id ?? "—"}`;
   const channelName = item.channel_name || "未命名渠道";
@@ -73,12 +80,12 @@ function buildAccount(item, observedAtMs, nowMs) {
     ? `${formatInt(availGroupCount)} / ${formatInt(groupCount)}`
     : "—";
 
-  const obsTimeMs = toFiniteNum(obs.observed_at_ms) || toFiniteNum(observedAtMs);
+  const obsTimeMs = toFiniteNum(obs?.observed_at_ms) || toFiniteNum(observedAtMs);
 
   const badges = [
     createEl("span", { className: `badge badge--${statusBadge.tone}`, text: statusBadge.text }),
   ];
-  if (obs.state && String(obs.state).toLowerCase() !== "ok") {
+  if (obs?.state && String(obs.state).toLowerCase() !== "ok") {
     badges.push(createEl("span", { className: "badge badge--neutral", text: `观测：${String(obs.state)}` }));
   }
 
@@ -97,13 +104,12 @@ function buildAccount(item, observedAtMs, nowMs) {
 
   const windowsContainer = createEl("div", { className: "quota-windows" });
   if (windows.length === 0) {
-    const emptyWinText = obs.state && String(obs.state).toLowerCase() !== "ok"
+    const emptyWinText = obs?.state && String(obs.state).toLowerCase() !== "ok"
       ? `暂无额度窗口快照（观测状态：${String(obs.state)}）`
       : "暂无额度窗口快照";
     windowsContainer.appendChild(createEl("p", { className: "quota-empty-windows", text: emptyWinText }));
   } else {
     for (const win of windows) {
-      if (!win || typeof win !== "object") continue;
       windowsContainer.appendChild(buildQuotaWindowNode(win, nowMs));
     }
   }
@@ -126,6 +132,7 @@ const FIVE_HOUR_SECONDS = 5 * 3600;
 
 // Legacy labels help describe a window. Only server-side observations
 // determine eligibility for a reset or a weight change.
+/** @param {Wire.Window} win */
 function isWeeklyQuotaWindow(win) {
   const secs = toFiniteNum(win.window_seconds);
   if (secs === WEEK_SECONDS) return true;
@@ -133,6 +140,7 @@ function isWeeklyQuotaWindow(win) {
   return /(?:^|[^a-z0-9])7d(?:[^a-z0-9]|$)/i.test(descriptor) || /7\s*天/.test(descriptor);
 }
 
+/** @param {string} label @param {string} valueText @param {string} extraClass */
 function buildQuotaStatCell(label, valueText, extraClass) {
   const isUnavailable = valueText === "暂无";
   return createEl("div", { className: extraClass ? `quota-stat ${extraClass}` : "quota-stat" }, [
@@ -145,6 +153,7 @@ function buildQuotaStatCell(label, valueText, extraClass) {
   ]);
 }
 
+/** @param {Wire.Window} win */
 function windowTitle(win) {
   const duration = formatWindowDuration(win.window_seconds);
   const base = win.label || duration || win.scope || win.id || "额度窗口";
@@ -154,6 +163,7 @@ function windowTitle(win) {
   return win.scope && !title.toLowerCase().includes(win.scope.toLowerCase()) ? `${title} [${win.scope}]` : title;
 }
 
+/** @param {Wire.Window} win */
 function windowDetails(win) {
   const used = formatRawUnitValue(win.used, win.unit);
   const limit = formatRawUnitValue(win.limit, win.unit);
@@ -165,6 +175,7 @@ function windowDetails(win) {
   return parts.join("，");
 }
 
+/** @param {Wire.Window} win */
 export function quotaWindowMetrics(win) {
   const used = toFiniteNum(win.used);
   const limit = toFiniteNum(win.limit);
@@ -194,6 +205,7 @@ export function quotaWindowMetrics(win) {
   };
 }
 
+/** @param {Wire.Window} win @param {number} nowMs */
 function buildQuotaWindowNode(win, nowMs) {
   const view = quotaWindowMetrics(win);
   const progressClass = view.tone ? `quota-progress quota-progress--${view.tone}` : "quota-progress";
@@ -204,7 +216,7 @@ function buildQuotaWindowNode(win, nowMs) {
   const countdownEl = createEl("span", {
     className: "quota-countdown measured",
     text: formatResetCountdown(resetMs, nowMs),
-    dataset: resetMs && resetMs > 0 ? { resetAtMs: String(Math.round(resetMs)) } : null,
+    dataset: resetMs && resetMs > 0 ? { resetAtMs: String(Math.round(resetMs)) } : undefined,
   });
 
   const progressAttrs = {

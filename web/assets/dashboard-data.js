@@ -1,35 +1,14 @@
 import * as api from "./api.js";
-import { toFiniteNum } from "./format.js";
+import { emptySection, receiveSection } from "./section.js";
 import { calendarUsageStart } from "./time.js";
 
 /** @import * as Wire from "../contract" */
 /** @import { Preset } from "./time.js" */
-/** @template T @typedef {{data?: T, updated_at_ms?: number, error?: string}} Payload */
-/** @template T @typedef {{data: T | null, updatedAtMs: number | null, error: string | null}} Section */
+/** @import { Payload, Section } from "./section.js" */
 /** @typedef {Wire.AccessKeyRow & {stale?: boolean}} KeyRow */
 /** @typedef {Omit<Wire.AccessKeyData, "items"> & {items: KeyRow[] | null}} KeyData */
 /** @typedef {{start: number | null, usage: Section<Wire.Dashboard>, accessKeys: Section<KeyData>}} PeriodData */
 /** @template T @typedef {{range: Preset, loading: boolean, globalError: string | null, section: Section<T>}} RangeView */
-
-/** @template T @returns {Section<T>} */
-function emptySection() {
-  return { data: null, updatedAtMs: null, error: null };
-}
-
-// A partial failure keeps the last successful payload and its own timestamp.
-/**
- * @template T
- * @param {Section<T>} previous
- * @param {Payload<T>} payload
- * @param {number} nowMs
- * @returns {Section<T>}
- */
-function section(previous, payload, nowMs) {
-  if (!payload || typeof payload !== "object") return { ...previous, error: "返回结构缺失" };
-  if (payload.error) return { ...previous, error: String(payload.error) };
-  if (payload.data == null) return { ...previous, error: "未返回有效数据" };
-  return { data: payload.data, updatedAtMs: toFiniteNum(payload.updated_at_ms) || nowMs, error: null };
-}
 
 /**
  * @template {{from_ms: number}} T
@@ -42,7 +21,7 @@ function rangedSection(previous, payload, period, nowMs) {
   if (period.start !== null && payload?.data && payload.data.from_ms !== period.start) {
     return { ...previous, error: "统计日期已变更，请刷新。" };
   }
-  return section(previous, payload, nowMs);
+  return receiveSection(previous, payload, nowMs);
 }
 
 /** @param {Section<KeyData>} previous @param {Wire.DashboardResponse["access_keys"]} payload @param {PeriodData} period @param {number} nowMs */
@@ -121,8 +100,8 @@ export class DashboardData {
       const period = this.period(range, now);
       period.usage = rangedSection(period.usage, body.usage, period, now);
       period.accessKeys = accessKeys(period.accessKeys, body.access_keys, period, now);
-      this.health = section(this.health, body.health, now);
-      this.concurrency = section(this.concurrency, body.concurrency, now);
+      this.health = receiveSection(this.health, body.health, now);
+      this.concurrency = receiveSection(this.concurrency, body.concurrency, now);
       this.#updateQuota(body, revision, now);
       this.#updateDetection(body.model_detect, revision);
       this.lastSyncMs = now;
@@ -137,7 +116,7 @@ export class DashboardData {
 
   /** @param {Wire.DashboardResponse} body @param {number} revision @param {number} now */
   #updateQuota(body, revision, now) {
-    const next = section(this.quota, body.quota, now);
+    const next = receiveSection(this.quota, body.quota, now);
     if (revision > this.#fastSaved) {
       this.weightAdjust = body.weight_adjust ?? null;
       this.fastSyncError = null;

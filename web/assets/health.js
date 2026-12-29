@@ -3,6 +3,11 @@ import { formatInt, formatPercent, toFiniteNum } from "./format.js";
 import { formatDurationSeconds, formatLocalDateTime } from "./time.js";
 import { sectionError, sectionMeta } from "./section.js";
 
+/** @import * as Wire from "../contract" */
+/** @import { DashboardData } from "./dashboard-data.js" */
+/** @import { Section } from "./section.js" */
+
+/** @param {DashboardData} dashboard */
 export function renderHealth({ health, concurrency, isLoading }) {
   byId("section-health").setAttribute("aria-busy", String(isLoading && !health.data && !concurrency.data));
   const concurrentUpdate = concurrency.updatedAtMs && concurrency.updatedAtMs !== health.updatedAtMs
@@ -24,12 +29,13 @@ export function renderHealth({ health, concurrency, isLoading }) {
   renderGroups(health);
 }
 
+/** @param {Wire.Health | null} data */
 function renderSummary(data) {
-  const counts = data?.counts ?? {};
-  const total = toFiniteNum(counts.credentials);
-  const available = toFiniteNum(counts.available);
-  const cooldown = toFiniteNum(counts.cooldown);
-  const blacklisted = toFiniteNum(counts.blacklisted);
+  const counts = data?.counts;
+  const total = toFiniteNum(counts?.credentials);
+  const available = toFiniteNum(counts?.available);
+  const cooldown = toFiniteNum(counts?.cooldown);
+  const blacklisted = toFiniteNum(counts?.blacklisted);
   byId("health-version").textContent = data ? data.version || "未知版本" : "—";
   byId("health-uptime").textContent = `运行时间 ${formatDurationSeconds(data?.uptime_seconds)}`;
   byId("health-available").textContent = total !== null && available !== null
@@ -40,6 +46,7 @@ function renderSummary(data) {
   byId("health-degraded-detail").textContent = `冷却 ${formatInt(cooldown)} / 拉黑 ${formatInt(blacklisted)}`;
 }
 
+/** @param {Section<Wire.Concurrency>} section */
 function renderConcurrency({ data, error }) {
   const reading = byId("concurrency-reading");
   const sub = byId("concurrency-sub");
@@ -59,6 +66,7 @@ function renderConcurrency({ data, error }) {
   }
 }
 
+/** @param {Section<Wire.Health>} section */
 function renderGroups({ data, error }) {
   const groups = data?.groups ?? [];
   const body = byId("health-groups-body", "tbody");
@@ -72,8 +80,7 @@ function renderGroups({ data, error }) {
   body.replaceChildren();
 
   for (const grp of groups) {
-    if (!grp || typeof grp !== "object") continue;
-    const gCounts = grp.counts || {};
+    const gCounts = grp.counts;
     const enabled = Boolean(grp.enabled);
     const nameText = grp.name ? String(grp.name) : (grp.id != null ? `分组 #${grp.id}` : "未命名分组");
 
@@ -91,9 +98,9 @@ function renderGroups({ data, error }) {
       ]),
       createEl("td", { className: "num", text: formatInt(gCounts.credentials) }),
       createEl("td", { className: "num text-ok", text: formatInt(gCounts.available) }),
-      createEl("td", { className: "num" + (toFiniteNum(gCounts.cooldown) > 0 ? " text-warn" : ""), text: formatInt(gCounts.cooldown) }),
-      createEl("td", { className: "num" + (toFiniteNum(gCounts.model_cooldown) > 0 ? " text-warn" : ""), text: formatInt(gCounts.model_cooldown) }),
-      createEl("td", { className: "num" + (toFiniteNum(gCounts.blacklisted) > 0 ? " text-bad" : ""), text: formatInt(gCounts.blacklisted) }),
+      createEl("td", { className: "num" + (gCounts.cooldown > 0 ? " text-warn" : ""), text: formatInt(gCounts.cooldown) }),
+      createEl("td", { className: "num" + (gCounts.model_cooldown > 0 ? " text-warn" : ""), text: formatInt(gCounts.model_cooldown) }),
+      createEl("td", { className: "num" + (gCounts.blacklisted > 0 ? " text-bad" : ""), text: formatInt(gCounts.blacklisted) }),
     ]);
     body.appendChild(tr);
   }
