@@ -1,10 +1,19 @@
 import * as api from "./api.js";
+import { byId, clearChildren, createEl, setAlert } from "./dom.js";
+import {
+  formatAccessKeyTokens, formatAmount, formatCompactInt, formatInt, formatPercent, formatRawUnitValue,
+  formatSafeLevelPercent, formatTokensPerRequest, formatUsdFixed2, formatUsdFromNano, parseNanoUsd,
+  toFiniteNum,
+} from "./format.js";
+import {
+  calendarUsageStart, formatBucketAxisLabel, formatBucketSpan, formatBucketWidthLabel,
+  formatDurationSeconds, formatGranularityLabel, formatLocalDateTime, formatLocalShortTime,
+  formatResetCountdown, formatWindowDuration, isDayGranularity,
+} from "./time.js";
 
 const rangeOptions = [...document.querySelectorAll("#topbar-range-select option")];
 const RANGE_LABELS = new Map(rangeOptions.map(option => [option.value, option.textContent]));
 const DEFAULT_RANGE = rangeOptions.find(option => option.defaultSelected).value;
-const DISPLAY_TIMEZONE = "Asia/Shanghai";
-const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
 const REFRESH_INTERVAL_MS = 60000;
 const CNY_PER_USD = 6.7;
 const RANKING_DEFAULT_LIMIT = 10;
@@ -112,245 +121,6 @@ const state = {
   },
 };
 
-/* ------------------------------------------------------------------------
-   DOM Helpers (zero innerHTML; textContent & createElement only)
-   ------------------------------------------------------------------------ */
-
-function byId(id) {
-  return document.getElementById(id);
-}
-
-function clearChildren(el) {
-  if (!el) return;
-  while (el.firstChild) {
-    el.removeChild(el.firstChild);
-  }
-}
-
-function createEl(tag, options, children) {
-  const el = document.createElement(tag);
-  if (options) {
-    if (options.className) el.className = options.className;
-    if (options.text != null) el.textContent = String(options.text);
-    if (options.attrs) {
-      for (const [k, v] of Object.entries(options.attrs)) {
-        if (v != null) el.setAttribute(k, String(v));
-      }
-    }
-    if (options.dataset) {
-      for (const [k, v] of Object.entries(options.dataset)) {
-        if (v != null) el.dataset[k] = String(v);
-      }
-    }
-  }
-  if (children) {
-    for (const child of children) {
-      if (child == null) continue;
-      if (typeof child === "string") {
-        el.appendChild(document.createTextNode(child));
-      } else {
-        el.appendChild(child);
-      }
-    }
-  }
-  return el;
-}
-
-function setAlert(el, message) {
-  if (!el) return;
-  clearChildren(el);
-  if (!message) {
-    el.hidden = true;
-    return;
-  }
-  el.appendChild(createEl("p", { className: "alert-text", text: message }));
-  el.hidden = false;
-}
-
-/* ------------------------------------------------------------------------
-   Formatters (Chinese locale, Beijing time Asia/Shanghai, defensive against null)
-   ------------------------------------------------------------------------ */
-
-const BEIJING_PARTS_FORMATTER = (function () {
-  try {
-    if (typeof Intl !== "undefined" && typeof Intl.DateTimeFormat === "function") {
-      return new Intl.DateTimeFormat("en-US", {
-        timeZone: DISPLAY_TIMEZONE,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hourCycle: "h23",
-      });
-    }
-  } catch (_err) {
-    // fallback to fixed UTC+8 below
-  }
-  return null;
-})();
-
-function getBeijingParts(ms) {
-  const n = toFiniteNum(ms);
-  if (n === null) return null;
-  const d = new Date(n);
-  if (Number.isNaN(d.getTime())) return null;
-  if (BEIJING_PARTS_FORMATTER) {
-    try {
-      const parts = BEIJING_PARTS_FORMATTER.formatToParts(d);
-      const map = {};
-      for (const p of parts) {
-        if (p.type !== "literal") map[p.type] = p.value;
-      }
-      if (map.year && map.month && map.day && map.hour && map.minute && map.second) {
-        return {
-          year: map.year,
-          month: map.month,
-          day: map.day,
-          hour: map.hour === "24" ? "00" : map.hour,
-          minute: map.minute,
-          second: map.second,
-        };
-      }
-    } catch (_err) {
-      // fallback below
-    }
-  }
-  const shifted = new Date(n + BEIJING_OFFSET_MS);
-  return {
-    year: String(shifted.getUTCFullYear()),
-    month: pad2(shifted.getUTCMonth() + 1),
-    day: pad2(shifted.getUTCDate()),
-    hour: pad2(shifted.getUTCHours()),
-    minute: pad2(shifted.getUTCMinutes()),
-    second: pad2(shifted.getUTCSeconds()),
-  };
-}
-
-function numberFormatter(locale, options) {
-  if (typeof Intl === "undefined" || !Intl.NumberFormat) {
-    return value => value.toLocaleString(locale, options);
-  }
-  return new Intl.NumberFormat(locale, options).format;
-}
-
-const formatCount = numberFormatter("zh-CN");
-const formatAverage = numberFormatter("zh-CN", { maximumFractionDigits: 1 });
-const formatQuantity = numberFormatter("zh-CN", { maximumFractionDigits: 2 });
-const formatMoney = numberFormatter("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-function toFiniteNum(v) {
-  if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (typeof v === "string" && v.trim() !== "") {
-    const n = Number(v);
-    if (Number.isFinite(n)) return n;
-  }
-  return null;
-}
-
-function formatInt(v, fallback) {
-  const n = toFiniteNum(v);
-  if (n === null) return fallback !== undefined ? fallback : "—";
-  const rounded = Math.round(n);
-  return formatCount(rounded || 0);
-}
-
-function formatCompactInt(v, fallback) {
-  const n = toFiniteNum(v);
-  if (n === null) return fallback !== undefined ? fallback : "—";
-  const abs = Math.abs(n);
-  if (abs === 0) return "0";
-  if (abs >= 1e9) return (n / 1e9).toFixed(2) + "B";
-  if (abs >= 1e6) return (n / 1e6).toFixed(2) + "M";
-  if (abs >= 1e4) return (n / 1e3).toFixed(1) + "K";
-  return formatCount(Math.round(n));
-}
-
-function formatAccessKeyTokens(value) {
-  const tokens = toFiniteNum(value);
-  if (tokens === null) return "暂无";
-  if (tokens >= 1000) {
-    const thousands = Math.round(tokens / 10) / 100;
-    return thousands >= 1000 ? (tokens / 1e6).toFixed(2) + "M" : thousands + "K";
-  }
-  return formatInt(tokens);
-}
-
-function formatTokensPerRequest(v) {
-  const n = toFiniteNum(v);
-  if (n === null) return "暂无";
-  const abs = Math.abs(n);
-  if (abs === 0) return "0";
-  if (abs >= 1e6) return (n / 1e6).toFixed(2) + "M";
-  if (abs >= 1e4) return (n / 1e3).toFixed(1) + "K";
-  return formatAverage(n);
-}
-
-function formatPercent(ratio, fallback) {
-  const n = toFiniteNum(ratio);
-  if (n === null) return fallback !== undefined ? fallback : "—";
-  const pct = n * 100;
-  if (pct === 0 || Object.is(pct, -0)) return "0%";
-  if (pct === 100) return "100%";
-  return pct.toFixed(1) + "%";
-}
-
-function formatSafeLevelPercent(percentValue) {
-  const n = toFiniteNum(percentValue);
-  if (n === null) return "暂无";
-  const normalized = Object.is(n, -0) ? 0 : n;
-  return normalized.toFixed(1) + "%";
-}
-
-function parseNanoUsd(raw) {
-  if (raw === null || raw === undefined || raw === "") return null;
-  if (typeof raw === "number") {
-    return Number.isFinite(raw) ? raw / 1e9 : null;
-  }
-  const str = String(raw).trim();
-  if (!/^-?\d+(\.\d+)?$/.test(str)) return null;
-  if (/^-?\d+$/.test(str) && typeof BigInt === "function") {
-    try {
-      const neg = str.startsWith("-");
-      const big = BigInt(neg ? str.slice(1) : str);
-      const whole = big / 1000000000n;
-      const frac = big % 1000000000n;
-      const value = Number(whole) + Number(frac) / 1e9;
-      return neg ? -value : value;
-    } catch (_err) {
-      // fallback below
-    }
-  }
-  const n = Number(str);
-  return Number.isFinite(n) ? n / 1e9 : null;
-}
-
-function formatAmount(amount, fallback = "—", symbol = "$") {
-  const n = toFiniteNum(amount);
-  if (n === null) return fallback;
-  const abs = Math.abs(n);
-  if (abs === 0) return symbol + "0.00";
-  const sign = n < 0 ? "-" : "";
-  if (abs < 0.01) return sign + symbol + abs.toFixed(4);
-  if (abs < 100) return sign + symbol + abs.toFixed(2);
-  return sign + symbol + formatMoney(abs);
-}
-
-function formatUsdFixed2(usd) {
-  const n = toFiniteNum(usd);
-  if (n === null) return "暂无";
-  const rounded = Math.round(n * 100) / 100;
-  const abs = Math.abs(rounded);
-  if (abs === 0) return "$0.00";
-  const sign = rounded < 0 ? "-" : "";
-  return sign + "$" + formatMoney(abs);
-}
-
-function formatUsdFromNano(raw, fallback) {
-  return formatAmount(parseNanoUsd(raw), fallback);
-}
-
 function costCell(usd, sortValue, fallback = "暂无") {
   const amount = toFiniteNum(usd);
   const cell = createEl("td", {
@@ -367,176 +137,6 @@ function costCell(usd, sortValue, fallback = "暂无") {
     cell.appendChild(createEl("span", { className: "relative-cost text-muted", text: `（${relative}）` }));
   }
   return cell;
-}
-
-function pad2(n) {
-  return n < 10 ? "0" + n : String(n);
-}
-
-function formatLocalDateTime(ms) {
-  const n = toFiniteNum(ms);
-  if (n === null || n <= 0) return "—";
-  const p = getBeijingParts(n);
-  if (!p) return "—";
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
-}
-
-function formatLocalShortTime(ms) {
-  const n = toFiniteNum(ms);
-  if (n === null || n <= 0) return "—";
-  const p = getBeijingParts(n);
-  const nowP = getBeijingParts(Date.now());
-  if (!p) return "—";
-  const sameDay = Boolean(
-    nowP &&
-    p.year === nowP.year &&
-    p.month === nowP.month &&
-    p.day === nowP.day
-  );
-  if (sameDay) {
-    return `今日 ${p.hour}:${p.minute}`;
-  }
-  return `${p.month}-${p.day} ${p.hour}:${p.minute}`;
-}
-
-function formatGranularityLabel(granularity) {
-  if (granularity == null) return "";
-  const raw = String(granularity).trim();
-  if (!raw) return "";
-  const key = raw.toLowerCase();
-  if (key === "minute" || key === "minutely" || key === "1m") return "按分钟";
-  if (key === "hour" || key === "hourly" || key === "1h") return "按小时";
-  if (key === "day" || key === "daily" || key === "1d") return "按天";
-  const mMatch = key.match(/^(\d+)\s*(?:m|min|mins|minute|minutes)$/);
-  if (mMatch) return mMatch[1] === "1" ? "按分钟" : `每 ${mMatch[1]} 分钟`;
-  const hMatch = key.match(/^(\d+)\s*(?:h|hr|hrs|hour|hours)$/);
-  if (hMatch) return hMatch[1] === "1" ? "按小时" : `每 ${hMatch[1]} 小时`;
-  const dMatch = key.match(/^(\d+)\s*(?:d|day|days)$/);
-  if (dMatch) return dMatch[1] === "1" ? "按天" : `每 ${dMatch[1]} 天`;
-  return raw;
-}
-
-function isDayGranularity(range, granularity) {
-  const key = granularity == null ? "" : String(granularity).trim().toLowerCase();
-  if (key) {
-    if (key === "day" || key === "daily" || /^\d+\s*(?:d|day|days)$/.test(key)) {
-      return true;
-    }
-    if (
-      key === "hour" ||
-      key === "hourly" ||
-      key === "minute" ||
-      key === "minutely" ||
-      /^\d+\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes)$/.test(key)
-    ) {
-      return false;
-    }
-  }
-  return range === "30d" || range === "7d";
-}
-
-function formatBucketAxisLabel(ms, range, granularity) {
-  const p = getBeijingParts(ms);
-  if (!p) return "";
-  if (isDayGranularity(range, granularity)) {
-    return `${p.month}-${p.day}`;
-  }
-  if (range === "7d" || range === "30d") {
-    return `${p.month}-${p.day} ${p.hour}:${p.minute}`;
-  }
-  return `${p.hour}:${p.minute}`;
-}
-
-function formatBucketSpan(startMs, endMs, range, granularity) {
-  const s = toFiniteNum(startMs);
-  const e = toFiniteNum(endMs);
-  if (s === null) return "—";
-  const ps = getBeijingParts(s);
-  if (!ps) return "—";
-  if (isDayGranularity(range, granularity)) {
-    const startStr = `${ps.month}-${ps.day}`;
-    if (e !== null && e > s) {
-      const pe = getBeijingParts(e - 1);
-      if (pe) {
-        const endStr = `${pe.month}-${pe.day}`;
-        return startStr === endStr ? startStr : `${startStr} 至 ${endStr}`;
-      }
-    }
-    return startStr;
-  }
-  const startStr = `${ps.month}-${ps.day} ${ps.hour}:${ps.minute}`;
-  if (e !== null && e > s) {
-    const pe = getBeijingParts(e);
-    if (pe) {
-      const peInclusive = getBeijingParts(e - 1);
-      const sameDay = Boolean(
-        peInclusive &&
-        peInclusive.year === ps.year &&
-        peInclusive.month === ps.month &&
-        peInclusive.day === ps.day
-      );
-      const endStr = sameDay
-        ? `${pe.hour}:${pe.minute}`
-        : `${pe.month}-${pe.day} ${pe.hour}:${pe.minute}`;
-      return `${startStr}–${endStr}`;
-    }
-  }
-  return startStr;
-}
-
-function formatDurationSeconds(seconds) {
-  const s = toFiniteNum(seconds);
-  if (s === null || s < 0) return "—";
-  const total = Math.floor(s);
-  const days = Math.floor(total / 86400);
-  const hours = Math.floor((total % 86400) / 3600);
-  const mins = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
-  if (days > 0) {
-    return hours > 0 ? `${days} 天 ${hours} 小时` : `${days} 天`;
-  }
-  if (hours > 0) {
-    return mins > 0 ? `${hours} 小时 ${mins} 分钟` : `${hours} 小时`;
-  }
-  if (mins > 0) {
-    return `${mins} 分钟`;
-  }
-  return `${secs} 秒`;
-}
-
-function formatWindowDuration(seconds) {
-  const s = toFiniteNum(seconds);
-  if (s === null || s <= 0) return "";
-  const total = Math.round(s);
-  if (total % 86400 === 0) return `${total / 86400} 天`;
-  if (total % 3600 === 0) return `${total / 3600} 小时`;
-  if (total % 60 === 0) return `${total / 60} 分钟`;
-  return `${total} 秒`;
-}
-
-function formatResetCountdown(resetAtMs, nowMs) {
-  const target = toFiniteNum(resetAtMs);
-  if (target === null || target <= 0) return "重置时间未知";
-  const diffMs = target - nowMs;
-  if (diffMs <= 0) {
-    return `已到重置时间（${formatLocalShortTime(target)}）`;
-  }
-  const totalSec = Math.floor(diffMs / 1000);
-  const days = Math.floor(totalSec / 86400);
-  const hours = Math.floor((totalSec % 86400) / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  let remaining;
-  if (days > 0) {
-    remaining = `${days} 天 ${hours} 小时`;
-  } else if (hours > 0) {
-    remaining = `${hours} 小时 ${mins} 分`;
-  } else if (mins > 0) {
-    remaining = `${mins} 分 ${secs} 秒`;
-  } else {
-    remaining = `${secs} 秒`;
-  }
-  return `${remaining}后重置（${formatLocalShortTime(target)}）`;
 }
 
 function rangeLabel(range) {
@@ -557,16 +157,6 @@ function mapStatusBadge(status) {
     return { text: key === "blacklisted" ? "已拉黑" : key === "exhausted" ? "已耗尽" : "异常", tone: "bad" };
   }
   return { text: raw, tone: "neutral" };
-}
-
-function formatRawUnitValue(value, unit) {
-  const n = toFiniteNum(value);
-  if (n === null) return null;
-  if (unit === "percent") {
-    return (Number.isInteger(n) ? String(n) : n.toFixed(1)) + "%";
-  }
-  const formatted = formatQuantity(n);
-  return unit ? `${formatted} ${unit}` : formatted;
 }
 
 /* ------------------------------------------------------------------------
@@ -2144,8 +1734,8 @@ function renderTrendChart() {
   state.chart.bars = barRects;
 
   // Space labels evenly between both ends so the last two stay readable on mobile.
-  const wideAxisLabel = !isDayGranularity(state.chart.range, state.chart.granularity) &&
-    (state.chart.range === "7d" || state.chart.range === "30d");
+  const isDay = isDayGranularity(state.chart.range, state.chart.granularity);
+  const wideAxisLabel = !isDay && (state.chart.range === "7d" || state.chart.range === "30d");
   const minLabelSpacing = wideAxisLabel ? 88 : 64;
   const edgeInset = wideAxisLabel ? 36 : 18;
   const labelCount = Math.min(count, Math.max(2, 1 + Math.floor((plotW - edgeInset * 2) / minLabelSpacing)));
@@ -2156,7 +1746,7 @@ function renderTrendChart() {
   for (let labelIndex = 0; labelIndex < labelCount; labelIndex++) {
     const i = labelCount === 1 ? 0 : Math.round(labelIndex * (count - 1) / (labelCount - 1));
     const b = series[i];
-    const label = formatBucketAxisLabel(b && b.bucket_start_ms, state.chart.range, state.chart.granularity);
+    const label = formatBucketAxisLabel(b?.bucket_start_ms, state.chart.range, isDay);
     if (!label) continue;
     const cx = padLeft + i * slotW + slotW / 2;
     const clampedX = Math.max(padLeft + edgeInset, Math.min(cssWidth - padRight - edgeInset, cx));
@@ -2277,28 +1867,6 @@ function getAccessKeyChartColors() {
   };
 }
 
-function formatBucketWidthLabel(widthMs) {
-  const w = toFiniteNum(widthMs);
-  if (w === null || w <= 0) return "";
-  const rounded = Math.round(w);
-  const dayMs = 86400000;
-  const hourMs = 3600000;
-  const minMs = 60000;
-  if (rounded >= dayMs && rounded % dayMs === 0) {
-    const days = rounded / dayMs;
-    return days === 1 ? "按天" : `每 ${days} 天`;
-  }
-  if (rounded >= hourMs && rounded % hourMs === 0) {
-    const hours = rounded / hourMs;
-    return hours === 1 ? "按小时" : `每 ${hours} 小时`;
-  }
-  if (rounded >= minMs && rounded % minMs === 0) {
-    const mins = rounded / minMs;
-    return mins === 1 ? "按分钟" : `每 ${mins} 分钟`;
-  }
-  return "";
-}
-
 function formatAccessKeyTrendCost(value) {
   if (value > 0 && value < 0.0001) return `$${value.toFixed(9).replace(/0+$/, "")}`;
   return formatAmount(value);
@@ -2412,16 +1980,6 @@ function getVisibleAccessKeyTrendSeries() {
 function formatAccessKeyBucketSpan(bucket, range) {
   if (!bucket) return "—";
   return formatBucketSpan(bucket.startMs, bucket.endMs, range, "hour");
-}
-
-function formatAccessKeyAxisLabel(startMs, range, isDay, spanMs) {
-  const p = getBeijingParts(startMs);
-  if (!p) return "";
-  if (isDay) return `${p.month}-${p.day}`;
-  if (range === "7d" || range === "30d" || spanMs > 36 * 3600 * 1000) {
-    return `${p.month}-${p.day} ${p.hour}:${p.minute}`;
-  }
-  return `${p.hour}:${p.minute}`;
 }
 
 function setAccessKeyTrendLiveText(text) {
@@ -2782,7 +2340,7 @@ function renderAccessKeyTrendChart(announceLive) {
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
 
-  const sampleLabel = formatAccessKeyAxisLabel(firstBucket.startMs, chart.range, chart.isDay, spanMs);
+  const sampleLabel = formatBucketAxisLabel(firstBucket.startMs, chart.range, chart.isDay, spanMs);
   const sampleWidth = Math.max(32, ctx.measureText(sampleLabel).width);
   const minLabelGap = 14;
   const maxLabels = count === 1
@@ -2799,7 +2357,7 @@ function renderAccessKeyTrendChart(announceLive) {
 
   let prevRight = -Infinity;
   for (const idx of candidateIndices) {
-    const label = formatAccessKeyAxisLabel(chart.buckets[idx].startMs, chart.range, chart.isDay, spanMs);
+    const label = formatBucketAxisLabel(chart.buckets[idx].startMs, chart.range, chart.isDay, spanMs);
     if (!label) continue;
     const w = ctx.measureText(label).width;
     const half = w / 2;
@@ -2924,13 +2482,6 @@ function applySectionPayload(targetState, payload, fallbackNowMs) {
     return;
   }
   targetState.error = "未返回有效数据";
-}
-
-function calendarUsageStart(range) {
-  if (range !== "today" && range !== "yesterday") return null;
-  const dayMs = 24 * 60 * 60 * 1000;
-  const midnight = Math.floor((Date.now() + BEIJING_OFFSET_MS) / dayMs) * dayMs - BEIJING_OFFSET_MS;
-  return range === "today" ? midnight : midnight - dayMs;
 }
 
 function expireCalendarCache(range) {
