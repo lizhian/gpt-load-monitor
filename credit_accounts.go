@@ -101,7 +101,7 @@ func compareMembers(a, b creditMember) int {
 
 // Each merged account gets at most one operation. A cooldown applies even
 // to confirmations. An unresolved operation can only use its own target.
-func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time) []creditMember {
+func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time, resume creditTarget) []creditMember {
 	// Merged attempts share the same immutable identities. Restore each
 	// set only once, then apply every member's independent retry state.
 	restored := make(map[creditIdentity]bool)
@@ -119,20 +119,31 @@ func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now ti
 		account.cooling = account.cooling || cooling
 		account.pending = account.pending || retry.pendingKey != ""
 	}
-	var plan []creditMember
+	var pending, regular []creditMember
 	for id, account := range all {
-		if account.identities[0] != id || account.cooling {
+		if account.identities[0] != id || account.cooling || len(account.members) == 0 {
 			continue
 		}
 		slices.SortFunc(account.members, compareMembers)
+		if !account.pending {
+			regular = append(regular, account.members[0])
+			continue
+		}
 		for _, member := range account.members {
-			if !account.pending || retries[member.target()].pendingKey != "" {
-				plan = append(plan, member)
+			if retries[member.target()].pendingKey != "" {
+				pending = append(pending, member)
 				break
 			}
 		}
 	}
-	slices.SortFunc(plan, compareMembers)
+	// Start a full pass with confirmations. After a deadline, resume
+	// the interrupted pass instead of starving its last accounts.
+	slices.SortFunc(pending, compareMembers)
+	slices.SortFunc(regular, compareMembers)
+	plan := append(pending, regular...)
+	if i := slices.IndexFunc(plan, func(m creditMember) bool { return m.target() == resume }); i > 0 {
+		plan = append(plan[i:], plan[:i]...)
+	}
 	return plan
 }
 

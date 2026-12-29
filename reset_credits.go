@@ -69,6 +69,7 @@ type resetCreditRunner struct {
 	now      func() time.Time
 	slot     chan struct{}
 	retries  map[creditTarget]resetCreditRetry
+	resume   creditTarget // owned by the current slot holder, like retries
 
 	mu         sync.Mutex
 	cancelScan context.CancelFunc
@@ -201,14 +202,23 @@ func (r *resetCreditRunner) scan(ctx context.Context, p policyVersion[subscripti
 	}
 	defer func() { accounts.remember(r.retries, r.now()) }()
 	failed := 0
-	for _, member := range accounts.plan(r.retries, r.now()) {
+	plan := accounts.plan(r.retries, r.now(), r.resume)
+	r.resume = creditTarget{}
+	for i, member := range plan {
 		if p.superseded() {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
+			r.resume = member.target()
 			return err
 		}
 		if err := r.processAccount(ctx, p, accounts, member); err != nil {
+			// Retry a partially served account with a fresh budget. If
+			// even the first one used it all, advance to its successor.
+			if i > 0 && ctx.Err() != nil {
+				r.resume = member.target()
+				return ctx.Err()
+			}
 			failed++
 			log.Printf("GPT-Load reset credit %v", err)
 		}

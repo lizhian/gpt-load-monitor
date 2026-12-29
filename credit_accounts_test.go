@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -160,4 +161,64 @@ func TestExpiredCooldownReleasesIdentities(t *testing.T) {
 	if retry := r.retries[target]; retry.attempt != 1 || retry.identities != nil || !retry.cooldownUntil.IsZero() {
 		t.Errorf("after cooldown: %+v", retry)
 	}
+}
+
+// Seven refreshes can each take less than the transport timeout and
+// still exceed the scan deadline together. The last interrupted target
+// must get a full opportunity, even when its predecessor stays slow.
+func TestCreditScanMakesProgressAfterTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var keys []string
+		var rows []string
+		row := func(id int) string { return fmt.Sprintf(`{"credential_id":%d,"auth_state":"ready"}`, id) }
+		rows = append(rows, row(99))
+		completed := map[string]bool{}
+		r := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+			path := req.URL.Path
+			switch path {
+			case "/api/modern/groups":
+				return upstreamData(oneCreditGroup)
+			case "/api/modern/groups/1/credentials":
+				return upstreamData(`{"items":[` + strings.Join(rows, ",") + `]}`)
+			case "/api/groups/1/credentials/99/observation-refresh":
+				return upstreamData(creditObservation)
+			case "/api/groups/1/credentials/99/reset-credits/consume":
+				keys = append(keys, req.Header.Get("Idempotency-Key"))
+				if len(keys) == 1 {
+					return nil, context.DeadlineExceeded
+				}
+				return upstreamData(`{}`)
+			}
+			if !strings.HasSuffix(path, "/observation-refresh") {
+				t.Fatalf("unexpected request %s", path)
+			}
+			select {
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			case <-time.After(7 * time.Second):
+				completed[path] = true
+				return upstreamData(`{"state":"stale"}`)
+			}
+		})
+		if err := r.RunOnce(t.Context()); err == nil {
+			t.Fatal("expected pending operation")
+		}
+		for i := 1; i <= 7; i++ {
+			rows = append(rows, row(i))
+		}
+		scan := func() {
+			ctx, stop := context.WithTimeout(t.Context(), backgroundTimeout)
+			defer stop()
+			_ = r.RunOnce(ctx)
+		}
+		scan()
+		if len(keys) != 2 || keys[0] != keys[1] {
+			t.Fatalf("pending confirmation did not run first: %v", keys)
+		}
+		rows = rows[1:]
+		scan()
+		if len(completed) != 7 {
+			t.Fatalf("unserved accounts after two scans: completed=%v", completed)
+		}
+	})
 }
