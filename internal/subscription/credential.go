@@ -31,17 +31,35 @@ func (g Group) CanUseResetCredits() bool {
 	return g.IsSubscription() && g.Enabled && (channel == "codex" || channel == "claude")
 }
 
+func (g Group) channelKey() string {
+	return strings.ToLower(cmp.Or(strings.TrimSpace(g.ChannelID), strings.TrimSpace(g.ChannelName)))
+}
+
+func (g Group) emailKey(email string) (AccountKey, bool) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return AccountKey{}, false
+	}
+	return AccountKey{channel: g.channelKey(), email: strings.ToLower(email)}, true
+}
+
 func (g Group) AccountKey(cred Credential) AccountKey {
-	channel := cmp.Or(strings.TrimSpace(g.ChannelID), strings.TrimSpace(g.ChannelName))
-	channelKey := strings.ToLower(channel)
-	email := strings.ToLower(strings.TrimSpace(cred.Account.Email))
-	if email == "" && cred.Observation != nil && cred.Observation.Snapshot != nil && cred.Observation.Snapshot.Account != nil {
-		email = strings.ToLower(strings.TrimSpace(cred.Observation.Snapshot.Account.Email))
+	if key, ok := g.emailKey(cred.Account.Email); ok {
+		return key
 	}
-	if email != "" {
-		return AccountKey{channel: channelKey, email: email}
+	if key, ok := g.ObservedAccount(cred.Observation); ok {
+		return key
 	}
-	return AccountKey{channel: channelKey, credentialID: cred.ID}
+	return AccountKey{channel: g.channelKey(), credentialID: cred.ID}
+}
+
+// A refresh can reveal a shared account. An observation without an email
+// provides no evidence that two previously distinct accounts are the same.
+func (g Group) ObservedAccount(obs *CredentialObservation) (AccountKey, bool) {
+	if obs == nil || obs.Snapshot == nil || obs.Snapshot.Account == nil {
+		return AccountKey{}, false
+	}
+	return g.emailKey(obs.Snapshot.Account.Email)
 }
 
 func (c Credential) active() bool {

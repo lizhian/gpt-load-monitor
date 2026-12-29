@@ -341,6 +341,19 @@ func TestResetCreditPendingTarget(t *testing.T) {
 	const original = "/api/groups/2/credentials/11/"
 	const sibling = "/api/groups/1/credentials/7/"
 	runner := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/modern/groups":
+			return upstreamData(`{"items":[
+				{"id":1,"channel_id":"codex","connection_type":"subscription","enabled":true},
+				{"id":2,"channel_id":"codex","connection_type":"subscription","enabled":true}]}`)
+		case "/api/modern/groups/1/credentials":
+			if len(posts) == 0 {
+				return upstreamData(`{"items":[]}`)
+			}
+			return upstreamData(`{"items":[{"credential_id":7,"auth_state":"ready","account":{"email":"same@example.test"}}]}`)
+		case "/api/modern/groups/2/credentials":
+			return upstreamData(`{"items":[{"credential_id":11,"auth_state":"ready","account":{"email":"same@example.test"}}]}`)
+		}
 		posts = append(posts, req.URL.Path)
 		if strings.HasSuffix(req.URL.Path, "/observation-refresh") {
 			return upstreamData(creditObservation)
@@ -350,16 +363,10 @@ func TestResetCreditPendingTarget(t *testing.T) {
 		}
 		return upstreamData(`{}`)
 	})
-	key := subscription.AccountKey{}
-	members := []creditMember{
-		{groupID: 1, cred: subscription.Credential{ID: 7}},
-		{groupID: 2, cred: subscription.Credential{ID: 11}},
-	}
-	p := runner.store.Snapshot()
-	if err := runner.processAccount(t.Context(), p, key, members[1:]); err == nil {
+	if err := runner.RunOnce(t.Context()); err == nil {
 		t.Fatal("expected unknown outcome")
 	}
-	if err := runner.processAccount(t.Context(), p, key, members); err != nil {
+	if err := runner.RunOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(posts, []string{original + "observation-refresh", original + "reset-credits/consume",

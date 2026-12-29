@@ -1,0 +1,143 @@
+package main
+
+import (
+	"cmp"
+	"slices"
+	"time"
+
+	"gpt-load-monitor/internal/subscription"
+)
+
+// The upstream operation is bound to both IDs, even when the account's
+// email or representative changes between observations.
+type creditTarget struct {
+	groupID, credentialID int64
+}
+
+type creditMember struct {
+	group subscription.Group
+	cred  subscription.Credential
+}
+
+func (m creditMember) target() creditTarget {
+	return creditTarget{m.group.ID, m.cred.ID}
+}
+
+// Account keys group siblings. A stable target connects old and new keys
+// for the lifetime of an unresolved operation or cooldown.
+type creditIdentity struct {
+	account subscription.AccountKey
+	target  creditTarget
+}
+
+type creditAccount struct {
+	identities []creditIdentity
+	members    []creditMember // only enabled and ready members
+	cooling    bool
+	pending    bool
+	submitted  bool
+}
+
+// A scan owns this index. Only identity evidence survives into a retry,
+// never credentials, observations or actions from the previous scan.
+type creditAccounts map[creditIdentity]*creditAccount
+
+func (all creditAccounts) link(ids ...creditIdentity) *creditAccount {
+	account := all[ids[0]]
+	if account == nil {
+		account = &creditAccount{identities: []creditIdentity{ids[0]}}
+		all[ids[0]] = account
+	}
+	for _, id := range ids[1:] {
+		other := all[id]
+		switch {
+		case other == account:
+			continue
+		case other == nil:
+			all[id] = account
+			account.identities = append(account.identities, id)
+		default:
+			// Reindex the smaller set so repeated merges stay bounded.
+			if len(account.identities) < len(other.identities) {
+				account, other = other, account
+			}
+			for _, alias := range other.identities {
+				all[alias] = account
+			}
+			account.identities = append(account.identities, other.identities...)
+			account.members = append(account.members, other.members...)
+			account.pending = account.pending || other.pending
+			account.cooling = account.cooling || other.cooling
+			account.submitted = account.submitted || other.submitted
+		}
+	}
+	return account
+}
+
+// Learn identity even when the target is not currently eligible for use.
+func (all creditAccounts) add(member creditMember) {
+	account := all.link(creditIdentity{target: member.target()}, creditIdentity{account: member.group.AccountKey(member.cred)})
+	if member.cred.Ready() {
+		account.members = append(account.members, member)
+	}
+}
+
+func (all creditAccounts) observe(member creditMember, fresh *subscription.CredentialObservation) *creditAccount {
+	target := creditIdentity{target: member.target()}
+	if key, ok := member.group.ObservedAccount(fresh); ok {
+		return all.link(target, creditIdentity{account: key})
+	}
+	return all[target]
+}
+
+func compareMembers(a, b creditMember) int {
+	return cmp.Or(cmp.Compare(a.group.ID, b.group.ID), cmp.Compare(a.cred.ID, b.cred.ID))
+}
+
+// Each merged account gets at most one operation. A cooldown applies even
+// to confirmations. An unresolved operation can only use its own target.
+func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time) []creditMember {
+	// Merged attempts share the same immutable identities. Restore each
+	// set only once, then apply every member's independent retry state.
+	restored := make(map[creditIdentity]bool)
+	for _, retry := range retries {
+		cooling := now.Before(retry.cooldownUntil)
+		if !cooling && retry.pendingKey == "" {
+			continue
+		}
+		first := retry.identities[0]
+		if !restored[first] {
+			all.link(retry.identities...)
+			restored[first] = true
+		}
+		account := all[first]
+		account.cooling = account.cooling || cooling
+		account.pending = account.pending || retry.pendingKey != ""
+	}
+	var plan []creditMember
+	for id, account := range all {
+		if account.identities[0] != id || account.cooling {
+			continue
+		}
+		slices.SortFunc(account.members, compareMembers)
+		for _, member := range account.members {
+			if !account.pending || retries[member.target()].pendingKey != "" {
+				plan = append(plan, member)
+				break
+			}
+		}
+	}
+	slices.SortFunc(plan, compareMembers)
+	return plan
+}
+
+// A different pending target may have been confirmed this round. Carry
+// newly learned identities over to every unresolved sibling as well.
+func (all creditAccounts) remember(retries map[creditTarget]resetCreditRetry) {
+	for target, retry := range retries {
+		if account := all[creditIdentity{target: target}]; account != nil {
+			retry.identities = account.identities
+			retries[target] = retry
+		}
+	}
+}

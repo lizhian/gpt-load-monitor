@@ -1,12 +1,10 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"sync"
 	"time"
 
@@ -57,27 +55,12 @@ func (input resetCreditPolicyInput) fromFile() (subscription.CreditPolicy, error
 }
 
 type resetCreditRetry struct {
-	account       subscription.AccountKey
+	identities    []creditIdentity
 	trigger       string
 	available     int64
 	attempt       int
 	cooldownUntil time.Time
 	pendingKey    string
-}
-
-// The management API binds an attempt to both IDs. A newly learned
-// email or a different account representative cannot change its identity.
-type creditTarget struct {
-	groupID, credentialID int64
-}
-
-type creditMember struct {
-	groupID int64
-	cred    subscription.Credential
-}
-
-func (m creditMember) target() creditTarget {
-	return creditTarget{m.groupID, m.cred.ID}
 }
 
 type resetCreditRunner struct {
@@ -189,12 +172,12 @@ func (r *resetCreditRunner) run(ctx context.Context, p policyVersion[subscriptio
 	return err
 }
 
-func (r *resetCreditRunner) accounts(ctx context.Context) (map[subscription.AccountKey][]creditMember, error) {
+func (r *resetCreditRunner) accounts(ctx context.Context) (creditAccounts, error) {
 	groups, err := r.upstream.Groups(ctx)
 	if err != nil {
 		return nil, err
 	}
-	accounts := make(map[subscription.AccountKey][]creditMember)
+	accounts := make(creditAccounts)
 	for _, g := range groups.Items {
 		if !g.CanUseResetCredits() {
 			continue
@@ -204,11 +187,7 @@ func (r *resetCreditRunner) accounts(ctx context.Context) (map[subscription.Acco
 			return nil, err
 		}
 		for _, cred := range creds {
-			if !cred.Ready() {
-				continue
-			}
-			key := g.AccountKey(cred)
-			accounts[key] = append(accounts[key], creditMember{groupID: g.ID, cred: cred})
+			accounts.add(creditMember{group: g, cred: cred})
 		}
 	}
 	return accounts, nil
@@ -220,33 +199,16 @@ func (r *resetCreditRunner) scan(ctx context.Context, p policyVersion[subscripti
 		log.Printf("GPT-Load reset credit accounts: %v", err)
 		return errors.New("订阅账号拉取失败，本轮未使用重置卡。")
 	}
-	// Reserve the last known account before any attempt is confirmed. Its
-	// other credentials must not start a new redemption if the target has
-	// moved or is no longer ready. Pending attempts can still be settled.
-	reserved := make(map[subscription.AccountKey]bool, len(r.retries))
-	now := r.now()
-	for _, retry := range r.retries {
-		if retry.pendingKey != "" || now.Before(retry.cooldownUntil) {
-			reserved[retry.account] = true
-		}
-	}
+	defer accounts.remember(r.retries)
 	failed := 0
-	for key, members := range accounts {
+	for _, member := range accounts.plan(r.retries, r.now()) {
 		if p.superseded() {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if reserved[key] && !slices.ContainsFunc(members, func(m creditMember) bool {
-			return r.retries[m.target()].pendingKey != ""
-		}) {
-			continue
-		}
-		slices.SortFunc(members, func(a, b creditMember) int {
-			return cmp.Or(cmp.Compare(a.groupID, b.groupID), cmp.Compare(a.cred.ID, b.cred.ID))
-		})
-		if err := r.processAccount(ctx, p, key, members); err != nil {
+		if err := r.processAccount(ctx, p, accounts, member); err != nil {
 			failed++
 			log.Printf("GPT-Load reset credit %v", err)
 		}
@@ -257,32 +219,21 @@ func (r *resetCreditRunner) scan(ctx context.Context, p policyVersion[subscripti
 	return nil
 }
 
-func (r *resetCreditRunner) processAccount(ctx context.Context, p policyVersion[subscription.CreditPolicy], key subscription.AccountKey, members []creditMember) error {
-	rep := members[0]
-	now := r.now()
-	// Members are sorted. Settle at most one pending target in a scan,
-	// even if several previously separate accounts have been merged.
+func (r *resetCreditRunner) processAccount(ctx context.Context, p policyVersion[subscription.CreditPolicy], accounts creditAccounts, rep creditMember) error {
 	target := rep.target()
-	for _, member := range members {
-		previous, ok := r.retries[member.target()]
-		if !ok {
-			continue
-		}
-		if now.Before(previous.cooldownUntil) {
-			return nil
-		}
-		if previous.pendingKey != "" && r.retries[target].pendingKey == "" {
-			target = member.target()
-		}
+	account := accounts[creditIdentity{target: target}]
+	if account.submitted || account.cooling {
+		return nil
 	}
 	retry := r.retries[target]
 	if retry.pendingKey != "" {
-		return r.consume(ctx, p, key, members, target, retry)
+		return r.consume(ctx, p, accounts, target, retry)
 	}
+	now := r.now()
 	obs := rep.cred.Observation
 	recent := obs != nil && obs.LastAttemptAt != nil && *obs.LastAttemptAt > now.Add(-10*time.Minute).UnixMilli()
 	anyTriggered := false
-	for _, member := range members {
+	for _, member := range account.members {
 		if p.Value.Trigger(member.cred.Observation, now) != "" {
 			anyTriggered = true
 			break
@@ -291,9 +242,14 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p policyVersion[
 	if retry.trigger == "" && recent && !anyTriggered {
 		return nil
 	}
-	fresh, err := r.upstream.RefreshObservation(ctx, rep.groupID, rep.cred.ID)
+	fresh, err := r.upstream.RefreshObservation(ctx, rep.group.ID, rep.cred.ID)
 	if err != nil {
-		return fmt.Errorf("refresh group=%d credential=%d: %w", rep.groupID, rep.cred.ID, err)
+		return fmt.Errorf("refresh group=%d credential=%d: %w", rep.group.ID, rep.cred.ID, err)
+	}
+	// A refresh may be the first response to identify a shared account.
+	account = accounts.observe(rep, &fresh)
+	if account.submitted || account.pending || account.cooling {
+		return nil
 	}
 	trigger := p.Value.Trigger(&fresh, r.now())
 	if trigger == "" {
@@ -304,10 +260,11 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p policyVersion[
 	if retry.trigger != trigger || retry.available != available {
 		retry = resetCreditRetry{trigger: trigger, available: available}
 	}
-	return r.consume(ctx, p, key, members, target, retry)
+	return r.consume(ctx, p, accounts, target, retry)
 }
 
-func (r *resetCreditRunner) consume(ctx context.Context, p policyVersion[subscription.CreditPolicy], key subscription.AccountKey, members []creditMember, target creditTarget, retry resetCreditRetry) error {
+func (r *resetCreditRunner) consume(ctx context.Context, p policyVersion[subscription.CreditPolicy], accounts creditAccounts, target creditTarget, retry resetCreditRetry) error {
+	account := accounts[creditIdentity{target: target}]
 	idempotencyKey := retry.pendingKey
 	if idempotencyKey == "" {
 		idempotencyKey = gptload.CreditKey(target.groupID, target.credentialID, retry.trigger, retry.available, retry.attempt)
@@ -318,6 +275,7 @@ func (r *resetCreditRunner) consume(ctx context.Context, p policyVersion[subscri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	account.submitted = true
 	if err := r.upstream.ConsumeResetCredit(ctx, target.groupID, target.credentialID, idempotencyKey); err != nil {
 		switch gptload.ClassifyCreditFailure(err) {
 		case gptload.CreditNotSent:
@@ -332,18 +290,20 @@ func (r *resetCreditRunner) consume(ctx context.Context, p policyVersion[subscri
 			retry.cooldownUntil = r.now().Add(time.Minute)
 			err = fmt.Errorf("authorization required: %w", err)
 		}
-		retry.account = key
 		r.retries[target] = retry
 		return fmt.Errorf("consume group=%d credential=%d: %w", target.groupID, target.credentialID, err)
 	}
 	delete(r.retries, target)
-	for _, sibling := range members {
+	for _, sibling := range account.members {
 		if sibling.target() == target {
 			continue
 		}
-		if _, err := r.upstream.RefreshObservation(ctx, sibling.groupID, sibling.cred.ID); err != nil {
-			log.Printf("GPT-Load reset credit sibling refresh group=%d credential=%d: %v", sibling.groupID, sibling.cred.ID, err)
+		fresh, err := r.upstream.RefreshObservation(ctx, sibling.group.ID, sibling.cred.ID)
+		if err != nil {
+			log.Printf("GPT-Load reset credit sibling refresh group=%d credential=%d: %v", sibling.group.ID, sibling.cred.ID, err)
+			continue
 		}
+		accounts.observe(sibling, &fresh)
 	}
 	return nil
 }

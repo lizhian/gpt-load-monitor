@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestOutstandingCreditsFollowIdentityChanges(t *testing.T) {
+	member := func(id int, email string, ready bool) string {
+		auth := "reauthorization_required"
+		if ready {
+			auth = "ready"
+		}
+		return fmt.Sprintf(`{"credential_id":%d,"auth_state":%q,"account":{"email":%q}}`, id, auth, email)
+	}
+	first := member(11, "a@example.test", true)
+	second := member(12, "a@example.test", true)
+	offline := member(11, "a@example.test", false)
+	unidentified := member(11, "", true)
+	different := member(12, "b@example.test", true)
+	for _, tc := range []struct {
+		name                                         string
+		rosters                                      [][]string
+		rejectFirst, confirmFirst, identityOnRefresh bool
+		want                                         []int
+	}{
+		{"unready target learns email", [][]string{{unidentified}, {offline, second}}, false, false, false, []int{1, 0}},
+		{"refreshed email retained", [][]string{{unidentified}, {second}}, false, false, true, []int{1, 0}},
+		{"cooldown follows unready target", [][]string{{unidentified}, {offline, second}}, true, false, false, []int{1, 0}},
+		{"cooldown before merged pending", [][]string{{first, different}, {offline, second}}, true, false, false, []int{2, 0}},
+		{"original loses email", [][]string{{first, second}, {unidentified, second}, {second}}, false, false, false, []int{1, 1, 0}},
+		{"sibling loses email", [][]string{{first, second}, {first, member(12, "", true)}}, false, false, false, []int{1, 1}},
+		{"email corrected then offline", [][]string{{first}, {member(11, "new@example.test", true), second}, {offline, second}}, false, false, false, []int{1, 1, 0}},
+		{"merged pending sibling goes offline", [][]string{{first, different}, {first, second}, {first, member(12, "a@example.test", false)}}, false, true, false, []int{2, 1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.UnixMilli(1000000)
+			keys := make(map[string]string)
+			scan, attempts := 0, 0
+			r := testCreditRunner(t, func() time.Time { return now }, "quota", func(req *http.Request) (*http.Response, error) {
+				path := req.URL.Path
+				switch path {
+				case "/api/modern/groups":
+					return upstreamData(oneCreditGroup)
+				case "/api/modern/groups/1/credentials":
+					return upstreamData(`{"items":[` + strings.Join(tc.rosters[scan], ",") + `]}`)
+				}
+				if strings.HasSuffix(path, "/observation-refresh") {
+					obs := creditObservation
+					if tc.identityOnRefresh {
+						obs = strings.Replace(obs, `"snapshot":{`, `"snapshot":{"account_summary":{"email":"a@example.test"},`, 1)
+					}
+					if scan > 0 {
+						obs = strings.Replace(obs, `"reset_credits_available":2`, `"reset_credits_available":1`, 1)
+					}
+					return upstreamData(obs)
+				}
+				if !strings.HasSuffix(path, "/consume") {
+					t.Fatalf("unexpected request: %s", path)
+				}
+				attempts++
+				key := req.Header.Get("Idempotency-Key")
+				if key == "" || scan > 0 && key != keys[path] {
+					t.Errorf("scan %d started a different operation for %s", scan, path)
+				}
+				keys[path] = key
+				if strings.Contains(path, "/11/") {
+					if tc.rejectFirst {
+						return upstreamResponse(429, "")
+					}
+					if scan == 1 && tc.confirmFirst {
+						return upstreamData(`{}`)
+					}
+				}
+				return nil, context.DeadlineExceeded
+			})
+			for i, want := range tc.want {
+				scan, attempts = i, 0
+				_ = r.RunOnce(t.Context())
+				if attempts != want {
+					t.Errorf("scan %d submitted %d operations, want %d", i, attempts, want)
+				}
+				now = now.Add(30 * time.Second)
+			}
+		})
+	}
+}
+
+func TestFreshAccountIdentityBeforeCreditSubmission(t *testing.T) {
+	const groups = `{"items":[{"id":1,"enabled":true,"channel_id":"codex","connection_type":"subscription"},{"id":2,"enabled":true,"channel_id":"codex","connection_type":"subscription"}]}`
+	for _, tc := range []struct {
+		name, one, two, observed string
+		want                     []string
+	}{
+		{"same account revealed by refresh", `{"credential_id":11,"auth_state":"ready"}`, `{"credential_id":12,"auth_state":"ready"}`, "same@example.test", []string{"1/11"}},
+		{"known distinct accounts with same local ID", `{"credential_id":11,"auth_state":"ready","account":{"email":"a@example.test"}}`, `{"credential_id":11,"auth_state":"ready","account":{"email":"b@example.test"}}`, "", []string{"1/11", "2/11"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var submitted []string
+			r := testCreditRunner(t, func() time.Time { return time.UnixMilli(1000000) }, "quota", func(req *http.Request) (*http.Response, error) {
+				p := req.URL.Path
+				switch p {
+				case "/api/modern/groups":
+					return upstreamData(groups)
+				case "/api/modern/groups/1/credentials":
+					return upstreamData(`{"items":[` + tc.one + `]}`)
+				case "/api/modern/groups/2/credentials":
+					return upstreamData(`{"items":[` + tc.two + `]}`)
+				}
+				if strings.HasSuffix(p, "/observation-refresh") {
+					obs := strings.Replace(creditObservation, `"snapshot":{`, `"snapshot":{"account_summary":{"email":"`+tc.observed+`"},`, 1)
+					return upstreamData(obs)
+				}
+				if !strings.HasSuffix(p, "/consume") {
+					t.Fatalf("unexpected request: %s", p)
+				}
+				parts := strings.Split(p, "/")
+				submitted = append(submitted, parts[3]+"/"+parts[5])
+				return upstreamData(`{}`)
+			})
+			if err := r.RunOnce(t.Context()); err != nil || !slices.Equal(submitted, tc.want) {
+				t.Errorf("targets %v, want %v, err=%v", submitted, tc.want, err)
+			}
+		})
+	}
+}
