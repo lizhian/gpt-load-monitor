@@ -697,7 +697,9 @@
           </div>
         </div>
 
-        <div id="panel-models" data-cache-limit="{{.CacheLimit}}" class="rank-tabpanel" role="tabpanel" aria-labelledby="tab-models">
+        <div id="panel-models" class="rank-tabpanel" role="tabpanel" aria-labelledby="tab-models"
+             data-cache-limit="{{.CacheLimit}}" data-cache-model-bytes="{{.CacheModelBytes}}"
+             data-cache-model-pattern="{{.CacheModelPattern}}">
           <div class="empty-state" id="rank-models-empty">正在加载模型排行…</div>
           <div class="table-scroll" id="rank-models-scroll" role="region" aria-label="模型用量排行" tabindex="0" hidden>
             <table class="data-table">

@@ -317,3 +317,26 @@ test("Fast choices expose and submit only the active threshold", async t => {
     assert.ok((await page.locator("#quota-strategy-summary").innerText()).includes(label));
   }
 });
+
+test("unqueryable model names stay in the ranking without breaking valid cache readings", async t => {
+  const page = await openDashboard(t, false);
+  const limit = "测".repeat(85); // 255 UTF-8 bytes
+  const models = [" leading", "trailing　", "line\nbreak", limit + "x", "a+b", limit, "real model"];
+  await page.route("**/api/dashboard?*", async route => {
+    const response = await route.fetch();
+    const report = await response.json();
+    report.usage.data.rankings.models = models.map(model => ({ model, request_count: 1, total_tokens: 2 }));
+    await route.fulfill({ response, json: report });
+  });
+  const requested = page.waitForRequest(req => {
+    const url = new URL(req.url());
+    return url.pathname === "/api/model-cache-rates" && url.searchParams.has("model", "a+b");
+  });
+  await page.locator("#refresh-btn").click();
+  const selection = new URL((await requested).url()).searchParams.getAll("model");
+  assert.deepEqual(selection, ["a+b", "real model", limit]);
+  await page.waitForFunction(() => document.querySelector('[data-model-cache-rate="a+b"]')?.textContent === "50.0%");
+  assert.equal(await page.locator("#rank-models-body tr").count(), models.length);
+  assert.deepEqual(await page.locator("[data-model-cache-rate]").allTextContents(),
+    ["暂无", "暂无", "暂无", "暂无", "50.0%", "50.0%", "50.0%"]);
+});

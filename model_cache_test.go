@@ -71,6 +71,8 @@ func TestModelCacheRates(t *testing.T) {
 	}
 	for _, query := range []string{
 		"range=all&model=model-b", "range=today", "range=today&model=%00", "range=today&model=%FF",
+		"range=today&model=", "range=today&model=+x", "range=today&model=x%E3%80%80",
+		"range=today&model=line%0Abreak", "range=today&model=" + strings.Repeat("x", 256),
 		"range=today&range=24h&model=model-b", "range=today" + strings.Repeat("&model=m", maxCacheModels+1),
 	} {
 		if w := get(query, true); w.Code != http.StatusBadRequest {

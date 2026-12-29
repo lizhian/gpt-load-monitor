@@ -11,17 +11,22 @@ import { calendarUsageStart, formatLocalShortTime } from "./time.js";
 /** @import { Preset } from "./time.js" */
 
 const RANKING_DEFAULT_LIMIT = 10;
+const utf8 = new TextEncoder();
+
+/** @typedef {{limit: number, maxBytes: number, invalid: RegExp}} CachePolicy */
 
 // Take the highest ranked distinct names before sorting for a stable cache key.
-/** @param {Preset} range @param {Wire.Dashboard | null} usage @param {number} limit */
-export function modelCacheQuery(range, usage, limit, nowMs = Date.now()) {
+/** @param {Preset} range @param {Wire.Dashboard | null} usage @param {CachePolicy} policy */
+export function modelCacheQuery(range, usage, { limit, maxBytes, invalid }, nowMs = Date.now()) {
   const models = usage?.rankings?.models;
   const start = calendarUsageStart(range, nowMs);
   if (!usage || !models || (start !== null && usage.from_ms !== start)) return null;
   /** @type {Set<string>} */
   const names = new Set();
   for (const row of models) {
-    if (typeof row?.model === "string" && row.model) names.add(row.model);
+    const name = row.model;
+    if (!name || invalid.test(name) || utf8.encode(name).length > maxBytes) continue;
+    names.add(name);
     if (names.size > limit) break;
   }
   if (names.size === 0) return null;
@@ -34,7 +39,13 @@ export function modelCacheQuery(range, usage, limit, nowMs = Date.now()) {
 /** @param {CostCell} costCell @param {() => boolean} isLoading */
 export function createRankings(costCell, isLoading) {
   const modelPanel = byId("panel-models");
-  const limit = Number(modelPanel.dataset.cacheLimit);
+  const { cacheLimit, cacheModelBytes, cacheModelPattern } = modelPanel.dataset;
+  if (!cacheModelPattern) throw new Error("Missing model query policy");
+  const policy = {
+    limit: Number(cacheLimit),
+    maxBytes: Number(cacheModelBytes),
+    invalid: new RegExp(cacheModelPattern, "u"),
+  };
   const tabs = Array.from(byId("ranking-tabs").querySelectorAll("button"), button => {
     const id = button.getAttribute("aria-controls");
     const key = button.dataset.rankTab;
@@ -56,7 +67,7 @@ export function createRankings(costCell, isLoading) {
   /** @param {Preset} range @param {Section<Wire.Dashboard>} nextUsage */
   function render(range, nextUsage) {
     usage = nextUsage;
-    scope = modelCacheQuery(range, usage.data, limit);
+    scope = modelCacheQuery(range, usage.data, policy);
     if (request && request.key !== scope?.key) cancel();
     draw();
   }
@@ -150,7 +161,7 @@ export function createRankings(costCell, isLoading) {
     if (data && [...rates.values()].some(rate => rate != null)) {
       parts.push(`缓存命中率统计时段 ${formatLocalShortTime(data.from_ms)} 至 ${formatLocalShortTime(data.to_ms)}`);
     }
-    if (scope?.truncated) parts.push(`缓存命中率仅查询排名前 ${limit} 个不同模型`);
+    if (scope?.truncated) parts.push(`缓存命中率仅查询排名前 ${policy.limit} 个符合条件的不同模型`);
     const text = parts.join("  |  ");
     if (note.textContent !== text) note.textContent = text;
     note.hidden = !text;

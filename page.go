@@ -21,19 +21,20 @@ var web embed.FS
 func renderIndex(mainSiteURL string) ([]byte, error) {
 	defaultRange, _ := period.Parse("")
 	page := struct {
-		MainSiteURL, DefaultRangeLabel         string
-		Ranges                                 []period.Preset
-		Fast                                   fastmode.Config
-		FastFamilies                           string
-		FastPresets                            []float64
-		MaxThresholdUSD                        int64
-		Credits                                subscription.CreditPolicy
-		MaxCreditPercent, MaxCreditMinutes     int
-		Detection                              detection.Config
-		DetectionWindow                        string
-		MinIntervalMinutes, MaxIntervalMinutes int
-		CacheLimit, SampleLimit                int
-		MaxHistory, MaxModelIDLen              int
+		MainSiteURL, DefaultRangeLabel           string
+		Ranges                                   []period.Preset
+		Fast                                     fastmode.Config
+		FastFamilies                             string
+		FastPresets                              []float64
+		MaxThresholdUSD                          int64
+		Credits                                  subscription.CreditPolicy
+		MaxCreditPercent, MaxCreditMinutes       int
+		Detection                                detection.Config
+		DetectionWindow                          string
+		MinIntervalMinutes, MaxIntervalMinutes   int
+		CacheLimit, CacheModelBytes, SampleLimit int
+		CacheModelPattern                        string
+		MaxHistory, MaxModelIDLen                int
 	}{
 		MainSiteURL:        mainSiteURL,
 		DefaultRangeLabel:  defaultRange.Label,
@@ -50,6 +51,8 @@ func renderIndex(mainSiteURL string) ([]byte, error) {
 		MinIntervalMinutes: detection.MinIntervalMinutes,
 		MaxIntervalMinutes: detection.MaxIntervalMinutes,
 		CacheLimit:         maxCacheModels,
+		CacheModelBytes:    maxCacheModelBytes,
+		CacheModelPattern:  invalidCacheModel.String(),
 		SampleLimit:        gptload.ModelSampleLimit,
 		MaxHistory:         detection.MaxHistory,
 		MaxModelIDLen:      detection.MaxModelIDLen,

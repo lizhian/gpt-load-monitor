@@ -8,9 +8,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"strings"
+	"regexp"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"gpt-load-monitor/internal/period"
@@ -150,7 +149,14 @@ func (a *app) runModelDetect(ctx context.Context, w http.ResponseWriter) {
 	writeJSON(w, http.StatusAccepted, modelDetectResponse{status})
 }
 
-const maxCacheModels = 10
+const (
+	maxCacheModels     = 10
+	maxCacheModelBytes = 255
+)
+
+// The browser uses the same Unicode categories before batching. Reject
+// controls anywhere and separators only at either end of the model name.
+var invalidCacheModel = regexp.MustCompile(`^$|^\p{Z}|\p{Z}$|\p{Cc}`)
 
 func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
@@ -161,8 +167,7 @@ func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, model := range models {
-		if model == "" || len(model) > 255 || !utf8.ValidString(model) || strings.TrimSpace(model) != model ||
-			strings.ContainsFunc(model, unicode.IsControl) {
+		if len(model) > maxCacheModelBytes || !utf8.ValidString(model) || invalidCacheModel.MatchString(model) {
 			writeError(w, http.StatusBadRequest, "请选择有效的模型。")
 			return
 		}
