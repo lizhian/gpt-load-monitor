@@ -29,6 +29,8 @@ Compose 默认绑定 `127.0.0.1:8080`，可用 `DASHBOARD_PORT` 调整宿主机�
 
 ## 运行配置
 
+可选的应用参数留空时，由服务应用默认值。Compose 单独提供卷内配置路径和宿主机端口。
+
 | 变量 | 用途 |
 | --- | --- |
 | `GPT_LOAD_BASE_URL` | GPT-Load 服务地址，也用于面板的「主站」链接，例如 `https://gpt-load.example.com` |
