@@ -2,7 +2,6 @@
 package usage
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 
@@ -88,7 +87,7 @@ type Report struct {
 	Series       []ReportBucket `json:"series"`
 	Distribution struct {
 		Model struct {
-			Requests struct{ Items []modelRanking } `json:"requests"`
+			Requests struct{ Items []modelUsage } `json:"requests"`
 		} `json:"model"`
 		Group struct {
 			Requests struct {
@@ -106,9 +105,14 @@ type Report struct {
 	} `json:"distributions"`
 }
 
-type modelRanking struct {
+type modelUsage struct {
 	Model string `json:"model"`
 	Totals
+}
+
+// Speeds are derived from the log sample, never from the distribution.
+type modelRanking struct {
+	modelUsage
 	OutputTokensPerSecond *float64 `json:"output_tokens_per_second,omitempty"`
 	SpeedSamples          int64    `json:"speed_samples,omitempty"`
 }
@@ -179,7 +183,12 @@ func (r Report) Dashboard(rangeKey string, span period.Span, names map[int64]str
 	}
 	result.Summary.Summary = r.Summary
 	result.Summary.InputTokens = r.Summary.promptTokens()
-	result.Rankings.Models = slices.Clone(r.Distribution.Model.Requests.Items)
+	if models := r.Distribution.Model.Requests.Items; models != nil {
+		result.Rankings.Models = make([]modelRanking, len(models))
+		for i, model := range models {
+			result.Rankings.Models[i].modelUsage = model
+		}
+	}
 	for _, group := range r.Distribution.Group.Requests.Items {
 		row := groupRanking{Totals: group.Totals}
 		row.Group.Name = names[group.ID]

@@ -72,8 +72,9 @@ func TestSampleProjectionIsIndependentAndKeepsRouteOrder(t *testing.T) {
 	if m := d.Rankings.Models[0]; m.SpeedSamples != 4 || m.OutputTokensPerSecond == nil || *m.OutputTokensPerSecond != 20 {
 		t.Errorf("speed: %+v", m)
 	}
-	if report.Distribution.Model.Requests.Items[0].SpeedSamples != 0 {
-		t.Fatal("sampling mutated the source report")
+	d.Rankings.Models[0].Model = "edited"
+	if report.Distribution.Model.Requests.Items[0].Model != "m" {
+		t.Fatal("editing a ranking mutated the source report")
 	}
 	d.ApplySamples(nil)
 	if d.ModelRoutes == nil || len(d.ModelRoutes) != 0 || d.Rankings.Models[0].SpeedSamples != 0 {
@@ -94,5 +95,43 @@ func TestSummaryCostAndCache(t *testing.T) {
 	s.CacheTokens = CacheTokens{CacheRead: 6, UncachedInput: 1, CacheWrite5m: 1, CacheWrite1h: 1, CacheWriteElse: 1}
 	if rate := s.CacheHitRate(); rate == nil || *rate != .6 {
 		t.Errorf("cache rate = %v", rate)
+	}
+}
+
+func TestOnlyLogSamplesCanEstablishModelSpeed(t *testing.T) {
+	var report Report
+	if err := json.Unmarshal([]byte(`{"distributions":{"model":{"requests":{"items":[
+		{"model":"alpha","request_count":4,"estimated_cost_nano_usd":"5","speed_samples":12,"output_tokens_per_second":999}
+	]}}}}`), &report); err != nil {
+		t.Fatal(err)
+	}
+	d := report.Dashboard("24h", period.Span{From: 1, To: 10}, nil)
+	if m := d.Rankings.Models[0]; m.Model != "alpha" || m.Requests != 4 || m.Cost != "5" || m.SpeedSamples != 0 || m.OutputTokensPerSecond != nil || d.ModelRoutes != nil {
+		t.Fatalf("distribution supplied a speed without log samples: %+v", m)
+	}
+	d.ApplySamples([]Sample{{Model: "alpha", OutputTokens: "2", DurationMS: 500}})
+	raw, err := json.Marshal(d.Rankings.Models)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != 1 ||
+		rows[0]["model"] != "alpha" || rows[0]["estimated_cost_nano_usd"] != "5" ||
+		rows[0]["output_tokens_per_second"] != 4.0 || rows[0]["speed_samples"] != 1.0 {
+		t.Errorf("model projection: %s, %v", raw, err)
+	}
+}
+
+func TestModelRankingPreservesAbsentAndEmptyLists(t *testing.T) {
+	for _, value := range []string{"null", "[]"} {
+		var r Report
+		if err := json.Unmarshal([]byte(`{"distributions":{"model":{"requests":{"items":`+value+`}}}}`), &r); err != nil {
+			t.Fatal(err)
+		}
+		d := r.Dashboard("today", period.Span{}, nil)
+		raw, err := json.Marshal(d.Rankings.Models)
+		if err != nil || string(raw) != value {
+			t.Errorf("got %s, want %s: %v", raw, value, err)
+		}
 	}
 }
