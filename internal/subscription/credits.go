@@ -66,8 +66,7 @@ func isResetCreditWeeklyWindow(w CredentialWindow) bool {
 // is independent of the weekly quota guard. Only fresh observations can
 // authorize a new redemption.
 func (p CreditPolicy) Trigger(obs *CredentialObservation, now time.Time) string {
-	if obs == nil || obs.State != "fresh" || obs.LastErrorCode != "" || obs.Snapshot == nil ||
-		obs.Snapshot.ResetCreditsAvailable == nil || *obs.Snapshot.ResetCreditsAvailable <= 0 {
+	if !obs.Fresh() || obs.Snapshot.ResetCreditsAvailable == nil || *obs.Snapshot.ResetCreditsAvailable <= 0 {
 		return ""
 	}
 	if p.Mode == CreditExpiry || p.Mode == CreditEither {

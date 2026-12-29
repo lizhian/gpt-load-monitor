@@ -21,6 +21,7 @@ func TestOutstandingCreditsFollowIdentityChanges(t *testing.T) {
 	first := member(11, "a@example.test", true)
 	second := member(12, "a@example.test", true)
 	offline := member(11, "a@example.test", false)
+	corrected := strings.TrimSuffix(offline, "}") + `,"observation":{"state":"fresh","snapshot":{"account_summary":{"email":"b@example.test"}}}}`
 	unidentified := member(11, "", true)
 	different := member(12, "b@example.test", true)
 	for _, tc := range []struct {
@@ -29,6 +30,8 @@ func TestOutstandingCreditsFollowIdentityChanges(t *testing.T) {
 		rejectFirst, confirmFirst, identityOnRefresh bool
 		want                                         []int
 	}{
+		{"unready target has corrected observation", [][]string{{first}, {corrected, different}}, false, false, false, []int{1, 0}},
+		{"cooldown follows corrected observation", [][]string{{first}, {corrected, different}}, true, false, false, []int{1, 0}},
 		{"unready target learns email", [][]string{{unidentified}, {offline, second}}, false, false, false, []int{1, 0}},
 		{"refreshed email retained", [][]string{{unidentified}, {second}}, false, false, true, []int{1, 0}},
 		{"cooldown follows unready target", [][]string{{unidentified}, {offline, second}}, true, false, false, []int{1, 0}},
@@ -127,5 +130,34 @@ func TestFreshAccountIdentityBeforeCreditSubmission(t *testing.T) {
 				t.Errorf("targets %v, want %v, err=%v", submitted, tc.want, err)
 			}
 		})
+	}
+}
+
+func TestExpiredCooldownReleasesIdentities(t *testing.T) {
+	now := time.UnixMilli(1000000)
+	roster := `{"items":[{"credential_id":11,"auth_state":"ready","account":{"email":"old@example.test"}}]}`
+	r := testCreditRunner(t, func() time.Time { return now }, "quota", func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/modern/groups":
+			return upstreamData(oneCreditGroup)
+		case "/api/modern/groups/1/credentials":
+			return upstreamData(roster)
+		case "/api/groups/1/credentials/11/observation-refresh":
+			return upstreamData(creditObservation)
+		default:
+			return upstreamResponse(429, "")
+		}
+	})
+	target := creditTarget{1, 11}
+	if err := r.RunOnce(t.Context()); err == nil || len(r.retries[target].identities) == 0 {
+		t.Fatal("expected cooldown with identities")
+	}
+	now = now.Add(time.Minute)
+	roster = `{"items":[]}`
+	if err := r.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if retry := r.retries[target]; retry.attempt != 1 || retry.identities != nil || !retry.cooldownUntil.IsZero() {
+		t.Errorf("after cooldown: %+v", retry)
 	}
 }

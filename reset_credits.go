@@ -199,7 +199,7 @@ func (r *resetCreditRunner) scan(ctx context.Context, p policyVersion[subscripti
 		log.Printf("GPT-Load reset credit accounts: %v", err)
 		return errors.New("订阅账号拉取失败，本轮未使用重置卡。")
 	}
-	defer accounts.remember(r.retries)
+	defer func() { accounts.remember(r.retries, r.now()) }()
 	failed := 0
 	for _, member := range accounts.plan(r.retries, r.now()) {
 		if p.superseded() {

@@ -77,6 +77,11 @@ func (all creditAccounts) link(ids ...creditIdentity) *creditAccount {
 // Learn identity even when the target is not currently eligible for use.
 func (all creditAccounts) add(member creditMember) {
 	account := all.link(creditIdentity{target: member.target()}, creditIdentity{account: member.group.AccountKey(member.cred)})
+	// Billing uses the primary email. For a possible spend, a fresh
+	// observed email also connects the target to its other siblings.
+	if member.cred.Observation.Fresh() {
+		account = all.observe(member, member.cred.Observation)
+	}
 	if member.cred.Ready() {
 		account.members = append(account.members, member)
 	}
@@ -133,11 +138,16 @@ func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now ti
 
 // A different pending target may have been confirmed this round. Carry
 // newly learned identities over to every unresolved sibling as well.
-func (all creditAccounts) remember(retries map[creditTarget]resetCreditRetry) {
+func (all creditAccounts) remember(retries map[creditTarget]resetCreditRetry, now time.Time) {
 	for target, retry := range retries {
-		if account := all[creditIdentity{target: target}]; account != nil {
+		if retry.pendingKey == "" && !now.Before(retry.cooldownUntil) {
+			// Keep the attempt number for a rejected operation, not its
+			// old email addresses or sibling identities.
+			retry.identities = nil
+			retry.cooldownUntil = time.Time{}
+		} else if account := all[creditIdentity{target: target}]; account != nil {
 			retry.identities = account.identities
-			retries[target] = retry
 		}
+		retries[target] = retry
 	}
 }

@@ -113,6 +113,10 @@ type CredentialObservation struct {
 	Snapshot      *CredentialSnapshot `json:"snapshot"`
 }
 
+func (obs *CredentialObservation) Fresh() bool {
+	return obs != nil && obs.State == "fresh" && obs.LastErrorCode == "" && obs.Snapshot != nil
+}
+
 type CredentialSnapshot struct {
 	Plan    *PlanSummary `json:"plan_summary"`
 	Account *struct {
