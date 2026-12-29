@@ -58,7 +58,7 @@ func findManagedAccessKey(keys []gptload.AccessKey, storedID int64) (gptload.Acc
 		}
 	}
 	for _, k := range keys {
-		if k.ID > 0 && k.Name == modelDetectAccessKeyName {
+		if k.Name == modelDetectAccessKeyName {
 			return k, true
 		}
 	}

@@ -124,20 +124,16 @@ func (a *app) accessKeyUsage(ctx context.Context, span period.Span, history <-ch
 	if report := <-history; report != nil {
 		keys = report.IncludeHistoricalKeys(keys)
 	}
-	data := usage.AccessKeyData{Span: span, Items: make([]usage.AccessKeyRow, 0, len(keys))}
-	for _, key := range keys {
-		if key.ID > 0 {
-			data.Items = append(data.Items, usage.AccessKeyRow{AccessKey: key})
-		}
-	}
+	data := usage.AccessKeyData{Span: span, Items: make([]usage.AccessKeyRow, len(keys))}
 	runRequestBatch(len(data.Items), func(i int) {
 		row := &data.Items[i]
-		report, err := a.upstream.Usage(ctx, span, row.ID)
+		key := keys[i]
+		report, err := a.upstream.Usage(ctx, span, key.ID)
 		if err != nil {
-			row.Error = "用量暂时无法更新"
+			*row = usage.AccessKeyRow{AccessKey: key, Error: "用量暂时无法更新"}
 			return
 		}
-		*row = report.ForKey(row.AccessKey, span)
+		*row = report.ForKey(key, span)
 	})
 	if len(data.Items) > 0 && !slices.ContainsFunc(data.Items, func(row usage.AccessKeyRow) bool { return row.Error == "" }) {
 		return section[usage.AccessKeyData]{Error: "AccessKey 用量暂时无法更新。"}

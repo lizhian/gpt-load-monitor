@@ -33,7 +33,17 @@ type credentialsPage struct {
 }
 
 func (c *Client) Groups(ctx context.Context) (Groups, error) {
-	return get[Groups](ctx, c, "/api/modern/groups")
+	list, err := get[Groups](ctx, c, "/api/modern/groups")
+	if err != nil {
+		return Groups{}, err
+	}
+	ids := make(inventoryIDs, len(list.Items))
+	for _, group := range list.Items {
+		if !ids.add(group.ID) {
+			return Groups{}, errors.New("invalid or duplicate group ID")
+		}
+	}
+	return list, nil
 }
 
 // A partial group could change weights and spending decisions. Honor the
@@ -43,7 +53,7 @@ func (c *Client) GroupCredentials(ctx context.Context, groupID int64) ([]subscri
 	var all []subscription.Credential
 	var observedAtMS int64
 	pages, total := 1, 0
-	seen := make(map[int64]bool)
+	ids := make(inventoryIDs)
 	for page := 1; page <= pages; page++ {
 		path := fmt.Sprintf("/api/modern/groups/%d/credentials?page=%d&page_size=%d", groupID, page, credentialPageSize)
 		resp, err := get[credentialsPage](ctx, c, path)
@@ -63,13 +73,9 @@ func (c *Client) GroupCredentials(ctx context.Context, groupID int64) ([]subscri
 			return nil, 0, errors.New("inconsistent credential pagination")
 		}
 		for _, cred := range resp.Items {
-			if cred.ID <= 0 {
-				return nil, 0, errors.New("missing or invalid credential ID")
+			if !ids.add(cred.ID) {
+				return nil, 0, errors.New("invalid or duplicate credential ID in group")
 			}
-			if seen[cred.ID] {
-				return nil, 0, errors.New("duplicate credential in group")
-			}
-			seen[cred.ID] = true
 		}
 		observedAtMS = max(observedAtMS, resp.ObservedAt)
 		all = append(all, resp.Items...)

@@ -21,7 +21,7 @@ type Group struct {
 }
 
 func (g Group) IsSubscription() bool {
-	return g.ID > 0 && strings.EqualFold(strings.TrimSpace(g.ConnectionType), "subscription")
+	return strings.EqualFold(strings.TrimSpace(g.ConnectionType), "subscription")
 }
 
 // Reset credits require a real supported channel ID; a display name is not

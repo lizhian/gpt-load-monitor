@@ -17,7 +17,17 @@ type AccessKey struct {
 }
 
 func (c *Client) AccessKeys(ctx context.Context) ([]AccessKey, error) {
-	return get[[]AccessKey](ctx, c, "/api/access-keys/options")
+	keys, err := get[[]AccessKey](ctx, c, "/api/access-keys/options")
+	if err != nil {
+		return nil, err
+	}
+	ids := make(inventoryIDs, len(keys))
+	for _, key := range keys {
+		if !ids.add(key.ID) {
+			return nil, errors.New("invalid or duplicate access key ID")
+		}
+	}
+	return keys, nil
 }
 
 type modelFilters struct {

@@ -15,6 +15,18 @@ import (
 // MaxConcurrentRequests applies across requests from all components of a monitor.
 const MaxConcurrentRequests = 8
 
+// A management list may drive writes. All IDs must identify exactly
+// one item within the inventory, including across pagination boundaries.
+type inventoryIDs map[int64]bool
+
+func (ids inventoryIDs) add(id int64) bool {
+	if id <= 0 || ids[id] {
+		return false
+	}
+	ids[id] = true
+	return true
+}
+
 type Client struct {
 	baseURL string
 	key     string

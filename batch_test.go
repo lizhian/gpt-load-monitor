@@ -74,3 +74,51 @@ func TestIncompleteCredentialsCannotAuthorizeBackgroundWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestConflictingInventoryIDsStopActionsAtTheList(t *testing.T) {
+	const group = `{"id":1,"channel_id":"codex","connection_type":"subscription","enabled":true,"model_names":["astra"]}`
+	const key = `{"id":9,"name":"模型检测","status":"disabled"}`
+	for _, tc := range []struct{ name, groups, keys string }{
+		{"duplicate", group + "," + group, key + `,{"id":9,"name":"other","status":"active"}`},
+		{"invalid", group + ",null", key + `,{"name":"模型检测","status":"active"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var settingsWrites, keyWrites, details atomic.Int32
+			u := gptload.New("https://upstream.test", "test", transportFunc(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/api/modern/groups":
+					return upstreamData(`{"items":[` + tc.groups + `]}`)
+				case "/api/access-keys/options":
+					return upstreamData(`[` + tc.keys + `]`)
+				case "/api/groups/1/settings":
+					if r.Method == http.MethodPut {
+						settingsWrites.Add(1)
+					}
+					return upstreamData(`{"overrides":{}}`)
+				case "/api/modern/groups/1/credentials":
+					details.Add(1)
+					return upstreamData(`{"items":[]}`)
+				default:
+					keyWrites.Add(1)
+					return upstreamData(`{}`)
+				}
+			}))
+			stores := testStores(t)
+			manager := newSubscriptionManager(u, stores.fastMode, true, time.Hour, time.Now)
+			save, err := manager.UpdateFastMode(t.Context(), fastModeInput{Mode: ptr("always_on")})
+			if err != nil || save.SyncError == "" || save.FastMode == nil || save.FastMode.State != "unknown" {
+				t.Errorf("save did not report a failed sync: %+v, %v", save, err)
+			}
+			if err := manager.RunOnce(t.Context()); err == nil {
+				t.Error("scheduled task accepted conflicting groups")
+			}
+			key := newDetectionKey(u, stores.modelDetect)
+			if err := key.withKey(t.Context(), "test", func(string) { t.Error("unexpected probe") }); err == nil {
+				t.Error("ambiguous key list accepted")
+			}
+			if settingsWrites.Load() != 0 || keyWrites.Load() != 0 || details.Load() != 0 {
+				t.Errorf("got %d settings writes, %d key operations and %d detail requests after conflicting IDs", settingsWrites.Load(), keyWrites.Load(), details.Load())
+			}
+		})
+	}
+}
