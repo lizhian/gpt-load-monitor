@@ -98,11 +98,11 @@ func TestServiceShutdownCleansAcceptedProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := make(chan struct{})
-	a.modelDetect.probe = func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
+	a.modelDetect.useProbe(func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
 		close(started)
 		<-ctx.Done()
 		return detection.Result{}, "", ctx.Err()
-	}
+	})
 	// Force the first independent cleanup attempt to fail as well.
 	up.disableFailCount = 1
 	a.modelDetect.key.disableRetryDelay = 0

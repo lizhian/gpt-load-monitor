@@ -37,9 +37,9 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 		t.Fatalf("newApp(app1): %v", err)
 	}
 	app1.modelDetect.key.disableRetryDelay = 0
-	app1.modelDetect.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
+	app1.modelDetect.useProbe(func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 		return scoredResult("gpt-6.3-astra", "GPT-6.3 Astra", 0.92), "2026-12-14", nil
-	}
+	})
 
 	wantFast := fastmode.Config{Mode: fastmode.AlwaysOn, ThresholdUSD: 150.25, ResetCreditThreshold: 2}
 	if _, err := app1.subscriptions.fastMode.Apply(fullFastModeInput(wantFast)); err != nil {

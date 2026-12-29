@@ -34,9 +34,9 @@ func TestBrowser(t *testing.T) {
 			cfg.modelDetectConfigFile = savedDetectionFile(t)
 		}
 		a := testApp(t, cfg, func() time.Time { return now })
-		a.modelDetect.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
+		a.modelDetect.useProbe(func(_ context.Context, req detection.Request) (detection.Result, string, error) {
 			return scoredResult(req.Model, "Synthetic", .9), "test-bank", nil
-		}
+		})
 		t.Cleanup(a.modelDetect.Wait)
 		server := httptest.NewServer(a.handler(t.Context()))
 		t.Cleanup(server.Close)

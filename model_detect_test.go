@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"gpt-load-monitor/internal/detection"
+	"gpt-load-monitor/internal/fingerprint"
 	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/period"
 )
@@ -136,6 +137,10 @@ func scoredResult(model, name string, prob float64) detection.Result {
 	}
 }
 
+func (r *modelDetectRunner) useProbe(probe fingerprint.Probe) {
+	r.prepare = func(context.Context) (fingerprint.Probe, error) { return probe, nil }
+}
+
 func runManualDetection(t *testing.T, runner *modelDetectRunner, ctx context.Context) {
 	t.Helper()
 	if _, err := runner.StartManualRun(ctx); err != nil {
@@ -161,12 +166,12 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	var seenKey string
 	var seenBaseURL string
 	var seenAPI string
-	runner.probe = func(_ context.Context, cfg detection.Request) (detection.Result, string, error) {
+	runner.useProbe(func(_ context.Context, cfg detection.Request) (detection.Result, string, error) {
 		seenKey = cfg.APIKey
 		seenBaseURL = cfg.BaseURL
 		seenAPI = cfg.API
 		return scoredResult("claude-opus-4-6", "Claude Opus 4.6", 0.85), "2026-12-14", nil
-	}
+	})
 
 	if _, err := runner.SaveConfig(modelDetectConfigInput{
 		Enabled:  boolPtr(true),
@@ -220,10 +225,10 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	fake.actions = nil
 	probeCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	runner.probe = func(ctx context.Context, _ detection.Request) (detection.Result, string, error) {
+	runner.useProbe(func(ctx context.Context, _ detection.Request) (detection.Result, string, error) {
 		cancel()
 		return detection.Result{}, "", ctx.Err()
-	}
+	})
 	runManualDetection(t, runner, probeCtx)
 	if !slices.Equal(fake.actions, []string{"list", "update:active", "reveal", "update:disabled"}) {
 		t.Fatalf("actions after probe error = %v", fake.actions)
@@ -235,9 +240,9 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	// Disable failure retries 3 times and sets key_error.
 	fake.actions = nil
 	fake.disableFailCount = 3
-	runner.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
+	runner.useProbe(func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 		return scoredResult("claude-opus-4-6", "Claude Opus 4.6", 0.9), "2026-12-14", nil
-	}
+	})
 	runManualDetection(t, runner, context.Background())
 	disableCalls := 0
 	for _, a := range fake.actions {
@@ -319,12 +324,12 @@ func TestModelDetectSchedule(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		var runs atomic.Int32
-		runner.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
+		runner.useProbe(func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 			runs.Add(1)
 			close(started)
 			<-release
 			return scoredResult("gpt-5", "GPT-5", 0.8), "2026-12-14", nil
-		}
+		})
 
 		if _, err := runner.SaveConfig(modelDetectConfigInput{
 			Enabled:         boolPtr(true),
@@ -473,9 +478,9 @@ func TestModelDetectHTTP(t *testing.T) {
 		}
 		a := testApp(t, cfg, time.Now)
 		a.modelDetect.key.disableRetryDelay = 0
-		a.modelDetect.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
+		a.modelDetect.useProbe(func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 			return scoredResult("gpt-5", "GPT-5", 0.91), "2026-12-14", nil
-		}
+		})
 		return a
 	}
 
@@ -609,6 +614,10 @@ func TestDetectDisablesKeyAfterAmbiguousActivation(t *testing.T) {
 	}))
 	loader := testStores(t).modelDetect
 	runner := newModelDetectRunner(client, config{autoWeightEnabled: true}, loader, time.Now)
+	runner.useProbe(func(context.Context, detection.Request) (detection.Result, string, error) {
+		t.Error("ambiguous activation must not run the probe")
+		return detection.Result{}, "", errors.New("unexpected probe")
+	})
 	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: strPtr("test")}); err != nil {
 		t.Fatal(err)
 	}
@@ -627,16 +636,16 @@ func TestDetectProbeErrorsCannotPersistPlaintext(t *testing.T) {
 	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: strPtr("model")}); err != nil {
 		t.Fatal(err)
 	}
-	runner.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
+	runner.useProbe(func(_ context.Context, req detection.Request) (detection.Result, string, error) {
 		return detection.Result{}, "", fmt.Errorf("failed for Bearer %s", req.APIKey)
-	}
+	})
 	runManualDetection(t, runner, t.Context())
 	if runner.Status().Error == "" {
 		t.Fatal("probe failure not reported")
 	}
-	runner.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
+	runner.useProbe(func(_ context.Context, req detection.Request) (detection.Result, string, error) {
 		return scoredResult(req.APIKey, req.APIKey, .9), req.APIKey, nil
-	}
+	})
 	runManualDetection(t, runner, t.Context())
 	raw, err := os.ReadFile(cfg.configFile)
 	if err != nil {
@@ -705,4 +714,33 @@ func TestDetectStartupCheckDoesNotInterruptProbe(t *testing.T) {
 			t.Errorf("unexpected cleanup: active=%t attempts=%d", active.Load(), disables.Load())
 		}
 	})
+}
+
+func TestOfflineBankFailureNeverUsesKeyOrPublishesPaths(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeAccessKeyUpstream()
+	upstream := fake.server(t)
+	cfg := config{baseURL: upstream.URL, modelDetectEndpointURL: upstream.URL, autoWeightEnabled: true,
+		configFile: filepath.Join(dir, "config.json"), modelDetectDataDir: filepath.Join(dir, "missing-private-bank")}
+	a := testApp(t, cfg, time.Now)
+	if _, err := a.modelDetect.SaveConfig(modelDetectConfigInput{ModelID: strPtr("model")}); err != nil {
+		t.Fatal(err)
+	}
+	runManualDetection(t, a.modelDetect, t.Context())
+	status := a.modelDetect.Status()
+	if status.Running || !strings.Contains(status.Error, "指纹库") || status.Latest == nil || status.Latest.Error != status.Error {
+		t.Fatalf("missing bank failure not recorded: %+v", status)
+	}
+	raw, err := os.ReadFile(cfg.configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(status.Error, cfg.modelDetectDataDir) || strings.Contains(string(raw), "missing-private-bank") {
+		t.Error("bank directory disclosed to status or history")
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.actions) != 0 || status.AccessKeyID != 0 {
+		t.Errorf("should not request a key before a detector is ready: %v", fake.actions)
+	}
 }

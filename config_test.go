@@ -64,6 +64,7 @@ func TestLoadConfigInvalidSettings(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"GPT_LOAD_BASE_URL", ""}, {"GPT_LOAD_BASE_URL", "invalid"}, {"GPT_LOAD_BASE_URL", "https://example.com?unsafe"},
 		{"MODEL_DETECT_ENDPOINT_URL", "http://user:private@gpt-load:3001"}, {"MODEL_DETECT_ENDPOINT_URL", "file:///data"},
+		{"MODEL_DETECT_DATA_DIR", "http://user:private@localhost/"}, {"MODEL_DETECT_DATA_DIR", "  HTTPS://offline.test/data/  "},
 		{"GPT_LOAD_AUTH_KEY", "  "}, {"VIEWER_PASSWORD", ""}, {"SESSION_SECRET", strings.Repeat("s", 31)},
 		{"AUTO_WEIGHT_ENABLED", "maybe"}, {"COOKIE_SECURE", "wrong"},
 		{"AUTO_WEIGHT_INTERVAL", "0s"}, {"AUTO_WEIGHT_INTERVAL", "-5m"}, {"AUTO_WEIGHT_INTERVAL", "bad"},

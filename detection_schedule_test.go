@@ -36,10 +36,10 @@ func TestDetectionSaveOnlyReschedules(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := scheduledRunner(t, testStores(t).modelDetect)
 		var runs atomic.Int32
-		r.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
+		r.useProbe(func(_ context.Context, req detection.Request) (detection.Result, string, error) {
 			runs.Add(1)
 			return scoredResult(req.Model, "model", .9), "bank", nil
-		}
+		})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go r.Start(ctx)
@@ -102,13 +102,13 @@ func TestDetectionHistoryFailureRespectsInterval(t *testing.T) {
 		defer cancel()
 		now := time.Now()
 		var runs atomic.Int32
-		r.probe = func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
+		r.useProbe(func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
 			n := runs.Add(1)
 			if n > 1 && time.Since(now) < time.Minute || n > 2 {
 				<-ctx.Done()
 			}
 			return scoredResult(req.Model, "model", .9), "bank", nil
-		}
+		})
 		go r.Start(ctx)
 		synctest.Wait()
 		if runs.Load() != 1 {
@@ -141,7 +141,7 @@ func TestDetectionManualRunSupersedesTimer(t *testing.T) {
 		defer cancel()
 		var runs atomic.Int32
 		start, release := make(chan struct{}), make(chan struct{})
-		r.probe = func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
+		r.useProbe(func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
 			if runs.Add(1) == 1 {
 				close(start)
 				select {
@@ -150,7 +150,7 @@ func TestDetectionManualRunSupersedesTimer(t *testing.T) {
 				}
 			}
 			return scoredResult(req.Model, req.Model, .9), "bank", nil
-		}
+		})
 		go r.Start(ctx)
 		synctest.Wait()
 		if got := r.Status().NextRunAt; got != now.Add(time.Minute).UnixMilli() {
@@ -190,12 +190,12 @@ func TestDetectionShutdownWaitsForCleanup(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		started, release := make(chan struct{}), make(chan struct{})
-		r.probe = func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
+		r.useProbe(func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
 			close(started)
 			<-ctx.Done()
 			<-release
 			return detection.Result{}, "", ctx.Err()
-		}
+		})
 		stopped := make(chan struct{})
 		go func() { r.Start(ctx); close(stopped) }()
 		synctest.Wait()

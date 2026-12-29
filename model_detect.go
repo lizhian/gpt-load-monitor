@@ -36,13 +36,11 @@ type modelDetectStatus struct {
 	BankBuiltAt     string            `json:"bank_built_at,omitempty"`
 }
 
-type modelDetectProbeFunc func(context.Context, detection.Request) (detection.Result, string, error)
-
 type modelDetectRunner struct {
 	key         *detectionKey
 	endpointURL string
 	store       *modelDetectStore
-	probe       modelDetectProbeFunc
+	prepare     func(context.Context) (fingerprint.Probe, error)
 	now         func() time.Time
 	writable    bool
 
@@ -67,7 +65,7 @@ func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStor
 		key:         newDetectionKey(up, store),
 		endpointURL: cfg.modelDetectEndpointURL,
 		store:       store,
-		probe:       loader.Probe,
+		prepare:     loader.Prepare,
 		now:         now,
 		writable:    cfg.autoWeightEnabled,
 		statusError: lastErr,
@@ -235,8 +233,13 @@ func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg 
 
 	defer func() { r.finish(rec, started, builtAt) }()
 
-	err := r.key.withKey(ctx, cfg.ModelID, func(plaintext string) {
-		result, bank, err := r.probe(ctx, detection.Request{BaseURL: r.endpointURL, APIKey: plaintext, Model: cfg.ModelID, API: api})
+	probe, err := r.prepare(ctx)
+	if err != nil {
+		rec.Error = err.Error()
+		return
+	}
+	err = r.key.withKey(ctx, cfg.ModelID, func(plaintext string) {
+		result, bank, err := probe(ctx, detection.Request{BaseURL: r.endpointURL, APIKey: plaintext, Model: cfg.ModelID, API: api})
 		if err != nil {
 			rec.Error = err.Error()
 		} else {

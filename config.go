@@ -137,6 +137,11 @@ func loadConfig(getenv func(string) string) (config, error) {
 	} else {
 		cfg.modelDetectEndpointURL = cfg.baseURL
 	}
+	// The SDK interprets HTTP sources as mirrors. This setting promises
+	// a local-only bank, so never pass a remote location as a directory.
+	if scheme, _, ok := strings.Cut(cfg.modelDetectDataDir, "://"); ok && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {
+		return cfg, errors.New("MODEL_DETECT_DATA_DIR must be a local directory")
+	}
 	if cfg.upstreamKey == "" || cfg.password == "" || len(cfg.sessionKey) < 32 {
 		return cfg, errors.New("set GPT_LOAD_AUTH_KEY, VIEWER_PASSWORD, and SESSION_SECRET (at least 32 characters)")
 	}

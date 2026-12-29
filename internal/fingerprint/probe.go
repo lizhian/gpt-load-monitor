@@ -2,7 +2,7 @@ package fingerprint
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log"
 	"strings"
 	"sync"
@@ -52,16 +52,26 @@ func (l *Loader) load(ctx context.Context) (*lmfpd.Detector, error) {
 	return det, nil
 }
 
-func (l *Loader) Probe(ctx context.Context, req detection.Request) (detection.Result, string, error) {
+type Probe func(context.Context, detection.Request) (detection.Result, string, error)
+
+// Prepare acquires the bank before the monitor enables an AccessKey.
+// Bank locations and SDK diagnostics belong only in the server log.
+func (l *Loader) Prepare(ctx context.Context) (Probe, error) {
 	det, err := l.load(ctx)
-	if err != nil {
-		return detection.Result{}, "", fmt.Errorf("加载模型指纹库失败：%w", err)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	res, err := det.Detect(ctx, probeConfig(req))
 	if err != nil {
-		return detection.Result{}, det.BuiltAt(), err
+		log.Printf("GPT-Load model detect bank load: %v", err)
+		return nil, errors.New("加载模型指纹库失败，请检查指纹库配置和服务端日志。")
 	}
-	return project(res), det.BuiltAt(), nil
+	return func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
+		res, err := det.Detect(ctx, probeConfig(req))
+		if err != nil {
+			return detection.Result{}, det.BuiltAt(), err
+		}
+		return project(res), det.BuiltAt(), nil
+	}, nil
 }
 
 func probeConfig(req detection.Request) lmfpd.DetectConfig {
