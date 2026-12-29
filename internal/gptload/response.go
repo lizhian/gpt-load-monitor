@@ -8,6 +8,8 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -29,6 +31,27 @@ func (e *apiError) Error() string {
 
 var errInvalidResponse = errors.New("invalid management API response")
 
+// ParseMediaType merges RFC 2231 extended parameters, ignoring extensions
+// it cannot decode. Count actual charset attributes before that merge.
+// The first alternative consumes quoted values, including semicolons.
+var charsetAttribute = regexp.MustCompile(`(?i)"(?:[^"\\]|\\.)*"|;\s*charset(?:\*\d*\*?)?\s*=`)
+
+func unambiguousCharset(header string, declared bool) bool {
+	if !strings.Contains(header, "*") {
+		return true
+	}
+	count := 0
+	for _, match := range charsetAttribute.FindAllString(header, -1) {
+		if match[0] == ';' {
+			count++
+		}
+	}
+	if declared {
+		return count == 1
+	}
+	return count == 0
+}
+
 // Only absent and plain text declarations permit an HTTP-only proxy
 // error. Validate the representation even for HTTP 200: business errors
 // also arrive in successful HTTP responses.
@@ -40,16 +63,15 @@ func declaresJSON(header http.Header, raw []byte) (bool, error) {
 	if len(types) != 1 {
 		return false, errInvalidResponse
 	}
-	// ParseMediaType silently combines extended and ordinary parameters.
-	// A charset must be one unambiguous label.
-	if strings.Contains(strings.ToLower(types[0]), "charset*") {
-		return false, errInvalidResponse
-	}
 	mediaType, params, err := mime.ParseMediaType(types[0])
 	if err != nil {
 		return false, errInvalidResponse
 	}
-	if charset, declared := params["charset"]; declared {
+	charset, declared := params["charset"]
+	if !unambiguousCharset(types[0], declared) {
+		return false, errInvalidResponse
+	}
+	if declared {
 		switch strings.ToLower(charset) {
 		case "utf-8", "utf8":
 		case "us-ascii", "ascii", "iso-8859-1", "latin1":
@@ -76,7 +98,7 @@ func declaresJSON(header http.Header, raw []byte) (bool, error) {
 
 // A proxy sentence may begin with a quoted request. A JSON scalar or a
 // damaged object member (e.g. "code": ...) must not fall back to status.
-func plainProxyMessage(raw []byte) bool {
+func plainProxyMessage(raw []byte, status int) bool {
 	if bytes.IndexFunc(raw, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'
 	}) >= 0 {
@@ -89,9 +111,14 @@ func plainProxyMessage(raw []byte) bool {
 	if bytes.HasPrefix(body, []byte("\uFEFF")) {
 		return false
 	}
-	// Inspect the first complete token. A numeric HTTP prefix or
-	// quoted request may be followed by prose, but never a second
-	// JSON value or a dangling structural delimiter.
+	// Recognize a leading HTTP status in prose before inspecting other
+	// JSON tokens. A bare number or a structured suffix is not prose.
+	const separators = " \t\r\n,:"
+	rest, hasStatus := bytes.CutPrefix(body, []byte(strconv.Itoa(status)))
+	if hasStatus && len(rest) > 0 && bytes.ContainsAny(rest[:1], separators) {
+		text := bytes.TrimLeft(rest, separators)
+		return len(text) > 0 && !bytes.ContainsAny(text, "{}") && text[0] != '['
+	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	token, err := dec.Token()
@@ -102,15 +129,16 @@ func plainProxyMessage(raw []byte) bool {
 		return false
 	}
 	tail := bytes.TrimSpace(body[dec.InputOffset():])
-	if len(tail) > 0 && tail[0] == ':' {
-		prefix, _ := token.(string)
-		switch strings.ToLower(prefix) {
-		case "code", "error_code", "message", "data":
-			return false
-		}
-		tail = bytes.TrimSpace(tail[1:])
+	tail = bytes.TrimSpace(bytes.TrimPrefix(tail, []byte(":")))
+	if len(tail) == 0 || bytes.ContainsAny(tail[:1], `{}[],":`) {
+		return false
 	}
-	return len(tail) > 0 && !bytes.ContainsAny(tail[:1], `{}[],":`) && !json.Valid(tail)
+	// A second JSON token, even a number followed by more fields, is
+	// evidence of a damaged document. The field name is immaterial.
+	next := json.NewDecoder(bytes.NewReader(tail))
+	next.UseNumber()
+	_, err = next.Token()
+	return err != nil
 }
 
 // The only success marker is the integer literal 0. Legacy string codes
@@ -154,7 +182,7 @@ func readManagementBody(response *http.Response) ([]byte, error) {
 	}
 	body := bytes.Trim(raw, " \t\r\n")
 	if len(body) == 0 || body[0] != '{' {
-		if response.StatusCode == http.StatusOK || structured || !plainProxyMessage(raw) {
+		if response.StatusCode == http.StatusOK || structured || !plainProxyMessage(raw, response.StatusCode) {
 			return nil, errInvalidResponse
 		}
 		if signal, ok := creditFailureSignal(string(body)); ok && signal == CreditUncertain {
@@ -182,10 +210,15 @@ func decodeResponse[T any](response *http.Response, method string) (T, error) {
 	}
 	var errorCode string
 	if code := envelope.ErrorCode; code != nil {
-		// An optional null on a successful reply conveys no error. It
-		// cannot establish a business rejection on a failed reply.
-		if err := json.Unmarshal(code, &errorCode); err != nil || (!envelope.Code.success && string(code) == "null") {
+		if err := json.Unmarshal(code, &errorCode); err != nil {
 			return zero, errInvalidResponse
+		}
+		// Null has no business meaning by itself. An independent code or
+		// message can still provide a conclusive result.
+		if !envelope.Code.success && string(code) == "null" {
+			if _, ok := creditFailureSignal(envelope.Code.name, envelope.Message); !ok {
+				return zero, errInvalidResponse
+			}
 		}
 	}
 	if !envelope.Code.success {

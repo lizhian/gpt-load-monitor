@@ -58,6 +58,16 @@ func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
 		{"application/json", "", CreditRejected},
 		{"text/plain", "too many requests", CreditRejected},
 		{"text/plain", "429 Too Many Requests", CreditRejected},
+		{"text/plain", `429 "/reset-credits/consume" has exceeded the rate limit`, CreditRejected},
+		{"text/plain", `429: "Too many requests"`, CreditRejected},
+		{"text/plain", `429, too many requests`, CreditRejected},
+		{`text/plain; note="charset*"; charset=UTF-8`, "Too many requests", CreditRejected},
+		{`text/plain; charset*=UTF-8''utf-8`, "Too many requests", CreditRejected},
+		{`text/plain; x-charset*=UTF-8''utf-8`, "Too many requests", CreditRejected},
+		{"text/plain", `"timestamp":1700000000,"error_code":"reset_credit_outcome_unknown"}`, CreditUncertain},
+		{"text/plain", `"success":true,"code":0}`, CreditUncertain},
+		{"text/plain", `"trace":null,"code":0}`, CreditUncertain},
+		{"text/plain", `"ok" 0{"code":0}`, CreditUncertain},
 		{"text/plain", `0{"error_code":"reset_credit_outcome_unknown"}`, CreditUncertain},
 		{"text/plain", `true{"code":0}`, CreditUncertain},
 		{"text/plain", `"POST /reset-credits/consume": too many requests`, CreditRejected},
@@ -118,7 +128,7 @@ func TestAmbiguousReceiptCannotAuthorizeAnotherPurchase(t *testing.T) {
 }
 
 func TestASCIIManagementRepliesRemainReadable(t *testing.T) {
-	for _, ct := range []string{"application/json; charset=iso-8859-1", "text/plain; charset=ISO-8859-1", "application/json; charset=us-ascii"} {
+	for _, ct := range []string{"application/json; charset=iso-8859-1", "text/plain; charset=ISO-8859-1", "application/json; charset=us-ascii", `application/json; note="charset*"; charset=UTF-8`, `application/json; charset*=UTF-8''utf-8`, `application/json; x-charset*=UTF-8''utf-8`} {
 		body := `{"code":0,"error_code":null,"data":{"items":[{"id":1}]}}`
 		res := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {ct}}, Body: io.NopCloser(strings.NewReader(body))}
 		groups, err := decodeResponse[Groups](res, http.MethodGet)
