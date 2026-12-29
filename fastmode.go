@@ -436,7 +436,7 @@ func fastModeTargets(groups []subscription.Group) []fastModeTargetGroup {
 	return targets
 }
 
-func loadFastModeStatus(ctx context.Context, u *gptload.Client, snap subscriptionSnapshot, cfg fastModeConfig, writable bool) *fastModeStatus {
+func (m *subscriptionManager) fastStatus(ctx context.Context, snap subscriptionSnapshot, cfg fastModeConfig) *fastModeStatus {
 	targets := snap.FastTargets
 	if len(targets) == 0 {
 		return nil
@@ -445,7 +445,7 @@ func loadFastModeStatus(ctx context.Context, u *gptload.Client, snap subscriptio
 		fastModeConfig: cfg,
 		State:          fastModeStateUnknown,
 		Totals:         snap.FastTotals,
-		Writable:       writable,
+		Writable:       m.enabled,
 	}
 
 	states := make([]string, len(targets))
@@ -453,7 +453,7 @@ func loadFastModeStatus(ctx context.Context, u *gptload.Client, snap subscriptio
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Go(func() {
-			overrides, err := u.GroupOverrides(ctx, target.GroupID)
+			overrides, err := m.upstream.GroupOverrides(ctx, target.GroupID)
 			if err != nil {
 				errs[i] = err
 				return
@@ -541,4 +541,98 @@ func syncFastMode(ctx context.Context, u *gptload.Client, snap subscriptionSnaps
 		return fmt.Errorf("本轮 %d/%d 个分组 Fast 模式更新失败，详见服务端日志。", count, len(targets))
 	}
 	return nil
+}
+
+// Save the policy independently of upstream availability. Periodic and
+// manual writers share this gate for the entire read/modify/write cycle,
+// and read the current policy only after they have the turn to apply it.
+func (m *subscriptionManager) withFastSync(ctx context.Context, snapshotVersion *uint64, run func(fastModeConfig) error) error {
+	version := m.manualUpdates.Load()
+	select {
+	case m.fastSync <- struct{}{}:
+		defer func() { <-m.fastSync }()
+	case <-ctx.Done():
+		if snapshotVersion == nil {
+			m.recordFastSync(version, errFastModeBusy)
+		}
+		return errFastModeBusy
+	}
+	// A manual save does its own fresh sync. A scheduled snapshot that
+	// predates it must not overwrite that result or clear its error.
+	version = m.manualUpdates.Load()
+	if snapshotVersion != nil && *snapshotVersion != version {
+		return nil
+	}
+	err := run(m.fastMode.Get())
+	m.recordFastSync(version, err)
+	return err
+}
+
+func (m *subscriptionManager) recordFastSync(version uint64, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if version != m.manualUpdates.Load() {
+		return
+	}
+	m.status.FastModeError = ""
+	if err != nil {
+		m.status.FastModeError = err.Error()
+	}
+}
+
+var errFastModeBusy = errors.New("等待 Fast 模式同步超时，将于下轮定时任务重试。")
+
+type fastModeResponse struct {
+	FastMode  *fastModeStatus `json:"fast_mode,omitempty"`
+	SyncError string          `json:"sync_error,omitempty"`
+}
+
+func (m *subscriptionManager) UpdateFastMode(ctx context.Context, input fastModeInput) (fastModeResponse, error) {
+	saved, err := m.fastMode.Apply(input)
+	if err != nil {
+		return fastModeResponse{}, err
+	}
+	m.manualUpdates.Add(1)
+	ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
+	defer cancel()
+	var result fastModeResponse
+	err = m.withFastSync(ctx, nil, func(cfg fastModeConfig) error {
+		status, err := m.syncAndInspect(ctx, cfg)
+		result.FastMode = status
+		return err
+	})
+	if err != nil {
+		result.SyncError = err.Error()
+		if errors.Is(err, errFastModeBusy) {
+			result.FastMode = m.unknownFastMode(saved)
+		}
+	}
+	return result, nil
+}
+
+func (m *subscriptionManager) unknownFastMode(cfg fastModeConfig) *fastModeStatus {
+	return &fastModeStatus{fastModeConfig: cfg, State: fastModeStateUnknown, Writable: m.enabled, Error: "Fast 模式状态暂时无法更新。"}
+}
+
+func (m *subscriptionManager) syncAndInspect(ctx context.Context, validated fastModeConfig) (*fastModeStatus, error) {
+	var err error
+	var snap subscriptionSnapshot
+	source := "订阅额度"
+	if validated.Mode == fastModePolicyAlwaysOn || validated.Mode == fastModePolicyAlwaysOff {
+		source = "目标分组列表"
+		var groups gptload.Groups
+		groups, err = m.upstream.Groups(ctx)
+		snap.FastTargets = fastModeTargets(groups.Items)
+	} else {
+		snap, err = loadSubscriptionSnapshot(ctx, m.upstream, m.now())
+	}
+
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("GPT-Load fast mode %s: %v", source, err)
+		}
+		return m.unknownFastMode(validated), errors.New(source + "拉取失败，配置已保存，将于下轮定时任务重试。")
+	}
+	err = syncFastMode(ctx, m.upstream, snap, validated)
+	return m.fastStatus(ctx, snap, validated), err
 }

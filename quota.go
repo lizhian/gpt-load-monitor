@@ -11,6 +11,24 @@ import (
 	"gpt-load-monitor/internal/usage"
 )
 
+type quotaData struct {
+	RelativeCostRatio float64 `json:"relative_cost_ratio,omitempty"`
+	subscription.Snapshot
+	FastMode *fastModeStatus `json:"fast_mode,omitempty"`
+}
+
+func (m *subscriptionManager) Quota(ctx context.Context, now time.Time, prices map[string]float64) (quotaData, error) {
+	snap, err := loadSubscriptionSnapshot(ctx, m.upstream, now)
+	if err != nil {
+		return quotaData{}, err
+	}
+	return quotaData{
+		Snapshot:          snap.Snapshot,
+		FastMode:          m.fastStatus(ctx, snap, m.fastMode.Get()),
+		RelativeCostRatio: snap.RelativeCostRatio(prices),
+	}, nil
+}
+
 type subscriptionSnapshot struct {
 	subscription.Snapshot
 	FastTargets []fastModeTargetGroup

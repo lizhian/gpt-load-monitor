@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gpt-load-monitor/internal/gptload"
@@ -360,7 +362,7 @@ func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 	defer srv.Close()
 
 	up := gptload.New(srv.URL, "secret-key", nil)
-	adjuster := newWeightAdjuster(up, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newSubscriptionManager(up, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 
 	// 1. Total = $25 + $76 = $101 > $100 -> enables Fast mode on groups 1 and 2 only.
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -774,7 +776,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adjuster := newWeightAdjuster(gptload.New(srv.URL, "k", nil), store.fastMode, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newSubscriptionManager(gptload.New(srv.URL, "k", nil), store.fastMode, true, 30*time.Minute, func() time.Time { return now })
 
 	checkState := func(want string) {
 		t.Helper()
@@ -1120,6 +1122,137 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		}
 		if dash.Quota.Data == nil || dash.Quota.Data.FastMode == nil || dash.Quota.Data.FastMode.Mode != fastModePolicyAlwaysOff || !dash.Quota.Data.FastMode.Writable {
 			t.Fatalf("unexpected dashboard fast_mode after failed sync: %+v", dash.Quota.Data)
+		}
+	})
+}
+
+func TestFastModeSavesCannotApplyOutOfOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		var mu sync.Mutex
+		settings := "{}"
+		transport := creditTransport(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/api/modern/groups":
+				return creditData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
+			case "/api/groups/1/settings":
+				if req.Method == "PUT" {
+					raw, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					if strings.Contains(string(raw), `"priority"`) {
+						close(started)
+						<-release
+					}
+					mu.Lock()
+					settings = string(raw)
+					mu.Unlock()
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				return creditData(settings)
+			default:
+				t.Errorf("unexpected path %s", req.URL.Path)
+				return creditResponse(404, "")
+			}
+		})
+		a := testApp(t, config{autoWeightEnabled: true, password: "viewer"}, time.Now)
+		a.subscriptions.upstream = gptload.New("https://upstream.test", "admin", transport)
+		h := a.handler()
+		cookie := loginCookie(t, h, "viewer")
+		save := func(mode string) {
+			req := httptest.NewRequest("PUT", "/api/fast-mode", strings.NewReader(`{"mode":"`+mode+`"}`))
+			req.AddCookie(cookie)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != 200 || strings.Contains(w.Body.String(), "sync_error") {
+				t.Errorf("%s: %d %s", mode, w.Code, w.Body)
+			}
+		}
+		go save("always_on")
+		<-started
+		go save("always_off")
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if !strings.Contains(settings, `"/service_tier"`) || strings.Contains(settings, `"priority"`) {
+			t.Fatalf("older save overwrote the newer policy: %s", settings)
+		}
+	})
+}
+
+func TestFastModeScheduledSnapshotCannotUndoNewSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		var reads atomic.Int32
+		settings := "{}"
+		client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/api/modern/groups":
+				return creditData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
+			case "/api/modern/groups/1/credentials":
+				credits := 2
+				if reads.Add(1) == 1 {
+					credits = 0
+					close(started)
+					<-release
+				}
+				return creditData(fmt.Sprintf(`{"items":[{"credential_id":1,"observation":{"snapshot":{"reset_credits_available":%d}}}]}`, credits))
+			case "/api/groups/1/settings":
+				if req.Method == "PUT" {
+					raw, err := io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					settings = string(raw)
+				}
+				return creditData(settings)
+			default:
+				t.Errorf("unexpected path %s", req.URL.Path)
+				return creditResponse(404, "")
+			}
+		}))
+		manager := newSubscriptionManager(client, testStores(t).fastMode, true, time.Hour, time.Now)
+		done := make(chan error, 1)
+		go func() { done <- manager.RunOnce(t.Context()) }()
+		<-started
+		result, err := manager.UpdateFastMode(t.Context(), fastModeInput{Mode: strPtr("reset_credits")})
+		if err != nil || result.SyncError != "" || result.FastMode == nil || result.FastMode.State != "on" {
+			t.Errorf("immediate sync failed: %+v %v", result, err)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(settings, `"priority"`) {
+			t.Fatalf("scheduled snapshot undid latest save: %s", settings)
+		}
+	})
+}
+
+func TestFastModeWaitDeadlineKeepsSavedPolicyAndError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+			close(started)
+			<-release
+			return creditData(`{"items":[]}`)
+		}))
+		store := testStores(t).fastMode
+		manager := newSubscriptionManager(client, store, true, time.Hour, time.Now)
+		go func() { _, _ = manager.UpdateFastMode(t.Context(), fastModeInput{Mode: strPtr("always_on")}) }()
+		<-started
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		result, err := manager.UpdateFastMode(ctx, fastModeInput{Mode: strPtr("always_off")})
+		close(release)
+		synctest.Wait()
+		if err != nil || result.FastMode == nil || result.FastMode.State != "unknown" || store.Get().Mode != "always_off" || result.SyncError == "" {
+			t.Fatalf("commit should survive sync deadline: %+v %v", result, err)
+		}
+		if manager.Status().FastModeError != result.SyncError {
+			t.Fatalf("older result erased latest sync error: %+v", manager.Status())
 		}
 	})
 }

@@ -32,7 +32,7 @@ func main() {
 	defer stop()
 	application.modelDetect.SetBaseContext(ctx)
 	if cfg.autoWeightEnabled {
-		go application.adjuster.Start(ctx)
+		go application.subscriptions.Start(ctx)
 		go application.resetCredits.Start(ctx)
 		go application.modelDetect.Start(ctx)
 	}
@@ -52,8 +52,7 @@ type app struct {
 	monthlyPrices     map[string]float64
 	upstream          *gptload.Client
 	modelCache        *modelCacheStore
-	adjuster          *weightAdjuster
-	fastMode          *fastModeStore
+	subscriptions     *subscriptionManager
 	resetCredits      *resetCreditRunner
 	modelDetect       *modelDetectRunner
 	autoWeightEnabled bool
@@ -78,14 +77,13 @@ func newApp(cfg config, now func() time.Time) (*app, error) {
 		return nil, err
 	}
 	up := gptload.New(cfg.baseURL, cfg.upstreamKey, nil)
-	adjuster := newWeightAdjuster(up, stores.fastMode, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
+	manager := newSubscriptionManager(up, stores.fastMode, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
 	return &app{
 		monthlyPrices:     cfg.monthlyPrices,
 		now:               now,
 		upstream:          up,
 		modelCache:        newModelCache(now, up.ModelUsage),
-		adjuster:          adjuster,
-		fastMode:          stores.fastMode,
+		subscriptions:     manager,
 		resetCredits:      newResetCreditRunner(up, stores.resetCredits, now),
 		modelDetect:       newModelDetectRunner(up, cfg, stores.modelDetect, now),
 		autoWeightEnabled: cfg.autoWeightEnabled,

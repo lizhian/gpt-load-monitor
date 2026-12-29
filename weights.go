@@ -21,46 +21,49 @@ type weightAdjustStatus struct {
 	FastModeError string `json:"fast_mode_error,omitempty"`
 }
 
-type weightAdjuster struct {
-	upstream *gptload.Client
-	enabled  bool
-	interval time.Duration
-	now      func() time.Time
-	fastMode *fastModeStore
+type subscriptionManager struct {
+	upstream      *gptload.Client
+	enabled       bool
+	interval      time.Duration
+	now           func() time.Time
+	fastMode      *fastModeStore
+	fastSync      chan struct{}
+	manualUpdates atomic.Uint64
 
 	mu     sync.RWMutex
 	status weightAdjustStatus
 }
 
-func newWeightAdjuster(u *gptload.Client, store *fastModeStore, enabled bool, interval time.Duration, now func() time.Time) *weightAdjuster {
-	return &weightAdjuster{
+func newSubscriptionManager(u *gptload.Client, store *fastModeStore, enabled bool, interval time.Duration, now func() time.Time) *subscriptionManager {
+	return &subscriptionManager{
 		upstream: u,
 		enabled:  enabled,
 		interval: interval,
 		now:      now,
 		fastMode: store,
+		fastSync: make(chan struct{}, 1),
 		status:   weightAdjustStatus{Enabled: enabled},
 	}
 }
 
-func (w *weightAdjuster) Status() weightAdjustStatus {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	return w.status
+func (m *subscriptionManager) Status() weightAdjustStatus {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.status
 }
 
-func (w *weightAdjuster) Start(ctx context.Context) {
-	if !w.enabled || w.interval <= 0 {
+func (m *subscriptionManager) Start(ctx context.Context) {
+	if !m.enabled || m.interval <= 0 {
 		return
 	}
 	run := func() {
 		runCtx, cancel := context.WithTimeout(ctx, weightAdjustTimeout)
 		defer cancel()
-		_ = w.RunOnce(runCtx)
+		_ = m.RunOnce(runCtx)
 	}
 	run()
 
-	ticker := time.NewTicker(w.interval)
+	ticker := time.NewTicker(m.interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -72,15 +75,16 @@ func (w *weightAdjuster) Start(ctx context.Context) {
 	}
 }
 
-func (w *weightAdjuster) RunOnce(ctx context.Context) error {
-	if !w.enabled {
+func (m *subscriptionManager) RunOnce(ctx context.Context) error {
+	if !m.enabled {
 		return nil
 	}
-	now := w.now()
-	snap, err := loadSubscriptionSnapshot(ctx, w.upstream, now)
+	version := m.manualUpdates.Load()
+	now := m.now()
+	snap, err := loadSubscriptionSnapshot(ctx, m.upstream, now)
 	if err != nil {
 		log.Printf("GPT-Load auto-weight snapshot: %v", err)
-		w.recordStatus(now, "订阅账号与额度拉取失败，本轮未调整权重。", "")
+		m.recordWeights(now, "订阅账号与额度拉取失败，本轮未调整权重。")
 		return err
 	}
 
@@ -89,7 +93,7 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for _, item := range planned {
 		wg.Go(func() {
-			if err := w.upstream.UpdateWeight(ctx, item.GroupID, item.CredentialID, item.Target); err != nil {
+			if err := m.upstream.UpdateWeight(ctx, item.GroupID, item.CredentialID, item.Target); err != nil {
 				failed.Add(1)
 				log.Printf("GPT-Load auto-weight update group=%d credential=%d target=%d: %v", item.GroupID, item.CredentialID, item.Target, err)
 			}
@@ -103,25 +107,16 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 		weightErrMsg = fmt.Sprintf("本轮 %d/%d 个凭据权重更新失败，详见服务端日志。", count, len(planned))
 		weightErr = errors.New(weightErrMsg)
 	}
-	fastErr := syncFastMode(ctx, w.upstream, snap, w.fastMode.Get())
-	var fastErrMsg string
-	if fastErr != nil {
-		fastErrMsg = fastErr.Error()
-	}
-	w.recordStatus(now, weightErrMsg, fastErrMsg)
+	fastErr := m.withFastSync(ctx, &version, func(cfg fastModeConfig) error {
+		return syncFastMode(ctx, m.upstream, snap, cfg)
+	})
+	m.recordWeights(now, weightErrMsg)
 	return errors.Join(weightErr, fastErr)
 }
 
-func (w *weightAdjuster) recordStatus(now time.Time, errMsg, fastModeErrMsg string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.status.LastRunAt = now.UnixMilli()
-	w.status.Error = errMsg
-	w.status.FastModeError = fastModeErrMsg
-}
-
-func (w *weightAdjuster) recordFastModeError(errMsg string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.status.FastModeError = errMsg
+func (m *subscriptionManager) recordWeights(now time.Time, errMsg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.status.LastRunAt = now.UnixMilli()
+	m.status.Error = errMsg
 }

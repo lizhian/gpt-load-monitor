@@ -13,7 +13,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/period"
 )
 
@@ -41,7 +40,7 @@ func (a *app) handler() http.Handler {
 	}
 	api("GET /api/dashboard", a.dashboard)
 	api("GET /api/model-cache-rates", a.modelCacheRates)
-	api("PUT /api/fast-mode", policyHandler(a.updateFastMode, errFastModeSave))
+	api("PUT /api/fast-mode", policyHandler(a.subscriptions.UpdateFastMode, errFastModeSave))
 	api("PUT /api/reset-credit-policy", policyHandler(a.updateResetCreditPolicy, errResetCreditSave))
 	api("GET /api/model-detect", a.getModelDetect)
 	api("PUT /api/model-detect/config", policyHandler(a.updateModelDetectConfig, errModelDetectSave))
@@ -108,54 +107,6 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, a.dashboardData(r.Context(), preset))
-}
-
-type fastModeResponse struct {
-	FastMode  *fastModeStatus `json:"fast_mode,omitempty"`
-	SyncError string          `json:"sync_error,omitempty"`
-}
-
-func (a *app) updateFastMode(ctx context.Context, input fastModeInput) (fastModeResponse, error) {
-	validated, err := a.fastMode.Apply(input)
-	if err != nil {
-		return fastModeResponse{}, err
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
-	defer cancel()
-
-	var snap subscriptionSnapshot
-	source := "订阅额度"
-	if validated.Mode == fastModePolicyAlwaysOn || validated.Mode == fastModePolicyAlwaysOff {
-		source = "目标分组列表"
-		var groups gptload.Groups
-		groups, err = a.upstream.Groups(ctx)
-		snap.FastTargets = fastModeTargets(groups.Items)
-	} else {
-		snap, err = loadSubscriptionSnapshot(ctx, a.upstream, a.now())
-	}
-
-	var status *fastModeStatus
-	var syncErrMsg string
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Printf("GPT-Load fast mode %s: %v", source, err)
-		}
-		syncErrMsg = source + "拉取失败，配置已保存，将于下轮定时任务重试。"
-		status = &fastModeStatus{
-			fastModeConfig: validated,
-			State:          fastModeStateUnknown,
-			Writable:       a.autoWeightEnabled,
-			Error:          "Fast 模式状态暂时无法更新。",
-		}
-	} else {
-		if err := syncFastMode(ctx, a.upstream, snap, validated); err != nil {
-			syncErrMsg = err.Error()
-		}
-		status = loadFastModeStatus(ctx, a.upstream, snap, validated, a.autoWeightEnabled)
-	}
-	a.adjuster.recordFastModeError(syncErrMsg)
-	return fastModeResponse{FastMode: status, SyncError: syncErrMsg}, nil
 }
 
 type resetCreditResponse struct {

@@ -40,7 +40,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	}
 
 	wantFast := fastModeConfig{Mode: fastModePolicyAlwaysOn, ThresholdUSD: 150.25, ResetCreditThreshold: 2}
-	if _, err := app1.fastMode.Apply(fullFastModeInput(wantFast)); err != nil {
+	if _, err := app1.subscriptions.fastMode.Apply(fullFastModeInput(wantFast)); err != nil {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	percent := 5
@@ -104,7 +104,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newApp(app2): %v", err)
 	}
-	if got := app2.fastMode.Get(); got != wantFast {
+	if got := app2.subscriptions.fastMode.Get(); got != wantFast {
 		t.Fatalf("reloaded fastMode = %+v, want %+v", got, wantFast)
 	}
 	wantRC := resetCreditPolicy{Mode: "quota", Percent: 5, Window: "both", Minutes: 15, WeeklyResetGuardMinutes: 90}
@@ -146,7 +146,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
-			if _, err := a.fastMode.Apply(fastModeInput{Mode: strPtr(fastModePolicyAuto), ThresholdUSD: floatPtr(float64(50 + i))}); err != nil {
+			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: strPtr(fastModePolicyAuto), ThresholdUSD: floatPtr(float64(50 + i))}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -170,7 +170,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	})
 	wg.Go(func() {
 		for i := int64(1); i <= 10; i++ {
-			if _, err := a.fastMode.Apply(fastModeInput{Mode: strPtr(fastModePolicyResetCredits), ResetCreditThreshold: &i}); err != nil {
+			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: strPtr(fastModePolicyResetCredits), ResetCreditThreshold: &i}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -181,10 +181,10 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload after concurrent saves: %v", err)
 	}
-	if got := reloaded.fastMode.Get().ThresholdUSD; got != 59 {
+	if got := reloaded.subscriptions.fastMode.Get().ThresholdUSD; got != 59 {
 		t.Fatalf("fastMode threshold = %v, want 59", got)
 	}
-	if got := reloaded.fastMode.Get().ResetCreditThreshold; got != 10 {
+	if got := reloaded.subscriptions.fastMode.Get().ResetCreditThreshold; got != 10 {
 		t.Fatalf("fastMode credit threshold = %v, want 10", got)
 	}
 	if got := reloaded.resetCredits.store.Get().Percent; got != 9 {
@@ -214,7 +214,7 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}
-	if _, err := a.fastMode.Apply(fullFastModeInput(fastModeConfig{Mode: fastModePolicyAlwaysOff, ThresholdUSD: 0, ResetCreditThreshold: 1})); err != nil {
+	if _, err := a.subscriptions.fastMode.Apply(fullFastModeInput(fastModeConfig{Mode: fastModePolicyAlwaysOff, ThresholdUSD: 0, ResetCreditThreshold: 1})); err != nil {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	pct := 2
@@ -321,7 +321,7 @@ func TestStateSectionCompatibility(t *testing.T) {
 				}
 				switch tc.name {
 				case "fast_mode":
-					if got := app.fastMode.Get(); got.ThresholdUSD != 0 || got.ResetCreditThreshold != 1 {
+					if got := app.subscriptions.fastMode.Get(); got.ThresholdUSD != 0 || got.ResetCreditThreshold != 1 {
 						t.Fatalf("thresholds: %+v", got)
 					}
 				case "reset_credit_policy":

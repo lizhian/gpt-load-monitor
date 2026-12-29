@@ -509,7 +509,7 @@ func TestDashboardWeightAdjustStatusAndAllAccounts(t *testing.T) {
 	}, func() time.Time { return now })
 	handler := a.handler()
 
-	_ = a.adjuster.RunOnce(context.Background())
+	_ = a.subscriptions.RunOnce(context.Background())
 
 	cookie := loginCookie(t, handler, "viewer")
 	req := httptest.NewRequest(http.MethodGet, "/api/dashboard?range=24h", nil)
@@ -538,7 +538,7 @@ func TestDashboardWeightAdjustStatusAndAllAccounts(t *testing.T) {
 	}
 
 	failPut.Store(false)
-	if err := a.adjuster.RunOnce(context.Background()); err != nil {
+	if err := a.subscriptions.RunOnce(context.Background()); err != nil {
 		t.Fatalf("second RunOnce failed: %v", err)
 	}
 	req2 := httptest.NewRequest(http.MethodGet, "/api/dashboard?range=24h", nil)
