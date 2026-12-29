@@ -35,7 +35,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		t.Fatalf("defaults = %+v, err = %v", store, err)
 	}
 	percent, window, minutes, guard := 0, "both", 153722867, 0
-	if err := store.resetCredits.Save(resetCreditPolicyInput{"either", &percent, &window, &minutes, &guard}); err != nil {
+	if _, err := store.resetCredits.Apply(resetCreditPolicyInput{"either", &percent, &window, &minutes, &guard}); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := openStores(config{resetCreditPolicyFile: path})
@@ -171,7 +171,7 @@ func testCreditRunner(t *testing.T, now func() time.Time, mode string, transport
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.resetCredits.Save(resetCreditPolicyInput{Mode: mode}); err != nil {
+	if _, err := store.resetCredits.Apply(resetCreditPolicyInput{Mode: mode}); err != nil {
 		t.Fatal(err)
 	}
 	u := gptload.New("https://upstream.test", "test-key", transport)

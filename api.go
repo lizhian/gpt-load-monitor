@@ -40,10 +40,10 @@ func (a *app) handler() http.Handler {
 	}
 	api("GET /api/dashboard", a.dashboard)
 	api("GET /api/model-cache-rates", a.modelCacheRates)
-	api("PUT /api/fast-mode", policyHandler(a.subscriptions.UpdateFastMode, errFastModeSave))
-	api("PUT /api/reset-credit-policy", policyHandler(a.resetCredits.Update, errResetCreditSave))
+	api("PUT /api/fast-mode", policyHandler(a.subscriptions.UpdateFastMode))
+	api("PUT /api/reset-credit-policy", policyHandler(a.resetCredits.Update))
 	api("GET /api/model-detect", a.getModelDetect)
-	api("PUT /api/model-detect/config", policyHandler(a.updateModelDetectConfig, errModelDetectSave))
+	api("PUT /api/model-detect/config", policyHandler(a.updateModelDetectConfig))
 	api("POST /api/model-detect/run", a.runModelDetect)
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -77,7 +77,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 // Policy updates distinguish invalid input, failed persistence, and a
 // successful commit followed by a failed upstream sync (200 + sync_error).
-func policyHandler[Input, Output any](update func(context.Context, Input) (Output, error), saveFailure error) http.HandlerFunc {
+func policyHandler[Input, Output any](update func(context.Context, Input) (Output, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var input Input
 		if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 4096), &input); err != nil {
@@ -87,7 +87,8 @@ func policyHandler[Input, Output any](update func(context.Context, Input) (Outpu
 		result, err := update(r.Context(), input)
 		if err != nil {
 			code := http.StatusBadRequest
-			if errors.Is(err, saveFailure) {
+			var failure policySaveError
+			if errors.As(err, &failure) {
 				code = http.StatusInternalServerError
 			}
 			writeError(w, code, err.Error())

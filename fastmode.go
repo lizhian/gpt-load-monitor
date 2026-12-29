@@ -40,35 +40,6 @@ func (input fastModeInput) fromFile() (fastmode.Config, error) {
 	return input.apply(fastmode.DefaultConfig())
 }
 
-type fastModeStore struct {
-	mu      sync.RWMutex
-	cfg     fastmode.Config
-	persist func(fastmode.Config) error
-}
-
-func (s *fastModeStore) Get() fastmode.Config {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.cfg
-}
-
-var errFastModeSave = errors.New("Fast 模式配置保存失败，请检查存储目录权限。")
-
-func (s *fastModeStore) Apply(input fastModeInput) (fastmode.Config, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next, err := input.apply(s.cfg)
-	if err != nil {
-		return fastmode.Config{}, err
-	}
-	if err := s.persist(next); err != nil {
-		log.Printf("GPT-Load save fast mode config: %v", err)
-		return fastmode.Config{}, errFastModeSave
-	}
-	s.cfg = next
-	return next, nil
-}
-
 type fastModeStatus struct {
 	fastmode.Config
 	subscription.Totals

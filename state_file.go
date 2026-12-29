@@ -52,8 +52,8 @@ func readConfigFile(path string, dst any) (bool, error) {
 }
 
 type policyStores struct {
-	fastMode     *fastModeStore
-	resetCredits *resetCreditPolicyStore
+	fastMode     *policyStore[fastmode.Config]
+	resetCredits *policyStore[subscription.CreditPolicy]
 	modelDetect  *modelDetectStore
 }
 
@@ -91,8 +91,8 @@ func openStores(cfg config) (policyStores, error) {
 		return policyStores{}, fmt.Errorf("model_detect: %w", err)
 	}
 	return policyStores{
-		fastMode:     &fastModeStore{cfg: fast, persist: saveFast},
-		resetCredits: &resetCreditPolicyStore{policy: reset, persist: saveReset},
+		fastMode:     &policyStore[fastmode.Config]{value: fast, persist: saveFast, failure: errFastModeSave},
+		resetCredits: &policyStore[subscription.CreditPolicy]{value: reset, persist: saveReset, failure: errResetCreditSave},
 		modelDetect:  &modelDetectStore{data: detect, persist: saveDetect},
 	}, nil
 }

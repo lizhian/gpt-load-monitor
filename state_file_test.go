@@ -363,7 +363,7 @@ func TestOverrideDoesNotReplaceShadowedState(t *testing.T) {
 	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.resetCredits.Save(resetCreditPolicyInput{Mode: "quota"}); err != nil {
+	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: "quota"}); err != nil {
 		t.Fatal(err)
 	}
 	s, err = openStores(config{configFile: cfg.configFile})
@@ -395,7 +395,7 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != errFastModeSave {
 		t.Fatalf("Fast mode failure = %v", err)
 	}
-	if err := s.resetCredits.Save(resetCreditPolicyInput{Mode: "quota"}); err != errResetCreditSave {
+	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: "quota"}); err != errResetCreditSave {
 		t.Fatalf("reset credit failure = %v", err)
 	}
 	if err := s.modelDetect.SetAccessKeyID(7); err == nil {

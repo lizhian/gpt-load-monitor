@@ -27,7 +27,7 @@ type subscriptionManager struct {
 	enabled       bool
 	interval      time.Duration
 	now           func() time.Time
-	fastMode      *fastModeStore
+	fastMode      *policyStore[fastmode.Config]
 	fastSync      chan struct{}
 	manualUpdates atomic.Uint64
 
@@ -35,7 +35,7 @@ type subscriptionManager struct {
 	status weightAdjustStatus
 }
 
-func newSubscriptionManager(u *gptload.Client, store *fastModeStore, enabled bool, interval time.Duration, now func() time.Time) *subscriptionManager {
+func newSubscriptionManager(u *gptload.Client, store *policyStore[fastmode.Config], enabled bool, interval time.Duration, now func() time.Time) *subscriptionManager {
 	return &subscriptionManager{
 		upstream: u,
 		enabled:  enabled,

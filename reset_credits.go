@@ -21,12 +21,6 @@ type resetCreditPolicyStatus struct {
 	Error     string `json:"error,omitempty"`
 }
 
-type resetCreditPolicyStore struct {
-	mu      sync.RWMutex
-	persist func(subscription.CreditPolicy) error
-	policy  subscription.CreditPolicy
-}
-
 type resetCreditPolicyInput struct {
 	Mode                    string  `json:"mode"`
 	Percent                 *int    `json:"percent"`
@@ -59,29 +53,6 @@ func (input resetCreditPolicyInput) fromFile() (subscription.CreditPolicy, error
 	return input.apply(subscription.DefaultCreditPolicy())
 }
 
-func (s *resetCreditPolicyStore) Get() subscription.CreditPolicy {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.policy
-}
-
-var errResetCreditSave = errors.New("重置卡使用策略保存失败，请检查存储目录权限。")
-
-func (s *resetCreditPolicyStore) Save(input resetCreditPolicyInput) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p, err := input.apply(s.policy)
-	if err != nil {
-		return err
-	}
-	if err := s.persist(p); err != nil {
-		log.Printf("GPT-Load save reset credit policy: %v", err)
-		return errResetCreditSave
-	}
-	s.policy = p
-	return nil
-}
-
 type resetCreditRetry struct {
 	trigger       string
 	available     int64
@@ -104,7 +75,7 @@ type creditMember struct {
 
 type resetCreditRunner struct {
 	upstream *gptload.Client
-	store    *resetCreditPolicyStore
+	store    *policyStore[subscription.CreditPolicy]
 	now      func() time.Time
 	slot     chan struct{}
 	retries  map[subscription.AccountKey]resetCreditRetry
@@ -116,7 +87,7 @@ type resetCreditRunner struct {
 	writable   bool
 }
 
-func newResetCreditRunner(u *gptload.Client, store *resetCreditPolicyStore, writable bool, now func() time.Time) *resetCreditRunner {
+func newResetCreditRunner(u *gptload.Client, store *policyStore[subscription.CreditPolicy], writable bool, now func() time.Time) *resetCreditRunner {
 	return &resetCreditRunner{
 		upstream: u, store: store, now: now, writable: writable,
 		slot: make(chan struct{}, 1), retries: make(map[subscription.AccountKey]resetCreditRetry),
@@ -126,7 +97,7 @@ func newResetCreditRunner(u *gptload.Client, store *resetCreditPolicyStore, writ
 func (r *resetCreditRunner) Save(input resetCreditPolicyInput) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if err := r.store.Save(input); err != nil {
+	if _, err := r.store.Apply(input); err != nil {
 		return err
 	}
 	if r.cancelScan != nil {

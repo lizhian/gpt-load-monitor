@@ -38,7 +38,6 @@ const (
 var (
 	errModelDetectModelRequired = errors.New("请先配置需要检测的模型 ID。")
 	errModelDetectRunning       = errors.New("模型检测正在进行中，请等待本轮完成。")
-	errModelDetectSave          = errors.New("模型检测配置保存失败，请检查存储目录权限。")
 )
 
 type modelDetectConfig struct {
