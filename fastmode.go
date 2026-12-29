@@ -134,26 +134,22 @@ func syncFastMode(ctx context.Context, u *gptload.Client, snap subscriptionSnaps
 	return nil
 }
 
-// Save the policy independently of upstream availability. Periodic and
-// manual writers share this gate for the entire read/modify/write cycle,
-// and read the current policy only after they have the turn to apply it.
-func (m *subscriptionManager) withFastSync(ctx context.Context, scheduled <-chan struct{}, run func(policyVersion[fastmode.Config]) error) error {
+// Periodic and manual writers serialize the entire read/modify/write
+// cycle. Only the initiating policy may claim the gate.
+func (m *subscriptionManager) withFastSync(ctx context.Context, policy policyVersion[fastmode.Config], run func() error) error {
 	select {
 	case m.fastSync <- struct{}{}:
 		defer func() { <-m.fastSync }()
-	case <-scheduled:
+	case <-policy.changed:
 		return nil
 	case <-ctx.Done():
 		return errFastModeBusy
 	}
-	// Manual saves reconcile the newest policy. A scheduled run must
-	// still own the observation it fetched before joining the queue.
-	current := m.fastMode.Snapshot()
-	if scheduled != nil && scheduled != current.changed {
+	if policy.superseded() {
 		return nil
 	}
-	err := run(current)
-	m.recordFastSync(current, err)
+	err := run()
+	m.recordFastSync(policy, err)
 	return err
 }
 
@@ -177,18 +173,28 @@ type fastModeResponse struct {
 }
 
 func (m *subscriptionManager) UpdateFastMode(ctx context.Context, input fastModeInput) (fastModeResponse, error) {
+	m.mu.Lock()
 	saved, err := m.fastMode.Apply(input)
+	if err == nil {
+		m.status.FastModeError = ""
+	}
+	m.mu.Unlock()
 	if err != nil {
 		return fastModeResponse{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
 	defer cancel()
 	var result fastModeResponse
-	err = m.withFastSync(ctx, nil, func(cfg policyVersion[fastmode.Config]) error {
-		status, err := m.syncAndInspect(ctx, cfg)
+	err = m.withFastSync(ctx, saved, func() error {
+		status, err := m.syncAndInspect(ctx, saved)
 		result.FastMode = status
 		return err
 	})
+	if saved.superseded() {
+		// An omitted status means the last target disappeared. An obsolete
+		// request cannot establish that or confirm the new upstream state.
+		return fastModeResponse{FastMode: m.unknownFastMode(m.fastMode.Snapshot().Value)}, nil
+	}
 	if err != nil {
 		result.SyncError = err.Error()
 		if errors.Is(err, errFastModeBusy) {
@@ -224,5 +230,8 @@ func (m *subscriptionManager) syncAndInspect(ctx context.Context, policy policyV
 		return m.unknownFastMode(validated), errors.New(source + "拉取失败，配置已保存，将于下轮定时任务重试。")
 	}
 	err = syncFastMode(ctx, m.upstream, snap, policy)
+	if policy.superseded() {
+		return nil, nil
+	}
 	return m.fastStatus(ctx, snap, validated), err
 }

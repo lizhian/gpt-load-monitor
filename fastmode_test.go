@@ -1039,3 +1039,47 @@ func TestNewPolicyInvalidatesFastWriteAfterSettingsRead(t *testing.T) {
 		})
 	}
 }
+
+func TestQueuedFastSaveEndsWhenSuperseded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var requests atomic.Int32
+		client := gptload.New("https://upstream.test", "admin", transportFunc(func(r *http.Request) (*http.Response, error) {
+			requests.Add(1)
+			if r.URL.Path != "/api/modern/groups" {
+				t.Errorf("unexpected request %s", r.URL)
+			}
+			return upstreamData(`{"items":[]}`)
+		}))
+		m := newSubscriptionManager(client, testStores(t).fastMode, true, time.Hour, time.Now)
+		m.recordFastSync(m.fastMode.Snapshot(), errFastModeBusy)
+		m.fastSync <- struct{}{}
+		queue := func(mode string) <-chan fastModeResponse {
+			result := make(chan fastModeResponse, 1)
+			go func() {
+				got, err := m.UpdateFastMode(t.Context(), fastModeInput{Mode: ptr(mode)})
+				if err != nil {
+					t.Errorf("save %s: %v", mode, err)
+				}
+				result <- got
+			}()
+			synctest.Wait()
+			return result
+		}
+		first := queue("always_on")
+		if got := m.Status().FastModeError; got != "" {
+			t.Errorf("new policy retained prior error: %q", got)
+		}
+		second := queue("always_off")
+		if len(first) != 1 || len(second) != 0 || requests.Load() != 0 {
+			t.Errorf("old save still queued or new one ran early: first=%d second=%d requests=%d", len(first), len(second), requests.Load())
+		}
+		<-m.fastSync
+		stale, current := <-first, <-second
+		if stale.FastMode == nil || stale.FastMode.Mode != "always_off" || stale.FastMode.State != "unknown" || stale.SyncError != "" {
+			t.Errorf("superseded response must identify the current unverified policy: %+v", stale)
+		}
+		if current.FastMode != nil || current.SyncError != "" || requests.Load() != 1 {
+			t.Errorf("only the current save can report no targets: %+v, requests=%d", current, requests.Load())
+		}
+	})
+}

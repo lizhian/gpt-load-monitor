@@ -104,8 +104,8 @@ func (m *subscriptionManager) RunOnce(ctx context.Context) error {
 		weightErrMsg = fmt.Sprintf("本轮 %d/%d 个凭据权重更新失败，详见服务端日志。", count, len(planned))
 		weightErr = errors.New(weightErrMsg)
 	}
-	fastErr := m.withFastSync(ctx, version.changed, func(cfg policyVersion[fastmode.Config]) error {
-		return syncFastMode(ctx, m.upstream, snap, cfg)
+	fastErr := m.withFastSync(ctx, version, func() error {
+		return syncFastMode(ctx, m.upstream, snap, version)
 	})
 	m.recordWeights(now, weightErrMsg)
 	return errors.Join(weightErr, fastErr)
