@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"gpt-load-monitor/internal/fastmode"
@@ -49,14 +48,10 @@ func loadSubscriptionSnapshot(ctx context.Context, u *gptload.Client, now time.T
 		}
 	}
 	errs := make([]error, len(groups))
-	var wg sync.WaitGroup
-	for i := range groups {
-		wg.Go(func() {
-			g := &groups[i]
-			g.Items, g.ObservedAt, errs[i] = u.GroupCredentials(ctx, g.Group.ID)
-		})
-	}
-	wg.Wait()
+	runRequestBatch(len(groups), func(i int) {
+		g := &groups[i]
+		g.Items, g.ObservedAt, errs[i] = u.GroupCredentials(ctx, g.Group.ID)
+	})
 	for _, err := range errs {
 		if err != nil {
 			return subscriptionSnapshot{}, err
@@ -68,22 +63,17 @@ func loadSubscriptionSnapshot(ctx context.Context, u *gptload.Client, now time.T
 	}
 	load := func(span period.Span, ids []int64) []*usage.Summary {
 		results := make([]*usage.Summary, len(ids))
-		var group sync.WaitGroup
-		for i, id := range ids {
-			group.Go(func() {
-				summary, err := u.CredentialUsage(ctx, span, id)
-				if err == nil {
-					results[i] = &summary
-				}
-			})
-		}
-		group.Wait()
+		runRequestBatch(len(ids), func(i int) {
+			summary, err := u.CredentialUsage(ctx, span, ids[i])
+			if err == nil {
+				results[i] = &summary
+			}
+		})
 		return results
 	}
-	for i := range snap.Items {
-		wg.Go(func() { snap.Items[i].Enrich(now, load) })
-	}
-	wg.Wait()
+	runRequestBatch(len(snap.Items), func(i int) {
+		snap.Items[i].Enrich(now, load)
+	})
 	groupIDs := make(map[int64]bool, len(snap.FastTargets))
 	for _, target := range snap.FastTargets {
 		groupIDs[target.GroupID] = true

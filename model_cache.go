@@ -95,24 +95,21 @@ func (store *modelCacheStore) Rates(parent context.Context, preset period.Preset
 }
 
 func (store *modelCacheStore) load(ctx context.Context, batch *modelCacheBatch) {
-	var group sync.WaitGroup
-	for i, model := range batch.models {
+	runRequestBatch(len(batch.models), func(i int) {
+		model := batch.models[i]
 		batch.data.Items[i].Model = model
-		group.Go(func() {
-			select {
-			case store.slots <- struct{}{}:
-				defer func() { <-store.slots }()
-			case <-ctx.Done():
-				return
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			summary, err := store.read(ctx, batch.data.Span, model)
-			if err == nil {
-				batch.data.Items[i].Rate = summary.CacheHitRate()
-			}
-		})
-	}
-	group.Wait()
+		select {
+		case store.slots <- struct{}{}:
+			defer func() { <-store.slots }()
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		summary, err := store.read(ctx, batch.data.Span, model)
+		if err == nil {
+			batch.data.Items[i].Rate = summary.CacheHitRate()
+		}
+	})
 }

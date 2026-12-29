@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// MaxConcurrentRequests applies across requests from all components of a monitor.
+const MaxConcurrentRequests = 8
+
 type Client struct {
 	baseURL string
 	key     string
@@ -25,7 +28,7 @@ func New(baseURL, key string, transport http.RoundTripper) *Client {
 	return &Client{
 		baseURL: baseURL,
 		key:     key,
-		slots:   make(chan struct{}, 8),
+		slots:   make(chan struct{}, MaxConcurrentRequests),
 		client: &http.Client{
 			Transport:     transport,
 			Timeout:       8 * time.Second,

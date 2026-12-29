@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sync"
 	"sync/atomic"
 
 	"gpt-load-monitor/internal/fastmode"
@@ -62,18 +61,15 @@ func (m *subscriptionManager) fastStatus(ctx context.Context, snap subscriptionS
 
 	states := make([]string, len(targets))
 	errs := make([]error, len(targets))
-	var wg sync.WaitGroup
-	for i, target := range targets {
-		wg.Go(func() {
-			overrides, err := m.upstream.GroupOverrides(ctx, target.GroupID)
-			if err != nil {
-				errs[i] = err
-				return
-			}
-			states[i], errs[i] = fastmode.Inspect(overrides, target.Models)
-		})
-	}
-	wg.Wait()
+	runRequestBatch(len(targets), func(i int) {
+		target := targets[i]
+		overrides, err := m.upstream.GroupOverrides(ctx, target.GroupID)
+		if err != nil {
+			errs[i] = err
+			return
+		}
+		states[i], errs[i] = fastmode.Inspect(overrides, target.Models)
+	})
 
 	for i, err := range errs {
 		if err != nil {
@@ -106,31 +102,28 @@ func syncFastMode(ctx context.Context, u *gptload.Client, snap subscriptionSnaps
 	}
 	targets := snap.FastTargets
 	var failed atomic.Int64
-	var wg sync.WaitGroup
-	for _, target := range targets {
-		wg.Go(func() {
-			overrides, err := u.GroupOverrides(ctx, target.GroupID)
-			if err != nil {
-				failed.Add(1)
-				log.Printf("GPT-Load fast mode fetch group=%d: %v", target.GroupID, err)
-				return
-			}
-			next, changed, err := fastmode.Apply(overrides, target.Models, enable)
-			if err != nil {
-				failed.Add(1)
-				log.Printf("GPT-Load fast mode apply group=%d: %v", target.GroupID, err)
-				return
-			}
-			if !changed {
-				return
-			}
-			if err := u.UpdateOverrides(ctx, target.GroupID, next); err != nil {
-				failed.Add(1)
-				log.Printf("GPT-Load fast mode update group=%d enable=%t: %v", target.GroupID, enable, err)
-			}
-		})
-	}
-	wg.Wait()
+	runRequestBatch(len(targets), func(i int) {
+		target := targets[i]
+		overrides, err := u.GroupOverrides(ctx, target.GroupID)
+		if err != nil {
+			failed.Add(1)
+			log.Printf("GPT-Load fast mode fetch group=%d: %v", target.GroupID, err)
+			return
+		}
+		next, changed, err := fastmode.Apply(overrides, target.Models, enable)
+		if err != nil {
+			failed.Add(1)
+			log.Printf("GPT-Load fast mode apply group=%d: %v", target.GroupID, err)
+			return
+		}
+		if !changed {
+			return
+		}
+		if err := u.UpdateOverrides(ctx, target.GroupID, next); err != nil {
+			failed.Add(1)
+			log.Printf("GPT-Load fast mode update group=%d enable=%t: %v", target.GroupID, enable, err)
+		}
+	})
 
 	if count := failed.Load(); count > 0 {
 		return fmt.Errorf("本轮 %d/%d 个分组 Fast 模式更新失败，详见服务端日志。", count, len(targets))

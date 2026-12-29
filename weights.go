@@ -91,16 +91,13 @@ func (m *subscriptionManager) RunOnce(ctx context.Context) error {
 
 	planned := snap.WeightUpdates(now)
 	var failed atomic.Int64
-	var wg sync.WaitGroup
-	for _, item := range planned {
-		wg.Go(func() {
-			if err := m.upstream.UpdateWeight(ctx, item.GroupID, item.CredentialID, item.Target); err != nil {
-				failed.Add(1)
-				log.Printf("GPT-Load auto-weight update group=%d credential=%d target=%d: %v", item.GroupID, item.CredentialID, item.Target, err)
-			}
-		})
-	}
-	wg.Wait()
+	runRequestBatch(len(planned), func(i int) {
+		item := planned[i]
+		if err := m.upstream.UpdateWeight(ctx, item.GroupID, item.CredentialID, item.Target); err != nil {
+			failed.Add(1)
+			log.Printf("GPT-Load auto-weight update group=%d credential=%d target=%d: %v", item.GroupID, item.CredentialID, item.Target, err)
+		}
+	})
 
 	var weightErr error
 	var weightErrMsg string

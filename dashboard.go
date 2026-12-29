@@ -128,19 +128,15 @@ func (a *app) accessKeyUsage(ctx context.Context, span period.Span, keys []usage
 			data.Items = append(data.Items, usage.AccessKeyRow{AccessKey: key})
 		}
 	}
-	var group sync.WaitGroup
-	for i := range data.Items {
-		group.Go(func() {
-			row := &data.Items[i]
-			report, err := a.upstream.Usage(ctx, span, row.ID)
-			if err != nil {
-				row.Error = "用量暂时无法更新"
-				return
-			}
-			*row = report.ForKey(row.AccessKey, span)
-		})
-	}
-	group.Wait()
+	runRequestBatch(len(data.Items), func(i int) {
+		row := &data.Items[i]
+		report, err := a.upstream.Usage(ctx, span, row.ID)
+		if err != nil {
+			row.Error = "用量暂时无法更新"
+			return
+		}
+		*row = report.ForKey(row.AccessKey, span)
+	})
 	data.Sort()
 	if len(data.Items) > 0 && data.Items[0].Error != "" {
 		return section[usage.AccessKeyData]{Error: "AccessKey 用量暂时无法更新。"}
