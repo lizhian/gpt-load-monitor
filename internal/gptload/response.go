@@ -101,9 +101,9 @@ func declaresJSON(header http.Header, raw []byte) (bool, error) {
 	return false, errInvalidResponse
 }
 
-// An embedded object may be the upstream receipt, even behind prose.
-// A path template such as /groups/{id} has no JSON member name.
-var objectInText = regexp.MustCompile(`\{[\s\p{Z}]*"`)
+// A path such as /groups/{id} may occur in an ordinary rate limit.
+// Other braces can delimit an escaped or truncated upstream receipt.
+var pathParameter = regexp.MustCompile(`/\{[a-zA-Z_][\w.-]*\}`)
 
 // Status prefixes and quoted request paths are both common in proxy
 // messages. Strip those decorations, then require evidence of prose.
@@ -118,7 +118,10 @@ func plainProxyMessage(raw []byte, status int) bool {
 	if len(body) == 0 {
 		return true
 	}
-	if bytes.Contains(body, []byte("\uFEFF")) || objectInText.Match(body) {
+	if bytes.Contains(body, []byte("\uFEFF")) {
+		return false
+	}
+	if bytes.ContainsAny(body, "{}") && bytes.ContainsAny(pathParameter.ReplaceAll(body, nil), "{}") {
 		return false
 	}
 	const separators = " \t\r\n,:"
@@ -126,6 +129,7 @@ func plainProxyMessage(raw []byte, status int) bool {
 	hasStatus := matched && len(rest) > 0 && bytes.ContainsAny(rest[:1], separators)
 	if hasStatus {
 		body = bytes.TrimLeft(rest, separators)
+		body = bytes.TrimSpace(bytes.TrimPrefix(body, []byte("- ")))
 	}
 
 	if len(body) > 0 && body[0] == '"' {
@@ -138,15 +142,20 @@ func plainProxyMessage(raw []byte, status int) bool {
 		if len(body) == 0 {
 			// 429: "Too many requests" is prose, a quoted business
 			// code or an isolated JSON string is not.
-			return hasStatus && strings.IndexFunc(label, unicode.IsSpace) >= 0
+			return hasStatus && strings.IndexFunc(label, func(r rune) bool {
+				return unicode.IsSpace(r) || r >= utf8.RuneSelf && unicode.IsLetter(r)
+			}) >= 0
 		}
 		if body[0] == ':' {
 			// A field name followed by a colon can be a broken object,
 			// even when the value was truncated before its first token.
-			if !strings.ContainsAny(label, " /") {
+			body = bytes.TrimSpace(body[1:])
+			// A short label like "gateway" must introduce a sentence,
+			// not the value of a field or a list of further fields.
+			sentence := bytes.ContainsAny(body, " \t\r\n") && !bytes.ContainsRune(body, '"')
+			if !strings.ContainsAny(label, " /") && !sentence {
 				return false
 			}
-			body = bytes.TrimSpace(body[1:])
 		}
 	}
 	if len(body) == 0 || bytes.ContainsAny(body[:1], `{}[],":`) {
@@ -162,13 +171,13 @@ func plainProxyMessage(raw []byte, status int) bool {
 	if _, numeric := token.(json.Number); !numeric {
 		return false
 	}
-	// A numeric delay or status in front of text must be separated
-	// from the words. Reject bare, spliced and truncated JSON values.
+	// A delay can include a compact unit ("60s until retry" or
+	// "60/minute limit"). A bare or spliced scalar isn't prose.
 	tail := body[dec.InputOffset():]
-	if len(tail) == 0 || !bytes.ContainsAny(tail[:1], separators) {
+	if !bytes.ContainsAny(tail, separators) {
 		return false
 	}
-	words := bytes.TrimLeft(tail, separators)
+	words := bytes.TrimLeft(tail, separators+"/")
 	first, _ := utf8.DecodeRune(words)
 	return unicode.IsLetter(first) && !json.Valid(words)
 }

@@ -256,6 +256,7 @@ func TestResetCreditRetries(t *testing.T) {
 		{"invalid null code", 409, `{"code":null}`, false},
 		{"conflicting success status", 409, `{"code":0}`, false},
 		{"proxy wrapped success", 409, `409 upstream replied: {"code":0} (conflict)`, false},
+		{"proxy quoted success", 409, `409 upstream replied: "{\"code\":0}"`, false},
 		{"proxy wrapped fragment", 429, "upstream response: {\n" + `"trace":1,"code":`, false},
 		{"proxy path with success", 429, `POST /groups/{id} returned { "code": 0 }`, false},
 		{"proxy path only", 429, `POST /groups/{id} exceeded the limit`, true},
