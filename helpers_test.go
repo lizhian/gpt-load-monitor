@@ -14,7 +14,7 @@ func ptr[T any](value T) *T { return &value }
 
 func testApp(t *testing.T, cfg config, now func() time.Time) *app {
 	t.Helper()
-	a, err := newApp(cfg, now)
+	a, err := newApp(cfg, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -51,7 +51,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := newApp(cfg, time.Now); err == nil {
+		if _, err := newApp(cfg, time.Now, nil); err == nil {
 			t.Errorf("startup accepted %q", invalid)
 		}
 	}
@@ -633,15 +633,17 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 	put(readOnly, body, false, 401)
 	put(readOnly, body, true, 403)
 	cfg.autoWeightEnabled = true
-	a := testApp(t, cfg, func() time.Time { return now })
 	var calls int
-	a.resetCredits.upstream = gptload.New(cfg.baseURL, "test", transportFunc(func(req *http.Request) (*http.Response, error) {
+	a, err := newApp(cfg, func() time.Time { return now }, transportFunc(func(req *http.Request) (*http.Response, error) {
 		calls++
 		if calls == 1 {
 			return upstreamResponse(500, `{"code":"private"}`)
 		}
 		return upstreamData(`{"items":[]}`)
 	}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, invalid := range []string{
 		"{}", "null", body + " {}", body + strings.Repeat(" ", 4096), `{"mode":"invalid"}`, `{"mode":"manual","group_id":1}`,
 		`{"mode":"quota","weekly_reset_guard_minutes":-1}`, `{"mode":"quota","weekly_reset_guard_minutes":153722868}`,

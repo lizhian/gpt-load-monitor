@@ -865,8 +865,10 @@ func TestFastModeSavesCannotApplyOutOfOrder(t *testing.T) {
 				return upstreamResponse(404, "")
 			}
 		})
-		a := testApp(t, config{autoWeightEnabled: true, password: "viewer"}, time.Now)
-		a.subscriptions.upstream = gptload.New("https://upstream.test", "admin", transport)
+		a, err := newApp(config{baseURL: "https://upstream.test", upstreamKey: "admin", autoWeightEnabled: true, password: "viewer"}, time.Now, transport)
+		if err != nil {
+			t.Fatal(err)
+		}
 		h := a.handler(t.Context())
 		cookie := loginCookie(t, h, "viewer")
 		save := func(mode string) {

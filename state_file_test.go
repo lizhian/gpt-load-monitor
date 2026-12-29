@@ -32,10 +32,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 		configFile:        cfgPath,
 	}
 
-	app1, err := newApp(cfg, time.Now)
-	if err != nil {
-		t.Fatalf("newApp(app1): %v", err)
-	}
+	app1 := testApp(t, cfg, time.Now)
 	app1.modelDetect.key.disableRetryDelay = 0
 	app1.modelDetect.useProbe(func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 		return scoredResult("gpt-6.3-astra", "GPT-6.3 Astra", 0.92), "2026-12-14", nil
@@ -99,10 +96,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	}
 
 	// Simulate restart with a brand-new app reading the same config.json.
-	app2, err := newApp(cfg, time.Now)
-	if err != nil {
-		t.Fatalf("newApp(app2): %v", err)
-	}
+	app2 := testApp(t, cfg, time.Now)
 	if got := app2.subscriptions.fastMode.Snapshot().Value; got != wantFast {
 		t.Fatalf("reloaded fastMode = %+v, want %+v", got, wantFast)
 	}
@@ -131,10 +125,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 		autoWeightEnabled: true,
 		configFile:        cfgPath,
 	}
-	a, err := newApp(cfg, time.Now)
-	if err != nil {
-		t.Fatalf("newApp: %v", err)
-	}
+	a := testApp(t, cfg, time.Now)
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -170,10 +161,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	})
 	wg.Wait()
 
-	reloaded, err := newApp(cfg, time.Now)
-	if err != nil {
-		t.Fatalf("reload after concurrent saves: %v", err)
-	}
+	reloaded := testApp(t, cfg, time.Now)
 	if got := reloaded.subscriptions.fastMode.Snapshot().Value.ThresholdUSD; got != 59 {
 		t.Fatalf("fastMode threshold = %v, want 59", got)
 	}
@@ -203,10 +191,7 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 		configFile:         unifiedPath,
 		fastModeConfigFile: fastPath,
 	}
-	a, err := newApp(cfg, time.Now)
-	if err != nil {
-		t.Fatalf("newApp: %v", err)
-	}
+	a := testApp(t, cfg, time.Now)
 	if _, err := a.subscriptions.fastMode.Apply(fullFastModeInput(fastmode.Config{Mode: fastmode.AlwaysOff, ThresholdUSD: 0, ResetCreditThreshold: 1})); err != nil {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
@@ -233,7 +218,7 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 	badCfg := cfg
 	badCfg.configFile = badPath
 	badCfg.fastModeConfigFile = ""
-	if _, err := newApp(badCfg, time.Now); err == nil {
+	if _, err := newApp(badCfg, time.Now, nil); err == nil {
 		t.Fatal("expected error for unknown field in config.json")
 	}
 }
@@ -288,7 +273,7 @@ func TestStateSectionCompatibility(t *testing.T) {
 					if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 						t.Fatal(err)
 					}
-					return newApp(cfg, time.Now)
+					return newApp(cfg, time.Now, nil)
 				}
 				app, err := load(tc.valid)
 				if err != nil {

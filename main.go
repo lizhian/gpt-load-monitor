@@ -20,7 +20,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	application, err := newApp(cfg, time.Now)
+	application, err := newApp(cfg, time.Now, nil)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -85,7 +85,7 @@ type app struct {
 	viewer            viewer
 }
 
-func newApp(cfg config, now func() time.Time) (*app, error) {
+func newApp(cfg config, now func() time.Time, transport http.RoundTripper) (*app, error) {
 	stores, err := openStores(cfg)
 	if err != nil {
 		return nil, err
@@ -94,7 +94,7 @@ func newApp(cfg config, now func() time.Time) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
-	up := gptload.New(cfg.baseURL, cfg.upstreamKey, nil)
+	up := gptload.New(cfg.baseURL, cfg.upstreamKey, transport)
 	manager := newSubscriptionManager(up, stores.fastMode, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
 	return &app{
 		monthlyPrices:     cfg.monthlyPrices,
