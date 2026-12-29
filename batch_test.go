@@ -45,16 +45,16 @@ func TestIncompleteCredentialsCannotAuthorizeBackgroundWrites(t *testing.T) {
 	runner := testCreditRunner(t, time.Now, "quota", func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/api/modern/groups":
-			return creditData(`{"items":[{"id":1,"channel_id":"codex","connection_type":"subscription","enabled":true,"model_names":["astra"]}]}`)
+			return upstreamData(`{"items":[{"id":1,"channel_id":"codex","connection_type":"subscription","enabled":true,"model_names":["astra"]}]}`)
 		case "/api/modern/groups/1/credentials":
-			return creditData(`{"pagination":{"page":1,"total_pages":1,"total_items":2},"items":[{"credential_id":1,"auth_state":"ready"}]}`)
+			return upstreamData(`{"pagination":{"page":1,"total_pages":1,"total_items":2},"items":[{"credential_id":1,"auth_state":"ready"}]}`)
 		default:
 			unexpected.Add(1)
-			return creditData(`{}`)
+			return upstreamData(`{}`)
 		}
 	})
 	manager := newSubscriptionManager(runner.upstream, testStores(t).fastMode, true, time.Hour, time.Now)
-	if _, err := manager.fastMode.Apply(fastModeInput{Mode: strPtr("always_on")}); err != nil {
+	if _, err := manager.fastMode.Apply(fastModeInput{Mode: ptr("always_on")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := manager.RunOnce(t.Context()); err == nil || manager.Status().Error == "" {

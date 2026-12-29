@@ -33,7 +33,6 @@ type fakeAccessKeyUpstream struct {
 	createBodies       []map[string]any
 	updateBodies       []map[string]any
 	disableFailCount   int
-	disableErr         error
 	createIdempHeaders []string
 }
 
@@ -125,15 +124,10 @@ func (f *fakeAccessKeyUpstream) handler() http.Handler {
 	})
 }
 
-func floatPtr(v float64) *float64 { return &v }
-func strPtr(v string) *string     { return &v }
-func boolPtr(v bool) *bool        { return &v }
-func intPtr(v int) *int           { return &v }
-
 func scoredResult(model, name string, prob float64) detection.Result {
 	return detection.Result{Decision: "scored", Prediction: model, PredictionName: name, FamilyName: "Family",
-		Probability: floatPtr(prob), UsableSamples: 3, TotalSamples: 3,
-		Candidates: []detection.Candidate{{Model: model, DisplayName: name, Score: 3.5, Probability: floatPtr(prob)}},
+		Probability: ptr(prob), UsableSamples: 3, TotalSamples: 3,
+		Candidates: []detection.Candidate{{Model: model, DisplayName: name, Score: 3.5, Probability: ptr(prob)}},
 	}
 }
 
@@ -174,9 +168,9 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	})
 
 	if _, err := runner.SaveConfig(modelDetectConfigInput{
-		Enabled:  boolPtr(true),
-		ModelID:  strPtr("claude-opus-4-6"),
-		Protocol: strPtr("auto"),
+		Enabled:  ptr(true),
+		ModelID:  ptr("claude-opus-4-6"),
+		Protocol: ptr("auto"),
 	}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
@@ -332,9 +326,9 @@ func TestModelDetectSchedule(t *testing.T) {
 		})
 
 		if _, err := runner.SaveConfig(modelDetectConfigInput{
-			Enabled:         boolPtr(true),
-			ModelID:         strPtr("gpt-5"),
-			IntervalMinutes: intPtr(30),
+			Enabled:         ptr(true),
+			ModelID:         ptr("gpt-5"),
+			IntervalMinutes: ptr(30),
 		}); err != nil {
 			t.Fatalf("SaveConfig: %v", err)
 		}
@@ -593,10 +587,10 @@ func TestModelDetectHTTP(t *testing.T) {
 
 func TestDetectDisablesKeyAfterAmbiguousActivation(t *testing.T) {
 	active := false
-	client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+	client := gptload.New("https://upstream.test", "admin", transportFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/api/access-keys/options":
-			return creditData(`[{"id":4,"name":"模型检测","status":"disabled"}]`)
+			return upstreamData(`[{"id":4,"name":"模型检测","status":"disabled"}]`)
 		case "/api/access-keys/4":
 			var payload struct{ Status string }
 			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
@@ -606,7 +600,7 @@ func TestDetectDisablesKeyAfterAmbiguousActivation(t *testing.T) {
 			if active {
 				return nil, errors.New("lost response")
 			}
-			return creditData(`{}`)
+			return upstreamData(`{}`)
 		default:
 			t.Fatalf("unexpected API call: %s", req.URL.Path)
 			return nil, nil
@@ -618,7 +612,7 @@ func TestDetectDisablesKeyAfterAmbiguousActivation(t *testing.T) {
 		t.Error("ambiguous activation must not run the probe")
 		return detection.Result{}, "", errors.New("unexpected probe")
 	})
-	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: strPtr("test")}); err != nil {
+	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: ptr("test")}); err != nil {
 		t.Fatal(err)
 	}
 	runManualDetection(t, runner, t.Context())
@@ -633,7 +627,7 @@ func TestDetectProbeErrorsCannotPersistPlaintext(t *testing.T) {
 	srv := fake.server(t)
 	cfg := config{baseURL: srv.URL, modelDetectEndpointURL: srv.URL, configFile: filepath.Join(dir, "config.json"), autoWeightEnabled: true}
 	runner := testApp(t, cfg, time.Now).modelDetect
-	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: strPtr("model")}); err != nil {
+	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: ptr("model")}); err != nil {
 		t.Fatal(err)
 	}
 	runner.useProbe(func(_ context.Context, req detection.Request) (detection.Result, string, error) {
@@ -671,14 +665,14 @@ func TestDetectStartupCheckDoesNotInterruptProbe(t *testing.T) {
 		started, release := make(chan struct{}), make(chan struct{})
 		var active atomic.Bool
 		var disables atomic.Int32
-		client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+		client := gptload.New("https://upstream.test", "admin", transportFunc(func(req *http.Request) (*http.Response, error) {
 			switch req.URL.Path {
 			case "/api/access-keys/options":
 				status := "disabled"
 				if active.Load() {
 					status = "active"
 				}
-				return creditData(fmt.Sprintf(`[{"id":4,"name":"模型检测","status":"%s"}]`, status))
+				return upstreamData(fmt.Sprintf(`[{"id":4,"name":"模型检测","status":"%s"}]`, status))
 			case "/api/access-keys/4":
 				var body struct{ Status string }
 				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
@@ -688,12 +682,12 @@ func TestDetectStartupCheckDoesNotInterruptProbe(t *testing.T) {
 				if body.Status == "disabled" {
 					disables.Add(1)
 				}
-				return creditData(`{}`)
+				return upstreamData(`{}`)
 			case "/api/access-keys/4/reveal":
-				return creditData(`{"id":4,"key":"fake-only"}`)
+				return upstreamData(`{"id":4,"key":"fake-only"}`)
 			default:
 				t.Errorf("unexpected path %s", req.URL.Path)
-				return creditResponse(404, "")
+				return upstreamResponse(404, "")
 			}
 		}))
 		key := newDetectionKey(client, testStores(t).modelDetect)
@@ -723,7 +717,7 @@ func TestOfflineBankFailureNeverUsesKeyOrPublishesPaths(t *testing.T) {
 	cfg := config{baseURL: upstream.URL, modelDetectEndpointURL: upstream.URL, autoWeightEnabled: true,
 		configFile: filepath.Join(dir, "config.json"), modelDetectDataDir: filepath.Join(dir, "missing-private-bank")}
 	a := testApp(t, cfg, time.Now)
-	if _, err := a.modelDetect.SaveConfig(modelDetectConfigInput{ModelID: strPtr("model")}); err != nil {
+	if _, err := a.modelDetect.SaveConfig(modelDetectConfigInput{ModelID: ptr("model")}); err != nil {
 		t.Fatal(err)
 	}
 	runManualDetection(t, a.modelDetect, t.Context())

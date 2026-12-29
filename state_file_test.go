@@ -50,7 +50,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	window := "both"
 	minutes := 15
 	if _, err := app1.resetCredits.save(resetCreditPolicyInput{
-		Mode:                    strPtr("quota"),
+		Mode:                    ptr("quota"),
 		Percent:                 &percent,
 		Window:                  &window,
 		Minutes:                 &minutes,
@@ -59,10 +59,10 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 		t.Fatalf("resetCredits.save: %v", err)
 	}
 	if _, err := app1.modelDetect.SaveConfig(modelDetectConfigInput{
-		Enabled:         boolPtr(true),
-		ModelID:         strPtr("gpt-6.3-astra"),
-		IntervalMinutes: intPtr(15),
-		Protocol:        strPtr("responses"),
+		Enabled:         ptr(true),
+		ModelID:         ptr("gpt-6.3-astra"),
+		IntervalMinutes: ptr(15),
+		Protocol:        ptr("responses"),
 	}); err != nil {
 		t.Fatalf("modelDetect.SaveConfig: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
-			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: strPtr(fastmode.Auto), ThresholdUSD: floatPtr(float64(50 + i))}); err != nil {
+			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: ptr(fastmode.Auto), ThresholdUSD: ptr(float64(50 + i))}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -147,7 +147,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
 			pct := i
-			if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: strPtr("quota"), Percent: &pct}); err != nil {
+			if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: ptr("quota"), Percent: &pct}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -163,7 +163,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	})
 	wg.Go(func() {
 		for i := int64(1); i <= 10; i++ {
-			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: strPtr(fastmode.ResetCredits), ResetCreditThreshold: &i}); err != nil {
+			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: ptr(fastmode.ResetCredits), ResetCreditThreshold: &i}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -211,7 +211,7 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	pct := 2
-	if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: strPtr("quota"), Percent: &pct}); err != nil {
+	if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: ptr("quota"), Percent: &pct}); err != nil {
 		t.Fatalf("resetCredits.save: %v", err)
 	}
 	if _, err := os.Stat(fastPath); err != nil {
@@ -239,14 +239,11 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 }
 
 func TestModelDetectHistoryOwnsNestedValues(t *testing.T) {
-	stores, err := openStores(config{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	stores := testStores(t)
 	store := stores.modelDetect
 	record := detection.Record{Result: detection.Result{
-		Prediction: "model", Probability: floatPtr(.75),
-		Candidates: []detection.Candidate{{Model: "other", Probability: floatPtr(.25)}},
+		Prediction: "model", Probability: ptr(.75),
+		Candidates: []detection.Candidate{{Model: "other", Probability: ptr(.25)}},
 	}}
 	saved, err := store.AppendRecord(record)
 	if err != nil {
@@ -335,10 +332,10 @@ func TestOverrideDoesNotReplaceShadowedState(t *testing.T) {
 	if got := s.fastMode.Snapshot().Value; got != fastmode.DefaultConfig() {
 		t.Fatalf("missing override inherited shared config: %+v", got)
 	}
-	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != nil {
+	if _, err := s.fastMode.Apply(fastModeInput{Mode: ptr("always_off")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: strPtr("quota")}); err != nil {
+	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: ptr("quota")}); err != nil {
 		t.Fatal(err)
 	}
 	s, err = openStores(config{configFile: cfg.configFile})
@@ -367,10 +364,10 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	if err := os.Mkdir(cfg.configFile, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != errFastModeSave {
+	if _, err := s.fastMode.Apply(fastModeInput{Mode: ptr("always_off")}); err != errFastModeSave {
 		t.Fatalf("Fast mode failure = %v", err)
 	}
-	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: strPtr("quota")}); err != errResetCreditSave {
+	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: ptr("quota")}); err != errResetCreditSave {
 		t.Fatalf("reset credit failure = %v", err)
 	}
 	if err := s.modelDetect.SetAccessKeyID(7); err == nil {
@@ -400,15 +397,6 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	if persisted.FastMode != nil || persisted.ResetCreditPolicy != nil || persisted.ModelDetect.AccessKeyID != 8 || len(persisted.ModelDetect.History) != 0 {
 		t.Fatalf("failed write leaked into later commit: %+v", persisted)
 	}
-}
-
-func testStores(t *testing.T) policyStores {
-	t.Helper()
-	stores, err := openStores(config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return stores
 }
 
 func TestConfigRejectsNullPolicyObjectsAndModes(t *testing.T) {
@@ -526,7 +514,7 @@ func TestPolicyVersionFollowsOnlySuccessfulCommits(t *testing.T) {
 	if err != nil || !initial.superseded() || same.superseded() || same != store.Snapshot() || same.Value != initial.Value {
 		t.Fatalf("identical successful save must have its own version: %v", err)
 	}
-	next, err := store.Apply(fastModeInput{Mode: strPtr(fastmode.AlwaysOff)})
+	next, err := store.Apply(fastModeInput{Mode: ptr(fastmode.AlwaysOff)})
 	if err != nil || !same.superseded() || next.superseded() || next.Value.Mode != fastmode.AlwaysOff || next != store.Snapshot() {
 		t.Fatalf("next version: %+v %v", next, err)
 	}

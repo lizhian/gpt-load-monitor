@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,28 +13,6 @@ import (
 
 	"gpt-load-monitor/internal/subscription"
 )
-
-func testApp(t *testing.T, cfg config, now func() time.Time) *app {
-	t.Helper()
-	a, err := newApp(cfg, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return a
-}
-
-func loginCookie(t *testing.T, h http.Handler, password string) *http.Cookie {
-	t.Helper()
-	form := url.Values{"password": {password}}
-	r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 1 {
-		t.Fatalf("login failed: %d", w.Code)
-	}
-	return w.Result().Cookies()[0]
-}
 
 func TestAPIAccess(t *testing.T) {
 	cfg := config{baseURL: "https://upstream.test", password: "viewer", sessionKey: strings.Repeat("k", 32)}
@@ -212,7 +189,7 @@ func TestInvalidPolicyRequestsHaveNoSideEffects(t *testing.T) {
 	now := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
 	cfg := config{autoWeightEnabled: true, password: "viewer", configFile: filepath.Join(t.TempDir(), "monitor.json")}
 	a := testApp(t, cfg, func() time.Time { return now })
-	status, err := a.modelDetect.SaveConfig(modelDetectConfigInput{Enabled: boolPtr(true), ModelID: strPtr("alias")})
+	status, err := a.modelDetect.SaveConfig(modelDetectConfigInput{Enabled: ptr(true), ModelID: ptr("alias")})
 	if err != nil {
 		t.Fatal(err)
 	}

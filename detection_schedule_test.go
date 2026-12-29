@@ -16,17 +16,17 @@ import (
 
 func scheduledRunner(t *testing.T, store *modelDetectStore) *modelDetectRunner {
 	t.Helper()
-	client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+	client := gptload.New("https://upstream.test", "admin", transportFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/api/access-keys/options":
-			return creditData(`[{"id":7,"name":"模型检测","status":"disabled"}]`)
+			return upstreamData(`[{"id":7,"name":"模型检测","status":"disabled"}]`)
 		case "/api/access-keys/7":
-			return creditData(`{}`)
+			return upstreamData(`{}`)
 		case "/api/access-keys/7/reveal":
-			return creditData(`{"id":7,"key":"fake-only"}`)
+			return upstreamData(`{"id":7,"key":"fake-only"}`)
 		default:
 			t.Errorf("unexpected path %s", req.URL.Path)
-			return creditResponse(404, "")
+			return upstreamResponse(404, "")
 		}
 	}))
 	return newModelDetectRunner(client, config{autoWeightEnabled: true}, store, time.Now)
@@ -45,7 +45,7 @@ func TestDetectionSaveOnlyReschedules(t *testing.T) {
 		go r.Start(ctx)
 		synctest.Wait()
 		now := time.Now()
-		if _, err := r.SaveConfig(modelDetectConfigInput{Enabled: boolPtr(true), ModelID: strPtr("model-a"), IntervalMinutes: intPtr(5)}); err != nil {
+		if _, err := r.SaveConfig(modelDetectConfigInput{Enabled: ptr(true), ModelID: ptr("model-a"), IntervalMinutes: ptr(5)}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -61,7 +61,7 @@ func TestDetectionSaveOnlyReschedules(t *testing.T) {
 			t.Fatalf("after first interval: %d", runs.Load())
 		}
 		time.Sleep(time.Minute)
-		if _, err := r.SaveConfig(modelDetectConfigInput{IntervalMinutes: intPtr(10), ModelID: strPtr("model-b")}); err != nil {
+		if _, err := r.SaveConfig(modelDetectConfigInput{IntervalMinutes: ptr(10), ModelID: ptr("model-b")}); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(4 * time.Minute)
@@ -74,7 +74,7 @@ func TestDetectionSaveOnlyReschedules(t *testing.T) {
 		if status := r.Status(); runs.Load() != 2 || status.Latest == nil || status.Latest.ModelID != "model-b" {
 			t.Fatalf("wrong schedule or config: %+v", status)
 		}
-		if _, err := r.SaveConfig(modelDetectConfigInput{Enabled: boolPtr(false)}); err != nil {
+		if _, err := r.SaveConfig(modelDetectConfigInput{Enabled: ptr(false)}); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(15 * time.Minute)
@@ -88,7 +88,7 @@ func TestDetectionSaveOnlyReschedules(t *testing.T) {
 func TestDetectionHistoryFailureRespectsInterval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := testStores(t).modelDetect
-		if _, err := store.SaveConfig(modelDetectConfigInput{Enabled: boolPtr(true), ModelID: strPtr("model"), IntervalMinutes: intPtr(1)}); err != nil {
+		if _, err := store.SaveConfig(modelDetectConfigInput{Enabled: ptr(true), ModelID: ptr("model"), IntervalMinutes: ptr(1)}); err != nil {
 			t.Fatal(err)
 		}
 		store.persist = func(next modelDetectPersisted) error {
@@ -129,7 +129,7 @@ func TestDetectionHistoryFailureRespectsInterval(t *testing.T) {
 func TestDetectionManualRunSupersedesTimer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := testStores(t).modelDetect
-		if _, err := store.SaveConfig(modelDetectConfigInput{Enabled: boolPtr(true), ModelID: strPtr("alias"), IntervalMinutes: intPtr(5)}); err != nil {
+		if _, err := store.SaveConfig(modelDetectConfigInput{Enabled: ptr(true), ModelID: ptr("alias"), IntervalMinutes: ptr(5)}); err != nil {
 			t.Fatal(err)
 		}
 		now := time.Now()
@@ -165,7 +165,7 @@ func TestDetectionManualRunSupersedesTimer(t *testing.T) {
 		if !r.Status().Running || runs.Load() != 1 {
 			t.Fatal("timer overlapped manual run")
 		}
-		if _, err := r.SaveConfig(modelDetectConfigInput{IntervalMinutes: intPtr(7)}); err != nil {
+		if _, err := r.SaveConfig(modelDetectConfigInput{IntervalMinutes: ptr(7)}); err != nil {
 			t.Fatal(err)
 		}
 		close(release)
@@ -184,7 +184,7 @@ func TestDetectionManualRunSupersedesTimer(t *testing.T) {
 func TestDetectionShutdownWaitsForCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := scheduledRunner(t, testStores(t).modelDetect)
-		if _, err := r.SaveConfig(modelDetectConfigInput{ModelID: strPtr("alias")}); err != nil {
+		if _, err := r.SaveConfig(modelDetectConfigInput{ModelID: ptr("alias")}); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -225,7 +225,7 @@ func TestDetectionShutdownWaitsForCleanup(t *testing.T) {
 func TestCanceledSchedulerCannotClaimDueRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := testStores(t).modelDetect
-		if _, err := store.SaveConfig(modelDetectConfigInput{Enabled: boolPtr(true), ModelID: strPtr("alias")}); err != nil {
+		if _, err := store.SaveConfig(modelDetectConfigInput{Enabled: ptr(true), ModelID: ptr("alias")}); err != nil {
 			t.Fatal(err)
 		}
 		r := scheduledRunner(t, store)

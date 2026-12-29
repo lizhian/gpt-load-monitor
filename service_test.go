@@ -94,7 +94,7 @@ func TestServiceShutdownCleansAcceptedProbe(t *testing.T) {
 	up := newFakeAccessKeyUpstream()
 	cfg := config{baseURL: up.server(t).URL, autoWeightEnabled: true, autoWeightInterval: time.Hour, configFile: filepath.Join(t.TempDir(), "config.json"), password: "viewer", sessionKey: strings.Repeat("s", 32)}
 	a := testApp(t, cfg, time.Now)
-	if _, err := a.modelDetect.SaveConfig(modelDetectConfigInput{ModelID: strPtr("test")}); err != nil {
+	if _, err := a.modelDetect.SaveConfig(modelDetectConfigInput{ModelID: ptr("test")}); err != nil {
 		t.Fatal(err)
 	}
 	started := make(chan struct{})

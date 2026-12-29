@@ -839,10 +839,10 @@ func TestFastModeSavesCannotApplyOutOfOrder(t *testing.T) {
 		started, release := make(chan struct{}), make(chan struct{})
 		var mu sync.Mutex
 		settings := "{}"
-		transport := creditTransport(func(req *http.Request) (*http.Response, error) {
+		transport := transportFunc(func(req *http.Request) (*http.Response, error) {
 			switch req.URL.Path {
 			case "/api/modern/groups":
-				return creditData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
+				return upstreamData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
 			case "/api/groups/1/settings":
 				if req.Method == "PUT" {
 					raw, err := io.ReadAll(req.Body)
@@ -859,10 +859,10 @@ func TestFastModeSavesCannotApplyOutOfOrder(t *testing.T) {
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				return creditData(settings)
+				return upstreamData(settings)
 			default:
 				t.Errorf("unexpected path %s", req.URL.Path)
-				return creditResponse(404, "")
+				return upstreamResponse(404, "")
 			}
 		})
 		a := testApp(t, config{autoWeightEnabled: true, password: "viewer"}, time.Now)
@@ -895,10 +895,10 @@ func TestFastModeScheduledSnapshotCannotUndoNewSave(t *testing.T) {
 		started, release := make(chan struct{}), make(chan struct{})
 		var reads atomic.Int32
 		settings := "{}"
-		client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+		client := gptload.New("https://upstream.test", "admin", transportFunc(func(req *http.Request) (*http.Response, error) {
 			switch req.URL.Path {
 			case "/api/modern/groups":
-				return creditData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
+				return upstreamData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
 			case "/api/modern/groups/1/credentials":
 				credits := 2
 				if reads.Add(1) == 1 {
@@ -906,7 +906,7 @@ func TestFastModeScheduledSnapshotCannotUndoNewSave(t *testing.T) {
 					close(started)
 					<-release
 				}
-				return creditData(fmt.Sprintf(`{"items":[{"credential_id":1,"observation":{"snapshot":{"reset_credits_available":%d}}}]}`, credits))
+				return upstreamData(fmt.Sprintf(`{"items":[{"credential_id":1,"observation":{"snapshot":{"reset_credits_available":%d}}}]}`, credits))
 			case "/api/groups/1/settings":
 				if req.Method == "PUT" {
 					raw, err := io.ReadAll(req.Body)
@@ -915,17 +915,17 @@ func TestFastModeScheduledSnapshotCannotUndoNewSave(t *testing.T) {
 					}
 					settings = string(raw)
 				}
-				return creditData(settings)
+				return upstreamData(settings)
 			default:
 				t.Errorf("unexpected path %s", req.URL.Path)
-				return creditResponse(404, "")
+				return upstreamResponse(404, "")
 			}
 		}))
 		manager := newSubscriptionManager(client, testStores(t).fastMode, true, time.Hour, time.Now)
 		done := make(chan error, 1)
 		go func() { done <- manager.RunOnce(t.Context()) }()
 		<-started
-		result, err := manager.UpdateFastMode(t.Context(), fastModeInput{Mode: strPtr("reset_credits")})
+		result, err := manager.UpdateFastMode(t.Context(), fastModeInput{Mode: ptr("reset_credits")})
 		if err != nil || result.SyncError != "" || result.FastMode == nil || result.FastMode.State != "on" {
 			t.Errorf("immediate sync failed: %+v %v", result, err)
 		}
@@ -942,18 +942,18 @@ func TestFastModeScheduledSnapshotCannotUndoNewSave(t *testing.T) {
 func TestFastModeWaitDeadlineKeepsSavedPolicyAndError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started, release := make(chan struct{}), make(chan struct{})
-		client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+		client := gptload.New("https://upstream.test", "admin", transportFunc(func(req *http.Request) (*http.Response, error) {
 			close(started)
 			<-release
-			return creditData(`{"items":[]}`)
+			return upstreamData(`{"items":[]}`)
 		}))
 		store := testStores(t).fastMode
 		manager := newSubscriptionManager(client, store, true, time.Hour, time.Now)
-		go func() { _, _ = manager.UpdateFastMode(t.Context(), fastModeInput{Mode: strPtr("always_on")}) }()
+		go func() { _, _ = manager.UpdateFastMode(t.Context(), fastModeInput{Mode: ptr("always_on")}) }()
 		<-started
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		result, err := manager.UpdateFastMode(ctx, fastModeInput{Mode: strPtr("always_off")})
+		result, err := manager.UpdateFastMode(ctx, fastModeInput{Mode: ptr("always_off")})
 		close(release)
 		synctest.Wait()
 		if err != nil || result.FastMode == nil || result.FastMode.State != "unknown" || store.Snapshot().Value.Mode != "always_off" || result.SyncError == "" {
@@ -972,18 +972,18 @@ func TestNewPolicyInvalidatesFastWriteAfterSettingsRead(t *testing.T) {
 				reading, release := make(chan struct{}), make(chan struct{})
 				block := make(chan struct{})
 				var reads, writes, occupied atomic.Int32
-				client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+				client := gptload.New("https://upstream.test", "admin", transportFunc(func(req *http.Request) (*http.Response, error) {
 					switch req.URL.Path {
 					case "/api/health":
 						occupied.Add(1)
 						<-block
-						return creditData(`{}`)
+						return upstreamData(`{}`)
 					case "/api/modern/groups":
-						return creditData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
+						return upstreamData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
 					case "/api/modern/groups/1/credentials":
 						// With no quota information, the new automatic policy must
 						// leave the settings exactly as they were.
-						return creditData(`{"items":[]}`)
+						return upstreamData(`{"items":[]}`)
 					case "/api/groups/1/settings":
 						if req.Method == http.MethodPut {
 							writes.Add(1)
@@ -991,14 +991,14 @@ func TestNewPolicyInvalidatesFastWriteAfterSettingsRead(t *testing.T) {
 							close(reading)
 							<-release
 						}
-						return creditData(`{"overrides":{}}`)
+						return upstreamData(`{"overrides":{}}`)
 					default:
 						t.Errorf("unexpected path %s", req.URL.Path)
-						return creditResponse(404, "")
+						return upstreamResponse(404, "")
 					}
 				}))
 				store := testStores(t).fastMode
-				if _, err := store.Apply(fastModeInput{Mode: strPtr("always_on")}); err != nil {
+				if _, err := store.Apply(fastModeInput{Mode: ptr("always_on")}); err != nil {
 					t.Fatal(err)
 				}
 				m := newSubscriptionManager(client, store, true, time.Hour, time.Now)
@@ -1018,7 +1018,7 @@ func TestNewPolicyInvalidatesFastWriteAfterSettingsRead(t *testing.T) {
 					}
 				}
 				go func() {
-					status, err := m.UpdateFastMode(t.Context(), fastModeInput{Mode: strPtr("auto")})
+					status, err := m.UpdateFastMode(t.Context(), fastModeInput{Mode: ptr("auto")})
 					if err != nil || status.SyncError != "" || status.FastMode == nil || status.FastMode.Mode != "auto" {
 						t.Errorf("new policy: %+v %v", status, err)
 					}
