@@ -104,9 +104,22 @@ test("the graphs, accessible tables and rankings follow the selected period", as
   assert.match(await page.locator("#access-keys-trend-live").textContent(), /First <sample>/);
   await page.locator('[data-trend-key-id="1"]').click();
   await page.locator('[data-trend-key-id="7"]').click();
-  assert.match(await page.locator("#access-keys-trend-empty").innerText(), /已隐藏全部/);
-  await page.locator('[data-trend-key-id="7"]').click();
+  const live = page.locator("#access-keys-trend-live");
+  const inspect = page.locator("#access-keys-trend-inspect");
   await page.locator("#access-keys-trend-details summary").click();
+  assert.match(await page.locator("#access-keys-trend-empty").innerText(), /已隐藏全部/);
+  assert.match(await live.textContent(), /已隐藏全部/);
+  assert.equal(await live.textContent(), await inspect.textContent());
+  assert.equal(await page.locator("#access-keys-trend-table-body td").first().innerText(), await inspect.innerText());
+  await page.locator('[data-trend-key-id="7"]').click();
+  assert.match(await inspect.innerText(), /显示 1\/2 条曲线/);
+  assert.match(await live.textContent(), /显示 1\/2 条曲线/);
+  const keyCanvas = page.locator("#access-keys-trend-canvas");
+  await keyCanvas.press("Home");
+  assert.match(await live.textContent(), /模型检测/);
+  assert.doesNotMatch(await live.textContent(), /First <sample>/);
+  await keyCanvas.press("Escape");
+  assert.match(await live.textContent(), /显示 1\/2 条曲线/);
   await page.locator("#access-keys-trend-table-body tr").first().waitFor();
   assert.equal(await page.locator("#access-keys-trend-table-head th").count(), 2);
 

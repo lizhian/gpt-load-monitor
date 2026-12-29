@@ -6,6 +6,7 @@ import {
   accessKeyTrend, formatMetric, metricCeiling,
 } from "./access-key-data.js";
 
+const ALL_HIDDEN = "已隐藏全部 AccessKey 曲线，点击上方图例可重新显示。";
 const ACCESS_KEY_FALLBACK_COLORS = [
   "#7ab3f0",
   "#5ec2ba",
@@ -237,9 +238,8 @@ export function createAccessKeyTrend() {
     }
 
     if (visibleSeries.length === 0) {
-      const msg = "已隐藏全部 AccessKey 曲线，点击上方图例可重新显示。";
-      inspectEl.textContent = msg;
-      if (announceLive) setLiveText(msg);
+      inspectEl.textContent = ALL_HIDDEN;
+      if (announceLive) setLiveText(ALL_HIDDEN);
       return;
     }
 
@@ -282,8 +282,9 @@ export function createAccessKeyTrend() {
       return;
     }
 
-    inspectEl.textContent =
-      `共 ${chart.buckets.length} 个时间分桶，显示 ${visibleSeries.length}/${chart.series.length} 条曲线（悬停、轻点或聚焦图表按左右方向键查看明细）。`;
+    const summary = `共 ${chart.buckets.length} 个时间分桶，显示 ${visibleSeries.length}/${chart.series.length} 条曲线`;
+    inspectEl.textContent = `${summary}（悬停、轻点或聚焦图表按左右方向键查看明细）。`;
+    if (announceLive) setLiveText(summary);
   }
 
   function draw(announceLive) {
@@ -311,7 +312,7 @@ export function createAccessKeyTrend() {
     if (visibleSeries.length === 0) {
       canvas.hidden = true;
       if (emptyEl) {
-        emptyEl.textContent = "已隐藏全部 AccessKey 曲线，点击上方图例可重新显示";
+        emptyEl.textContent = ALL_HIDDEN;
         emptyEl.hidden = false;
       }
       chart.pointsX = [];
@@ -432,7 +433,7 @@ export function createAccessKeyTrend() {
       );
       tbody.appendChild(
         createEl("tr", null, [
-          createEl("td", { className: "text-muted", text: "已隐藏全部 AccessKey 曲线，点击上方图例可重新显示。" }),
+          createEl("td", { className: "text-muted", text: ALL_HIDDEN }),
         ])
       );
       return;
@@ -506,15 +507,12 @@ export function createAccessKeyTrend() {
       chart.hiddenKeyIds.add(keyId);
       btn.setAttribute("aria-pressed", "false");
     }
-    const visibleAfter = visibleSeriesForChart();
-    if (visibleAfter.length === 0) {
+    if (visibleSeriesForChart().length === 0) {
       chart.hoveredIndex = -1;
       chart.focusedIndex = -1;
       chart.interactionSource = null;
-      draw(true);
-    } else {
-      draw(false);
     }
+    draw(true);
     renderTable();
   });
 
@@ -562,16 +560,16 @@ export function createAccessKeyTrend() {
       if (chart.focusedIndex !== -1) {
         chart.focusedIndex = -1;
         chart.interactionSource = null;
-        draw(false);
+        draw(true);
       }
     }
   });
 
   akCanvas.addEventListener("blur", function () {
-
     if (chart.interactionSource === "keyboard" && chart.focusedIndex !== -1) {
       chart.focusedIndex = -1;
       chart.interactionSource = null;
+      setLiveText("");
       draw(false);
     }
   });
