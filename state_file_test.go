@@ -12,6 +12,8 @@ import (
 	"time"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
+
+	"gpt-load-monitor/internal/fastmode"
 )
 
 func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
@@ -39,7 +41,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 		return scoredResult("gpt-6.3-astra", "GPT-6.3 Astra", 0.92), "2026-12-14", nil
 	}
 
-	wantFast := fastModeConfig{Mode: fastModePolicyAlwaysOn, ThresholdUSD: 150.25, ResetCreditThreshold: 2}
+	wantFast := fastmode.Config{Mode: fastmode.AlwaysOn, ThresholdUSD: 150.25, ResetCreditThreshold: 2}
 	if _, err := app1.subscriptions.fastMode.Apply(fullFastModeInput(wantFast)); err != nil {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
@@ -146,7 +148,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
-			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: strPtr(fastModePolicyAuto), ThresholdUSD: floatPtr(float64(50 + i))}); err != nil {
+			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: strPtr(fastmode.Auto), ThresholdUSD: floatPtr(float64(50 + i))}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -170,7 +172,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	})
 	wg.Go(func() {
 		for i := int64(1); i <= 10; i++ {
-			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: strPtr(fastModePolicyResetCredits), ResetCreditThreshold: &i}); err != nil {
+			if _, err := a.subscriptions.fastMode.Apply(fastModeInput{Mode: strPtr(fastmode.ResetCredits), ResetCreditThreshold: &i}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -214,7 +216,7 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}
-	if _, err := a.subscriptions.fastMode.Apply(fullFastModeInput(fastModeConfig{Mode: fastModePolicyAlwaysOff, ThresholdUSD: 0, ResetCreditThreshold: 1})); err != nil {
+	if _, err := a.subscriptions.fastMode.Apply(fullFastModeInput(fastmode.Config{Mode: fastmode.AlwaysOff, ThresholdUSD: 0, ResetCreditThreshold: 1})); err != nil {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	pct := 2
@@ -354,7 +356,7 @@ func TestOverrideDoesNotReplaceShadowedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.fastMode.Get(); got != defaultFastModeConfig() {
+	if got := s.fastMode.Get(); got != fastmode.DefaultConfig() {
 		t.Fatalf("missing override inherited shared config: %+v", got)
 	}
 	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != nil {
@@ -401,7 +403,7 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	if _, err := s.modelDetect.AppendRecord(modelDetectRecord{ID: "failed"}); err == nil {
 		t.Fatal("AppendRecord succeeded")
 	}
-	if s.fastMode.Get() != defaultFastModeConfig() || s.resetCredits.Get() != defaultResetCreditPolicy() ||
+	if s.fastMode.Get() != fastmode.DefaultConfig() || s.resetCredits.Get() != defaultResetCreditPolicy() ||
 		s.modelDetect.Snapshot().AccessKeyID != 0 || len(s.modelDetect.Snapshot().History) != 0 {
 		t.Fatal("published a failed commit")
 	}

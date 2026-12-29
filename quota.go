@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"gpt-load-monitor/internal/fastmode"
 	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/subscription"
@@ -31,13 +32,8 @@ func (m *subscriptionManager) Quota(ctx context.Context, now time.Time, prices m
 
 type subscriptionSnapshot struct {
 	subscription.Snapshot
-	FastTargets []fastModeTargetGroup
+	FastTargets []fastmode.Target
 	FastTotals  subscription.Totals
-}
-
-type fastModeTargetGroup struct {
-	GroupID int64
-	Models  []string
 }
 
 func loadSubscriptionSnapshot(ctx context.Context, u *gptload.Client, now time.Time) (subscriptionSnapshot, error) {
@@ -68,7 +64,7 @@ func loadSubscriptionSnapshot(ctx context.Context, u *gptload.Client, now time.T
 	}
 	snap := subscriptionSnapshot{
 		Snapshot:    subscription.Aggregate(groupsResp.ObservedAt, groups),
-		FastTargets: fastModeTargets(groupsResp.Items),
+		FastTargets: fastmode.Targets(groupsResp.Items),
 	}
 	load := func(span period.Span, ids []int64) []*usage.Summary {
 		results := make([]*usage.Summary, len(ids))

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gpt-load-monitor/internal/fastmode"
 	"gpt-load-monitor/internal/gptload"
 )
 
@@ -107,7 +108,7 @@ func (m *subscriptionManager) RunOnce(ctx context.Context) error {
 		weightErrMsg = fmt.Sprintf("本轮 %d/%d 个凭据权重更新失败，详见服务端日志。", count, len(planned))
 		weightErr = errors.New(weightErrMsg)
 	}
-	fastErr := m.withFastSync(ctx, &version, func(cfg fastModeConfig) error {
+	fastErr := m.withFastSync(ctx, &version, func(cfg fastmode.Config) error {
 		return syncFastMode(ctx, m.upstream, snap, cfg)
 	})
 	m.recordWeights(now, weightErrMsg)

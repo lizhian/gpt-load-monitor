@@ -5,12 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,244 +17,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gpt-load-monitor/internal/fastmode"
 	"gpt-load-monitor/internal/gptload"
 )
-
-func TestIsFastModeModelAndExtract(t *testing.T) {
-	positives := []string{
-		"GPT-6-ASTRA-mini",
-		"astra",
-		"gpt-6.2-sol",
-		"gpt-6.1-sol",
-		"gpt-6.1-terra",
-		"gpt-6-luna",
-		"GPT-6-LUNA",
-		"luna",
-		"gpt_6_terra_max",
-	}
-	for _, name := range positives {
-		if !isFastModeModel(name) {
-			t.Errorf("isFastModeModel(%q) = false, want true", name)
-		}
-	}
-
-	negatives := []string{
-		"astral",
-		"solution-v1",
-		"console",
-		"terracotta",
-		"gpt-6-lunar",
-		"gpt-5.4",
-		"claude-sonnet-4",
-		"",
-		"   ",
-	}
-	for _, name := range negatives {
-		if isFastModeModel(name) {
-			t.Errorf("isFastModeModel(%q) = true, want false", name)
-		}
-	}
-
-	got := extractFastModeModels([]string{
-		"gpt-5.4",
-		" gpt-6.2-sol ",
-		"gpt-6-luna",
-		"gpt-6.2-sol",
-		"solution-v1",
-		"gpt-6.1-terra",
-	})
-	want := []string{"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("extractFastModeModels = %v, want %v", got, want)
-	}
-}
-
-func TestApplyAndInspectGroupFastMode(t *testing.T) {
-	models := []string{"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"}
-
-	t.Run("enable_preserves_other_overrides_and_rules_and_is_idempotent", func(t *testing.T) {
-		overrides := map[string]json.RawMessage{
-			"concurrency_limit": json.RawMessage(`100`),
-			"affinity_enabled":  json.RawMessage(`true`),
-			"header_rules":      json.RawMessage(`{"set":{"X-Custom":"1"},"remove":[]}`),
-			"parameter_overrides": json.RawMessage(`[
-				{"match":{"model":"gpt-5.4"},"set":{"service_tier":"flex"}},
-				{"match":{"protocol":"openai","model":"gpt-6.2-sol"},"set":{"service_tier":"flex"}},
-				{"match":{"model":"gpt-6.2-sol"},"set":{"max_output_tokens":4096,"reasoning":{"effort":"high"}},"remove":["/service_tier","/metadata"]},
-				{"match":{"model":"gpt-6.1-terra"},"set":{"service_tier":"priority","temperature":0.5}}
-			]`),
-		}
-
-		next, changed, err := applyGroupFastMode(overrides, models, true)
-		if err != nil {
-			t.Fatalf("applyGroupFastMode enable error: %v", err)
-		}
-		if !changed {
-			t.Fatal("expected changed = true on first enable")
-		}
-		if string(next["concurrency_limit"]) != "100" {
-			t.Errorf("concurrency_limit = %s, want exact raw 100", next["concurrency_limit"])
-		}
-		if string(next["header_rules"]) != string(overrides["header_rules"]) {
-			t.Errorf("header_rules mutated: got %s", next["header_rules"])
-		}
-
-		state, err := inspectGroupFastMode(next, models)
-		if err != nil {
-			t.Fatalf("inspectGroupFastMode error: %v", err)
-		}
-		if state != fastModeStateOn {
-			t.Errorf("state = %q, want %q", state, fastModeStateOn)
-		}
-
-		var rules []map[string]json.RawMessage
-		if err := json.Unmarshal(next["parameter_overrides"], &rules); err != nil {
-			t.Fatalf("unmarshal updated rules: %v", err)
-		}
-		if len(rules) != 5 {
-			t.Fatalf("rules count = %d, want 5", len(rules))
-		}
-		// Rule 0 (unrelated model) and Rule 1 (protocol-specific) must stay intact.
-		if !strings.Contains(string(rules[0]["set"]), `"flex"`) {
-			t.Errorf("unrelated rule mutated: %s", rules[0]["set"])
-		}
-		if !strings.Contains(string(rules[1]["match"]), `"openai"`) || !strings.Contains(string(rules[1]["set"]), `"flex"`) {
-			t.Errorf("protocol-specific rule mutated: %+v", rules[1])
-		}
-		// Rule 2 should preserve max_output_tokens as integer 4096, keep reasoning, set service_tier=priority, and keep /metadata only in remove.
-		if !strings.Contains(string(rules[2]["set"]), `"max_output_tokens":4096`) || !strings.Contains(string(rules[2]["set"]), `"service_tier":"priority"`) {
-			t.Errorf("updated rule 2 set unexpected: %s", rules[2]["set"])
-		}
-		if string(rules[2]["remove"]) != `["/metadata"]` {
-			t.Errorf("updated rule 2 remove = %s, want [\"/metadata\"]", rules[2]["remove"])
-		}
-
-		// Re-applying enable must be idempotent.
-		_, changedAgain, err := applyGroupFastMode(next, models, true)
-		if err != nil {
-			t.Fatalf("second enable error: %v", err)
-		}
-		if changedAgain {
-			t.Fatal("expected changed = false on second enable")
-		}
-	})
-
-	t.Run("disable_strips_client_tier_and_preserves_other_parameters", func(t *testing.T) {
-		overrides := map[string]json.RawMessage{
-			"concurrency_limit": json.RawMessage(`64`),
-			"parameter_overrides": json.RawMessage(`[
-				{"match":{"model":"gpt-5.4"},"set":{"service_tier":"priority"}},
-				{"match":{"protocol":"openai","model":"gpt-6.2-sol"},"set":{"service_tier":"priority"}},
-				{"match":{"model":"gpt-6.2-sol"},"set":{"service_tier":"priority","reasoning":{"effort":"high"}}},
-				{"match":{"model":"gpt-6.1-terra"},"set":{"service_tier":"priority"},"remove":["/metadata"]},
-				{"match":{"model":"gpt-6-luna"},"set":{"service_tier":"priority"}}
-			]`),
-		}
-
-		next, changed, err := applyGroupFastMode(overrides, models, false)
-		if err != nil {
-			t.Fatalf("applyGroupFastMode disable error: %v", err)
-		}
-		if !changed {
-			t.Fatal("expected changed = true on disable")
-		}
-
-		state, err := inspectGroupFastMode(next, models)
-		if err != nil {
-			t.Fatalf("inspectGroupFastMode error: %v", err)
-		}
-		if state != fastModeStateOff {
-			t.Errorf("state = %q, want %q", state, fastModeStateOff)
-		}
-
-		var rules []map[string]json.RawMessage
-		if err := json.Unmarshal(next["parameter_overrides"], &rules); err != nil {
-			t.Fatalf("unmarshal disabled rules: %v", err)
-		}
-		if len(rules) != 5 {
-			t.Fatalf("rules count = %d, want 5", len(rules))
-		}
-		if !strings.Contains(string(rules[0]["set"]), `"priority"`) || !strings.Contains(string(rules[1]["set"]), `"priority"`) {
-			t.Errorf("unrelated or protocol-specific rules modified: %+v", rules[:2])
-		}
-		if strings.Contains(string(rules[2]["set"]), "service_tier") || !strings.Contains(string(rules[2]["set"]), `"reasoning"`) {
-			t.Errorf("gpt-6.2-sol rule should keep reasoning only: %s", rules[2]["set"])
-		}
-		if _, hasSet := rules[3]["set"]; hasSet || string(rules[3]["remove"]) != `["/metadata","/service_tier"]` {
-			t.Errorf("gpt-6.1-terra rule should drop empty set and keep remove: %+v", rules[3])
-		}
-
-		// Idempotent on second disable.
-		_, changedAgain, err := applyGroupFastMode(next, models, false)
-		if err != nil {
-			t.Fatalf("second disable error: %v", err)
-		}
-		if changedAgain {
-			t.Fatal("expected changed = false on second disable")
-		}
-
-		if string(next["concurrency_limit"]) != "64" {
-			t.Fatal("concurrency_limit lost")
-		}
-		for _, idx := range []int{2, 4} {
-			if string(rules[idx]["remove"]) != `["/service_tier"]` {
-				t.Errorf("missing tier removal in %s", rules[idx])
-			}
-		}
-	})
-
-	t.Run("disable_after_wildcard_preserves_other_parameters", func(t *testing.T) {
-		target := []string{"gpt-6-astra"}
-		overrides := map[string]json.RawMessage{
-			"parameter_overrides": json.RawMessage(`[
-				{"match":{"model":"gpt-6-astra"},"set":{"service_tier":"priority","temperature":0.5}},
-				{"match":{"model":"gpt-6-*"},"set":{"service_tier":"priority"}}
-			]`),
-		}
-		off, _, err := applyGroupFastMode(overrides, target, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		state, err := inspectGroupFastMode(off, target)
-		if err != nil || state != fastModeStateOff {
-			t.Fatalf("wildcard overrode disable: %s, %v", off, err)
-		}
-		rules := string(off["parameter_overrides"])
-		if !strings.Contains(rules, `"temperature":0.5`) || strings.Count(rules, `"priority"`) != 1 {
-			t.Fatalf("unexpected overrides: %s", rules)
-		}
-	})
-
-	t.Run("disable_without_existing_rule_and_reenable", func(t *testing.T) {
-		target := []string{"gpt-6-astra"}
-		off, changed, err := applyGroupFastMode(nil, target, false)
-		if err != nil || !changed || string(off["parameter_overrides"]) != `[{"match":{"model":"gpt-6-astra"},"remove":["/service_tier"]}]` {
-			t.Fatalf("disable: %s, %v", off, err)
-		}
-		on, changed, err := applyGroupFastMode(off, target, true)
-		if err != nil || !changed || string(on["parameter_overrides"]) != `[{"match":{"model":"gpt-6-astra"},"set":{"service_tier":"priority"}}]` {
-			t.Fatalf("enable: %s, %v", on, err)
-		}
-	})
-
-	t.Run("inspect_states_and_rule_precedence", func(t *testing.T) {
-		partial := map[string]json.RawMessage{
-			"parameter_overrides": json.RawMessage(`[
-				{"match":{"model":"gpt-6.1*"},"set":{"service_tier":"priority"}},
-				{"match":{"model":"gpt-6.1-terra"},"remove":["/service_tier"]},
-				{"match":{"model":"gpt-6.2-sol"},"remove":["/service_tier"],"set":{"service_tier":"priority"}}
-			]`),
-		}
-		// gpt-6-luna -> off; gpt-6.1-terra -> prefix on then removed -> off; gpt-6.2-sol -> remove then set -> on => partial.
-		state, err := inspectGroupFastMode(partial, models)
-		if err != nil {
-			t.Fatalf("inspectGroupFastMode error: %v", err)
-		}
-		if state != fastModeStatePartial {
-			t.Errorf("state = %q, want %q", state, fastModeStatePartial)
-		}
-	})
-}
 
 func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 	// Monday 14:00 in Shanghai -> 5h/9h * 18 = 10.0% safe_level_percent.
@@ -369,10 +132,10 @@ func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 		t.Fatalf("run 1 failed: %v", err)
 	}
 	mu.Lock()
-	if s1, _ := inspectGroupFastMode(overridesByGroup[1], []string{"gpt-6-luna", "gpt-6.2-sol"}); s1 != fastModeStateOn {
+	if s1, _ := fastmode.Inspect(overridesByGroup[1], []string{"gpt-6-luna", "gpt-6.2-sol"}); s1 != fastmode.On {
 		t.Errorf("group 1 fast mode = %q, want on", s1)
 	}
-	if s2, _ := inspectGroupFastMode(overridesByGroup[2], []string{"gpt-6.1-terra"}); s2 != fastModeStateOn {
+	if s2, _ := fastmode.Inspect(overridesByGroup[2], []string{"gpt-6.1-terra"}); s2 != fastmode.On {
 		t.Errorf("group 2 fast mode = %q, want on", s2)
 	}
 	if string(overridesByGroup[1]["concurrency_limit"]) != "50" {
@@ -440,7 +203,7 @@ func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 	if rules := overridesByGroup[1]["parameter_overrides"]; strings.Count(string(rules), `"/service_tier"`) != 2 {
 		t.Errorf("missing tier removal: %s", rules)
 	}
-	if s2, _ := inspectGroupFastMode(overridesByGroup[2], []string{"gpt-6.1-terra"}); s2 != fastModeStateOn {
+	if s2, _ := fastmode.Inspect(overridesByGroup[2], []string{"gpt-6.1-terra"}); s2 != fastmode.On {
 		t.Errorf("group 2 should remain on after failed PUT, got %q", s2)
 	}
 	st := adjuster.Status()
@@ -560,21 +323,21 @@ func TestDashboardFastModeStatus(t *testing.T) {
 	if resOn.Quota.Data == nil || resOn.Quota.Data.FastMode == nil {
 		t.Fatalf("expected fast_mode present, got %+v", resOn.Quota.Data)
 	}
-	if fm := resOn.Quota.Data.FastMode; fm.State != fastModeStateOn || fm.ThresholdUSD != 100 || fm.TotalSafeUSD == nil || *fm.TotalSafeUSD != 142.5 {
+	if fm := resOn.Quota.Data.FastMode; fm.State != fastmode.On || fm.ThresholdUSD != 100 || fm.TotalSafeUSD == nil || *fm.TotalSafeUSD != 142.5 {
 		t.Errorf("unexpected fast_mode on: %+v", fm)
 	}
 
 	// 2. Partial
 	mode = "partial"
 	resPartial := fetchDash()
-	if fm := resPartial.Quota.Data.FastMode; fm == nil || fm.State != fastModeStatePartial {
+	if fm := resPartial.Quota.Data.FastMode; fm == nil || fm.State != fastmode.Partial {
 		t.Errorf("unexpected fast_mode partial: %+v", fm)
 	}
 
 	// 3. Off
 	mode = "off"
 	resOff := fetchDash()
-	if fm := resOff.Quota.Data.FastMode; fm == nil || fm.State != fastModeStateOff || fm.ThresholdUSD != 100 || fm.TotalSafeUSD == nil || *fm.TotalSafeUSD != 142.5 {
+	if fm := resOff.Quota.Data.FastMode; fm == nil || fm.State != fastmode.Off || fm.ThresholdUSD != 100 || fm.TotalSafeUSD == nil || *fm.TotalSafeUSD != 142.5 {
 		t.Errorf("unexpected fast_mode off: %+v", fm)
 	}
 
@@ -584,7 +347,7 @@ func TestDashboardFastModeStatus(t *testing.T) {
 	if resErr.Quota.Data == nil || len(resErr.Quota.Data.Items) != 2 {
 		t.Errorf("quota items lost on fast_mode settings error: %+v", resErr.Quota.Data)
 	}
-	if fm := resErr.Quota.Data.FastMode; fm == nil || fm.State != fastModeStateUnknown || fm.Error == "" {
+	if fm := resErr.Quota.Data.FastMode; fm == nil || fm.State != fastmode.Unknown || fm.Error == "" {
 		t.Errorf("unexpected fast_mode error state: %+v", fm)
 	}
 
@@ -600,50 +363,11 @@ func TestDashboardFastModeStatus(t *testing.T) {
 	}
 }
 
-func fullFastModeInput(cfg fastModeConfig) fastModeInput {
+func fullFastModeInput(cfg fastmode.Config) fastModeInput {
 	return fastModeInput{Mode: &cfg.Mode, ThresholdUSD: &cfg.ThresholdUSD, ResetCreditThreshold: &cfg.ResetCreditThreshold}
 }
 
-func TestFastModeStoreAndValidation(t *testing.T) {
-	t.Run("validation", func(t *testing.T) {
-		validCases := []struct {
-			in   fastModeConfig
-			want fastModeConfig
-		}{
-			{fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 0}, fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 0}},
-			{fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 50}, fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 50}},
-			{fastModeConfig{ResetCreditThreshold: 1, Mode: "always_on", ThresholdUSD: 100}, fastModeConfig{ResetCreditThreshold: 1, Mode: "always_on", ThresholdUSD: 100}},
-			{fastModeConfig{ResetCreditThreshold: 1, Mode: "always_off", ThresholdUSD: 125.5}, fastModeConfig{ResetCreditThreshold: 1, Mode: "always_off", ThresholdUSD: 125.5}},
-			{fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 125.25}, fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 125.25}},
-			{fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD}, fastModeConfig{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD}},
-		}
-		for _, tc := range validCases {
-			got, err := validateFastModeConfig(tc.in)
-			if err != nil {
-				t.Fatalf("validateFastModeConfig(%+v) failed: %v", tc.in, err)
-			}
-			if got != tc.want {
-				t.Errorf("validateFastModeConfig(%+v) = %+v, want %+v", tc.in, got, tc.want)
-			}
-		}
-
-		invalidCases := []fastModeConfig{
-			{ResetCreditThreshold: 1, Mode: "", ThresholdUSD: 100},
-			{ResetCreditThreshold: 1, Mode: "manual", ThresholdUSD: 100},
-			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: -0.01},
-			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: -10},
-			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: math.NaN()},
-			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: math.Inf(1)},
-			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: 10.123},
-			{ResetCreditThreshold: 1, Mode: "auto", ThresholdUSD: maxFastModeThresholdUSD + 1},
-		}
-		for _, tc := range invalidCases {
-			if _, err := validateFastModeConfig(tc); err == nil {
-				t.Errorf("validateFastModeConfig(%+v) succeeded, want error", tc)
-			}
-		}
-	})
-
+func TestFastModeStore(t *testing.T) {
 	t.Run("atomic_persistence_and_startup_validation", func(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "nested", "fast-mode.json")
 
@@ -651,11 +375,11 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("openStores missing file failed: %v", err)
 		}
-		if got := store.fastMode.Get(); got != defaultFastModeConfig() {
-			t.Fatalf("default store = %+v, want %+v", got, defaultFastModeConfig())
+		if got := store.fastMode.Get(); got != fastmode.DefaultConfig() {
+			t.Fatalf("default store = %+v, want %+v", got, fastmode.DefaultConfig())
 		}
 
-		want := fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 175.5}
+		want := fastmode.Config{ResetCreditThreshold: 1, Mode: fastmode.AlwaysOn, ThresholdUSD: 175.5}
 		if _, err := store.fastMode.Apply(fullFastModeInput(want)); err != nil {
 			t.Fatalf("store.Save failed: %v", err)
 		}
@@ -700,9 +424,9 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 		}
 		failingStore, err := openStores(config{fastModeConfigFile: filepath.Join(blocker, "fast-mode.json")})
 		if err == nil {
-			if _, err := failingStore.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOff, ThresholdUSD: 25})); err == nil {
+			if _, err := failingStore.fastMode.Apply(fullFastModeInput(fastmode.Config{ResetCreditThreshold: 1, Mode: fastmode.AlwaysOff, ThresholdUSD: 25})); err == nil {
 				t.Error("expected disk Save failure when parent path is a file")
-			} else if failingStore.fastMode.Get() != defaultFastModeConfig() {
+			} else if failingStore.fastMode.Get() != fastmode.DefaultConfig() {
 				t.Errorf("in-memory config mutated after failed Save: %+v", failingStore.fastMode.Get())
 			}
 		}
@@ -782,11 +506,11 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 		t.Helper()
 		mu.Lock()
 		defer mu.Unlock()
-		got, err := inspectGroupFastMode(overrides, []string{"gpt-6-luna", "gpt-6.2-sol"})
+		got, err := fastmode.Inspect(overrides, []string{"gpt-6-luna", "gpt-6.2-sol"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want == fastModeStateOff && strings.Count(string(overrides["parameter_overrides"]), `"/service_tier"`) != 2 {
+		if want == fastmode.Off && strings.Count(string(overrides["parameter_overrides"]), `"/service_tier"`) != 2 {
 			t.Fatalf("missing tier removal: %s", overrides)
 		}
 		if got != want {
@@ -799,13 +523,13 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	usageErr = true
 	utilization = 0
 	mu.Unlock()
-	if _, err := store.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 100})); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(fastmode.Config{ResetCreditThreshold: 1, Mode: fastmode.AlwaysOn, ThresholdUSD: 100})); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatalf("always_on RunOnce failed: %v", err)
 	}
-	checkState(fastModeStateOn)
+	checkState(fastmode.On)
 
 	// Re-aligns if upstream drifted to off manually.
 	mu.Lock()
@@ -814,7 +538,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatalf("always_on drift repair failed: %v", err)
 	}
-	checkState(fastModeStateOn)
+	checkState(fastmode.On)
 
 	// 2. always_off forces off even when quota is $500 or uncomputable.
 	mu.Lock()
@@ -822,25 +546,25 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	utilization = 0.05
 	costNano = "500000000000"
 	mu.Unlock()
-	if _, err := store.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOff, ThresholdUSD: 100})); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(fastmode.Config{ResetCreditThreshold: 1, Mode: fastmode.AlwaysOff, ThresholdUSD: 100})); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatalf("always_off RunOnce failed: %v", err)
 	}
-	checkState(fastModeStateOff)
+	checkState(fastmode.Off)
 
 	// 3. auto with custom threshold ($150.25): == 150.25 keeps off, > 150.25 turns on, == 150.25 keeps on, < 150.25 turns off.
 	mu.Lock()
 	costNano = "150250000000" // exact $150.25
 	mu.Unlock()
-	if _, err := store.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAuto, ThresholdUSD: 150.25})); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(fastmode.Config{ResetCreditThreshold: 1, Mode: fastmode.Auto, ThresholdUSD: 150.25})); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	checkState(fastModeStateOff)
+	checkState(fastmode.Off)
 
 	mu.Lock()
 	costNano = "150260000000" // $150.26 > $150.25
@@ -848,7 +572,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	checkState(fastModeStateOn)
+	checkState(fastmode.On)
 
 	mu.Lock()
 	costNano = "150250000000" // exact $150.25 keeps on
@@ -856,7 +580,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	checkState(fastModeStateOn)
+	checkState(fastmode.On)
 
 	mu.Lock()
 	costNano = "150240000000" // $150.24 < $150.25 turns off
@@ -864,25 +588,25 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	checkState(fastModeStateOff)
+	checkState(fastmode.Off)
 
 	// auto with $0 threshold turns on whenever safeUSD > $0.
-	if _, err := store.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAuto, ThresholdUSD: 0})); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(fastmode.Config{ResetCreditThreshold: 1, Mode: fastmode.Auto, ThresholdUSD: 0})); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	checkState(fastModeStateOn)
+	checkState(fastmode.On)
 
-	cfg := defaultFastModeConfig()
-	cfg.Mode = fastModePolicyResetCredits
+	cfg := fastmode.DefaultConfig()
+	cfg.Mode = fastmode.ResetCredits
 	if _, err := store.fastMode.Apply(fullFastModeInput(cfg)); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ credits, want string }{
-		{"null", fastModeStateOn}, {"0", fastModeStateOff}, {"null", fastModeStateOff},
-		{"1", fastModeStateOn}, {"2", fastModeStateOn},
+		{"null", fastmode.On}, {"0", fastmode.Off}, {"null", fastmode.Off},
+		{"1", fastmode.On}, {"2", fastmode.On},
 	} {
 		mu.Lock()
 		credits = tc.credits
@@ -1063,14 +787,14 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		// 1. Auto with threshold $150 -> safe quota is $120 < $150 -> Fast mode stays off.
 		code, resp := putFastMode(`{"mode":"auto","threshold_usd":150}`)
 		if code != http.StatusOK || resp.SyncError != "" || resp.FastMode == nil ||
-			resp.FastMode.Mode != fastModePolicyAuto || resp.FastMode.State != fastModeStateOff ||
+			resp.FastMode.Mode != fastmode.Auto || resp.FastMode.State != fastmode.Off ||
 			resp.FastMode.ThresholdUSD != 150 || !resp.FastMode.Writable {
 			t.Fatalf("auto($150) unexpected response: code=%d resp=%+v", code, resp)
 		}
 
 		code, resp = putFastMode(`{"mode":"reset_credits","reset_credit_threshold":3}`)
 		if code != http.StatusOK || resp.FastMode == nil || resp.FastMode.TotalResetCredits == nil ||
-			*resp.FastMode.TotalResetCredits != 2 || resp.FastMode.State != fastModeStateOff ||
+			*resp.FastMode.TotalResetCredits != 2 || resp.FastMode.State != fastmode.Off ||
 			resp.FastMode.ResetCreditThreshold != 3 || resp.FastMode.ThresholdUSD != 150 {
 			t.Fatalf("reset credits: code=%d resp=%+v", code, resp)
 		}
@@ -1080,7 +804,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		usageBefore := usageCalls.Load()
 		code, resp = putFastMode(`{"mode":"always_on"}`)
 		if code != http.StatusOK || resp.SyncError != "" || resp.FastMode == nil ||
-			resp.FastMode.Mode != fastModePolicyAlwaysOn || resp.FastMode.State != fastModeStateOn ||
+			resp.FastMode.Mode != fastmode.AlwaysOn || resp.FastMode.State != fastmode.On ||
 			resp.FastMode.ThresholdUSD != 150 {
 			t.Fatalf("always_on unexpected response: code=%d resp=%+v", code, resp)
 		}
@@ -1093,7 +817,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reload store failed: %v", err)
 		}
-		if got := reloaded.fastMode.Get(); got != (fastModeConfig{ResetCreditThreshold: 3, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 150}) {
+		if got := reloaded.fastMode.Get(); got != (fastmode.Config{ResetCreditThreshold: 3, Mode: fastmode.AlwaysOn, ThresholdUSD: 150}) {
 			t.Fatalf("persisted config = %+v, want always_on/$150", got)
 		}
 
@@ -1105,7 +829,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		if code != http.StatusOK || resp.SyncError == "" {
 			t.Fatalf("expected 200 with sync_error on upstream failure, got code=%d resp=%+v", code, resp)
 		}
-		if reloaded2, err := openStores(config{fastModeConfigFile: cfgPath}); err != nil || reloaded2.fastMode.Get().Mode != fastModePolicyAlwaysOff {
+		if reloaded2, err := openStores(config{fastModeConfigFile: cfgPath}); err != nil || reloaded2.fastMode.Get().Mode != fastmode.AlwaysOff {
 			t.Fatalf("expected always_off persisted despite sync failure, err=%v got=%+v", err, reloaded2)
 		}
 
@@ -1120,7 +844,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		if dash.WeightAdjust == nil || dash.WeightAdjust.FastModeError == "" {
 			t.Fatalf("expected weight_adjust.fast_mode_error populated, got %+v", dash.WeightAdjust)
 		}
-		if dash.Quota.Data == nil || dash.Quota.Data.FastMode == nil || dash.Quota.Data.FastMode.Mode != fastModePolicyAlwaysOff || !dash.Quota.Data.FastMode.Writable {
+		if dash.Quota.Data == nil || dash.Quota.Data.FastMode == nil || dash.Quota.Data.FastMode.Mode != fastmode.AlwaysOff || !dash.Quota.Data.FastMode.Writable {
 			t.Fatalf("unexpected dashboard fast_mode after failed sync: %+v", dash.Quota.Data)
 		}
 	})

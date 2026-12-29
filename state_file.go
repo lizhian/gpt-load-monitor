@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"gpt-load-monitor/internal/fastmode"
 )
 
 type monitorState struct {
-	FastMode          *fastModeConfig       `json:"fast_mode,omitempty"`
+	FastMode          *fastmode.Config      `json:"fast_mode,omitempty"`
 	ResetCreditPolicy *resetCreditPolicy    `json:"reset_credit_policy,omitempty"`
 	ModelDetect       *modelDetectPersisted `json:"model_detect,omitempty"`
 }
@@ -72,8 +74,8 @@ func openStores(cfg config) (policyStores, error) {
 		return policyStores{}, err
 	}
 	doc := &configDocument{path: cfg.configFile}
-	fast, saveFast, err := bindSection(doc, cfg.fastModeConfigFile, input.FastMode, defaultFastModeConfig(),
-		func(d *monitorState, v fastModeConfig) { d.FastMode = &v })
+	fast, saveFast, err := bindSection(doc, cfg.fastModeConfigFile, input.FastMode, fastmode.DefaultConfig(),
+		func(d *monitorState, v fastmode.Config) { d.FastMode = &v })
 	if err != nil {
 		return policyStores{}, fmt.Errorf("fast_mode: %w", err)
 	}
