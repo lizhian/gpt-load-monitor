@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/subscription"
 )
 
@@ -215,5 +216,29 @@ func TestInvalidPolicyRequestsHaveNoSideEffects(t *testing.T) {
 	}
 	if writes != 0 || status.NextRunAt != a.modelDetect.Status().NextRunAt || a.resetCredits.Status().Mode != "manual" {
 		t.Fatalf("invalid requests attempted %d writes or changed state", writes)
+	}
+}
+
+func TestEmptyDetectionPatchKeepsCurrentSchedule(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, period.Beijing)
+	a := testApp(t, config{autoWeightEnabled: true, password: "viewer"}, func() time.Time { return now })
+	saved, err := a.modelDetect.SaveConfig(modelDetectConfigInput{Enabled: ptr(true), ModelID: ptr("alias")})
+	if err != nil || saved.NextRunAt == 0 {
+		t.Fatalf("could not schedule: %v", err)
+	}
+	writes := 0
+	a.modelDetect.store.persist = func(modelDetectPersisted) error { writes++; return nil }
+	h := a.handler(t.Context())
+	cookie := loginCookie(t, h, "viewer")
+	now = now.Add(29 * time.Minute)
+	for _, patch := range []string{`{}`, `{"enabled":null,"model_id":null,"protocol":null,"interval_minutes":null}`} {
+		r := httptest.NewRequest(http.MethodPut, "/api/model-detect/config", strings.NewReader(patch))
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var body modelDetectResponse
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.ModelDetect.Config != saved.Config || body.ModelDetect.NextRunAt != saved.NextRunAt || writes != 0 {
+			t.Errorf("empty patch affected the next run: status=%d writes=%d next=%d want=%d", w.Code, writes, body.ModelDetect.NextRunAt, saved.NextRunAt)
+		}
 	}
 }

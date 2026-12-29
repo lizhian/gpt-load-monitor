@@ -686,3 +686,53 @@ func TestDetectStartupRequiresExplicitDisabledStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestManualDetectionHTTPAdmission(t *testing.T) {
+	srv := newFakeAccessKeyUpstream().server(t)
+	a := testApp(t, config{autoWeightEnabled: true, password: "viewer", baseURL: srv.URL, modelDetectEndpointURL: srv.URL}, time.Now)
+	started, release := make(chan struct{}), make(chan struct{})
+	a.modelDetect.useProbe(func(ctx context.Context, req detection.Request) (detection.Result, string, error) {
+		close(started)
+		select {
+		case <-release:
+			return scoredResult(req.Model, "test", .9), "test", nil
+		case <-ctx.Done():
+			return detection.Result{}, "", ctx.Err()
+		}
+	})
+	defer a.modelDetect.Wait()
+	defer close(release)
+	h := a.handler(t.Context())
+	cookie := loginCookie(t, h, "viewer")
+	run := func(handler http.Handler, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/api/model-detect/run", nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		var reply struct {
+			Error       string             `json:"error"`
+			ModelDetect *modelDetectStatus `json:"model_detect"`
+		}
+		if w.Code != want || json.Unmarshal(w.Body.Bytes(), &reply) != nil {
+			t.Fatalf("admission status=%d want=%d", w.Code, want)
+		}
+		if want == http.StatusAccepted {
+			if reply.ModelDetect == nil || !reply.ModelDetect.Running {
+				t.Fatal("accepted job missing from status")
+			}
+		} else if reply.Error == "" || reply.ModelDetect != nil {
+			t.Error("missing error or unexpected status in rejected request")
+		}
+	}
+	run(h, http.StatusBadRequest)
+	if _, err := a.modelDetect.SaveConfig(modelDetectConfigInput{ModelID: ptr("test")}); err != nil {
+		t.Fatal(err)
+	}
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	run(a.handler(stopped), http.StatusInternalServerError)
+	run(h, http.StatusAccepted)
+	<-started
+	run(h, http.StatusConflict)
+}

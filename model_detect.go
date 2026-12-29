@@ -138,6 +138,11 @@ func (r *modelDetectRunner) reschedule(cfg detection.Config, saved bool) {
 func (r *modelDetectRunner) SaveConfig(input modelDetectConfigInput) (modelDetectStatus, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// An empty partial update acknowledges the current settings without
+	// moving the first scheduled probe or writing a file.
+	if input == (modelDetectConfigInput{}) {
+		return r.statusLocked(), nil
+	}
 	cfg, err := r.store.SaveConfig(input)
 	if err != nil {
 		return modelDetectStatus{}, err
