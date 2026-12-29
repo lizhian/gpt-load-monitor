@@ -163,10 +163,10 @@ func (window *Window) applyUsage(results []*usage.Summary) {
 		return
 	}
 	estimated := totalUSD / *utilization
-	if math.IsInf(estimated, 0) || estimated > math.MaxFloat64/100 {
+	window.EstimateUSD = roundedUSD(estimated)
+	if window.EstimateUSD == nil {
 		return
 	}
-	window.EstimateUSD = roundedUSD(estimated)
 	difference := (*window.SafeLevel/100 - *utilization) * estimated
 	if difference >= 0 {
 		window.SafeUSD = roundedUSD(difference)
@@ -208,5 +208,8 @@ func quotaSafeLevel(start, reset, now time.Time, weekly bool) float64 {
 
 func roundedUSD(value float64) *float64 {
 	amount := math.Round(value*100) / 100
+	if math.IsInf(amount, 0) || math.IsNaN(amount) {
+		return nil
+	}
 	return &amount
 }

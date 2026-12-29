@@ -142,7 +142,13 @@ func planGroup(group []weightCandidate) []WeightUpdate {
 		}
 		weight := minAutoWeight
 		if score > 0 {
-			weight = max(minPositive, int(math.Round(score*maxAutoWeight/best)))
+			// Preserve the existing rounding at half steps. Divide first
+			// only when the multiplication exceeds the float range.
+			scaled := score * maxAutoWeight / best
+			if math.IsInf(scaled, 1) {
+				scaled = score / best * maxAutoWeight
+			}
+			weight = max(minPositive, int(math.Round(scaled)))
 		}
 		if c.CurrentWeight == nil || *c.CurrentWeight != weight {
 			updates = append(updates, WeightUpdate{GroupID: c.GroupID, CredentialID: c.CredentialID, Target: weight})

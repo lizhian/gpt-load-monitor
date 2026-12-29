@@ -56,6 +56,8 @@ type Totals struct {
 func (s Snapshot) Totals(groupIDs map[int64]bool) Totals {
 	var totals Totals
 	var total float64
+	var credits int64
+	var haveCredits, overflow bool
 	safeComplete, matched := true, false
 	for _, account := range s.Items {
 		if !slices.ContainsFunc(account.members, func(m membership) bool { return groupIDs[m.GroupID] }) {
@@ -70,11 +72,16 @@ func (s Snapshot) Totals(groupIDs map[int64]bool) Totals {
 			continue
 		}
 		if count := obs.Snapshot.ResetCreditsAvailable; count != nil && *count >= 0 {
-			if totals.TotalResetCredits == nil {
-				totals.TotalResetCredits = new(int64)
+			haveCredits = true
+			if *count > math.MaxInt64-credits {
+				overflow = true
+				continue
 			}
-			*totals.TotalResetCredits += *count
+			credits += *count
 		}
+	}
+	if haveCredits && !overflow {
+		totals.TotalResetCredits = &credits
 	}
 	if safeComplete && matched {
 		totals.TotalSafeUSD = roundedUSD(total)

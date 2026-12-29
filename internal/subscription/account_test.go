@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 )
@@ -91,5 +92,58 @@ func TestFastModeResetCredits(t *testing.T) {
 	snap.Items[0].Credential.Observation = nil
 	if snap.Totals(targets).TotalResetCredits != nil {
 		t.Fatal("missing counts must remain unknown")
+	}
+}
+
+func TestAggregateOverflowsStayUnknownWithoutHidingOtherTotals(t *testing.T) {
+	account := func(count int64, safe float64) Account {
+		return Account{members: []membership{{GroupID: 1}}, Credential: DisplayCredential{
+			Observation: &Observation{Snapshot: &ObservedQuota{
+				ResetCreditsAvailable: &count, Windows: []Window{{WindowReading: WindowReading{Unit: "percent", Seconds: WeekSeconds}, SafeUSD: &safe}},
+			}},
+		}}
+	}
+	totals := func(items ...Account) Totals { return (Snapshot{Items: items}).Totals(map[int64]bool{1: true}) }
+	if v := totals(account(math.MaxInt64-1, 1), account(1, 1)); v.TotalResetCredits == nil || *v.TotalResetCredits != math.MaxInt64 {
+		t.Errorf("maximum representable count lost: %+v", v)
+	}
+	if v := totals(account(math.MaxInt64, 1), account(1, 1), account(2, 1)); v.TotalResetCredits != nil || v.TotalSafeUSD == nil || *v.TotalSafeUSD != 3 {
+		t.Errorf("wrapped or partial count published: %+v", v)
+	}
+	v := totals(account(1, 1e306), account(1, 1e306))
+	if _, err := json.Marshal(v); err != nil || v.TotalSafeUSD != nil || v.TotalResetCredits == nil || *v.TotalResetCredits != 2 {
+		t.Errorf("unsafe total breaks dashboard JSON: %+v %v", v, err)
+	}
+}
+
+func TestBalanceWeightScaling(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		highest, other float64
+		want           int
+	}{
+		{"large balances", 1e306, 5e305, 50},
+		// Dividing 29 by 200 before multiplying by 100 rounds down to
+		// 14.499999999999998 instead of the exact half step.
+		{"half step", 2, .29, 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var items []Account
+			for i, estimate := range []float64{tc.highest, tc.other} {
+				window := Window{
+					WindowReading: WindowReading{Unit: "percent", Seconds: WeekSeconds},
+					SafeUSD:       new(float64), UsedUSD: new(float64), EstimateUSD: &estimate,
+				}
+				obs := &Observation{Snapshot: &ObservedQuota{Windows: []Window{window}}}
+				items = append(items, Account{
+					members:    []membership{{GroupID: 1, CredentialID: int64(i + 1)}},
+					Credential: DisplayCredential{Observation: obs},
+				})
+			}
+			got := (Snapshot{Items: items}).WeightUpdates(time.Unix(0, 0))
+			if len(got) != 2 || got[0].Target != 100 || got[1].Target != tc.want {
+				t.Errorf("weights=%+v, want 100 and %d", got, tc.want)
+			}
+		})
 	}
 }
