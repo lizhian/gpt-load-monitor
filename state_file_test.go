@@ -594,6 +594,7 @@ func TestMissingPathCannotBecomeAnAliasOnFirstWrite(t *testing.T) {
 }
 
 func TestStorageNamesRespectUnicodeEquivalence(t *testing.T) {
+	marks := strings.Repeat("\u0300", 30)
 	for _, pair := range [][2]string{
 		{"café", "cafe\u0301"},
 		{"j\u030c", "J\u030c"}, // only the lowercase form composes in NFC
@@ -602,6 +603,10 @@ func TestStorageNamesRespectUnicodeEquivalence(t *testing.T) {
 		{"İ", "i\u0307"},
 		{"ﬃ", "ffi"},
 		{"①", "1"},
+		{"\u13a0", "\uab70"}, // Cherokee upper and lower case
+		{"\u13a0ß", "\uab70ss"},
+		{"x" + marks + "\u0328", "x\u0328" + marks},
+		{"x" + marks + "\u0300", "x" + marks + "\u034f\u0300"},
 	} {
 		a, b := pair[0], pair[1]
 		t.Run(a, func(t *testing.T) {
