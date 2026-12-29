@@ -1,5 +1,7 @@
 import { toFiniteNum } from "./format.js";
 
+/** @typedef {{key: string, label: string} & ({hours: number, daysAgo?: undefined} | {daysAgo: number, hours?: undefined})} Preset */
+
 const DISPLAY_TIMEZONE = "Asia/Shanghai";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -24,6 +26,7 @@ const BEIJING_PARTS_FORMATTER = (function () {
   return null;
 })();
 
+/** @param {unknown} ms */
 function getBeijingParts(ms) {
   const n = toFiniteNum(ms);
   if (n === null) return null;
@@ -32,6 +35,7 @@ function getBeijingParts(ms) {
   if (BEIJING_PARTS_FORMATTER) {
     try {
       const parts = BEIJING_PARTS_FORMATTER.formatToParts(d);
+      /** @type {Record<string, string>} */
       const map = {};
       for (const p of parts) {
         if (p.type !== "literal") map[p.type] = p.value;
@@ -61,10 +65,12 @@ function getBeijingParts(ms) {
   };
 }
 
+/** @param {number} n */
 function pad2(n) {
   return n < 10 ? "0" + n : String(n);
 }
 
+/** @param {unknown} ms */
 export function formatLocalDateTime(ms) {
   const n = toFiniteNum(ms);
   if (n === null || n <= 0) return "—";
@@ -73,6 +79,7 @@ export function formatLocalDateTime(ms) {
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
 }
 
+/** @param {unknown} ms */
 export function formatLocalShortTime(ms) {
   const n = toFiniteNum(ms);
   if (n === null || n <= 0) return "—";
@@ -98,10 +105,12 @@ const units = [
   { name: "分钟", ms: 60000, pattern: /^(?:minute|minutely|(\d+)\s*(?:m|min|mins|minute|minutes))$/i },
 ];
 
+/** @param {string} count @param {string} name */
 function intervalLabel(count, name) {
   return count === "1" ? `按${name}` : `每 ${count} ${name}`;
 }
 
+/** @param {string | undefined} granularity */
 export function formatGranularityLabel(granularity) {
   const raw = String(granularity ?? "").trim();
   for (const unit of units) {
@@ -111,22 +120,26 @@ export function formatGranularityLabel(granularity) {
   return raw;
 }
 
+/** @param {number | null} widthMs */
 export function formatBucketWidthLabel(widthMs) {
   const width = Math.round(toFiniteNum(widthMs) ?? 0);
   const unit = units.find(({ ms }) => width >= ms && width % ms === 0);
   return unit ? intervalLabel(String(width / unit.ms), unit.name) : "";
 }
 
+/** @param {Preset} range */
 export function needsDateOnAxis(range, spanMs = 0) {
-  return range.hours > 36 || spanMs > 36 * 3600 * 1000;
+  return (range.hours !== undefined && range.hours > 36) || spanMs > 36 * 3600 * 1000;
 }
 
+/** @param {Preset} range @param {string | undefined} granularity */
 export function isDayGranularity(range, granularity) {
   const raw = String(granularity ?? "").trim();
   const unit = units.find(({ pattern }) => pattern.test(raw));
   return unit ? unit.ms === DAY_MS : needsDateOnAxis(range);
 }
 
+/** @param {number} ms @param {Preset} range @param {boolean} isDay */
 export function formatBucketAxisLabel(ms, range, isDay, spanMs = 0) {
   const p = getBeijingParts(ms);
   if (!p) return "";
@@ -137,6 +150,12 @@ export function formatBucketAxisLabel(ms, range, isDay, spanMs = 0) {
   return `${p.hour}:${p.minute}`;
 }
 
+/**
+ * @param {number} startMs
+ * @param {number | null} endMs
+ * @param {Preset} range
+ * @param {string | undefined} granularity
+ */
 export function formatBucketSpan(startMs, endMs, range, granularity) {
   const s = toFiniteNum(startMs);
   const e = toFiniteNum(endMs);
@@ -174,6 +193,7 @@ export function formatBucketSpan(startMs, endMs, range, granularity) {
   return startStr;
 }
 
+/** @param {unknown} seconds */
 export function formatDurationSeconds(seconds) {
   const s = toFiniteNum(seconds);
   if (s === null || s < 0) return "—";
@@ -194,6 +214,7 @@ export function formatDurationSeconds(seconds) {
   return `${secs} 秒`;
 }
 
+/** @param {unknown} seconds */
 export function formatWindowDuration(seconds) {
   const s = toFiniteNum(seconds);
   if (s === null || s <= 0) return "";
@@ -204,6 +225,7 @@ export function formatWindowDuration(seconds) {
   return `${total} 秒`;
 }
 
+/** @param {unknown} resetAtMs @param {number} nowMs */
 export function formatResetCountdown(resetAtMs, nowMs) {
   const target = toFiniteNum(resetAtMs);
   if (target === null || target <= 0) return "重置时间未知";
@@ -229,6 +251,7 @@ export function formatResetCountdown(resetAtMs, nowMs) {
   return `${remaining}后重置（${formatLocalShortTime(target)}）`;
 }
 
+/** @param {Preset} range */
 export function calendarUsageStart(range, nowMs = Date.now()) {
   if (range.daysAgo === undefined) return null;
   const midnight = Math.floor((nowMs + BEIJING_OFFSET_MS) / DAY_MS) * DAY_MS - BEIJING_OFFSET_MS;

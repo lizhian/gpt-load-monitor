@@ -1,6 +1,7 @@
+/** @param {string} locale @param {Intl.NumberFormatOptions} [options] */
 function numberFormatter(locale, options) {
   if (typeof Intl === "undefined" || !Intl.NumberFormat) {
-    return value => value.toLocaleString(locale, options);
+    return (/** @type {number} */ value) => value.toLocaleString(locale, options);
   }
   return new Intl.NumberFormat(locale, options).format;
 }
@@ -10,6 +11,7 @@ const formatAverage = numberFormatter("zh-CN", { maximumFractionDigits: 1 });
 const formatQuantity = numberFormatter("zh-CN", { maximumFractionDigits: 2 });
 const formatMoney = numberFormatter("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** @param {unknown} v */
 export function toFiniteNum(v) {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string" && v.trim() !== "") {
@@ -19,6 +21,7 @@ export function toFiniteNum(v) {
   return null;
 }
 
+/** @param {unknown} v @param {string | null} [fallback] */
 export function formatInt(v, fallback) {
   const n = toFiniteNum(v);
   if (n === null) return fallback !== undefined ? fallback : "—";
@@ -26,6 +29,7 @@ export function formatInt(v, fallback) {
   return formatCount(rounded || 0);
 }
 
+/** @param {unknown} v @param {string} [fallback] */
 export function formatCompactInt(v, fallback) {
   const n = toFiniteNum(v);
   if (n === null) return fallback !== undefined ? fallback : "—";
@@ -37,6 +41,7 @@ export function formatCompactInt(v, fallback) {
   return formatCount(Math.round(n));
 }
 
+/** @param {unknown} value */
 export function formatAccessKeyTokens(value) {
   const tokens = toFiniteNum(value);
   if (tokens === null) return "暂无";
@@ -47,6 +52,7 @@ export function formatAccessKeyTokens(value) {
   return formatInt(tokens);
 }
 
+/** @param {unknown} v */
 export function formatTokensPerRequest(v) {
   const n = toFiniteNum(v);
   if (n === null) return "暂无";
@@ -57,6 +63,7 @@ export function formatTokensPerRequest(v) {
   return formatAverage(n);
 }
 
+/** @param {unknown} ratio @param {string} [fallback] */
 export function formatPercent(ratio, fallback) {
   const n = toFiniteNum(ratio);
   if (n === null) return fallback !== undefined ? fallback : "—";
@@ -66,6 +73,7 @@ export function formatPercent(ratio, fallback) {
   return pct.toFixed(1) + "%";
 }
 
+/** @param {unknown} percentValue */
 export function formatSafeLevelPercent(percentValue) {
   const n = toFiniteNum(percentValue);
   if (n === null) return "暂无";
@@ -73,6 +81,7 @@ export function formatSafeLevelPercent(percentValue) {
   return normalized.toFixed(1) + "%";
 }
 
+/** @param {unknown} raw */
 export function parseNanoUsd(raw) {
   if (raw === null || raw === undefined || raw === "") return null;
   if (typeof raw === "number") {
@@ -96,6 +105,7 @@ export function parseNanoUsd(raw) {
   return Number.isFinite(n) ? n / 1e9 : null;
 }
 
+/** @param {unknown} amount */
 export function formatAmount(amount, fallback = "—", symbol = "$") {
   const n = toFiniteNum(amount);
   if (n === null) return fallback;
@@ -107,6 +117,7 @@ export function formatAmount(amount, fallback = "—", symbol = "$") {
   return sign + symbol + formatMoney(abs);
 }
 
+/** @param {unknown} usd */
 export function formatUsdFixed2(usd) {
   const n = toFiniteNum(usd);
   if (n === null) return "暂无";
@@ -117,10 +128,12 @@ export function formatUsdFixed2(usd) {
   return sign + "$" + formatMoney(abs);
 }
 
+/** @param {unknown} raw @param {string} [fallback] */
 export function formatUsdFromNano(raw, fallback) {
   return formatAmount(parseNanoUsd(raw), fallback);
 }
 
+/** @param {unknown} value @param {string} unit */
 export function formatRawUnitValue(value, unit) {
   const n = toFiniteNum(value);
   if (n === null) return null;

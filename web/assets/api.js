@@ -9,6 +9,7 @@
  * @returns {Promise<T>}
  */
 async function request(path, failure, { method = "GET", input, signal, priority, field } = {}) {
+  /** @type {Record<string, string>} */
   const headers = { Accept: "application/json" };
   /** @type {RequestInit} */
   const options = { method, credentials: "same-origin", headers, signal, priority };

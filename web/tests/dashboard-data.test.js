@@ -205,3 +205,24 @@ test("a transport failure keeps the previous snapshot and subsequent refresh rec
   assert.equal(app.health.data.version, 3);
   assert.equal(app.globalError, null);
 });
+
+test("a late response without optional task status preserves the current weight adjustment report", async t => {
+  const queue = requests(t);
+  const app = new DashboardData();
+  const first = app.refresh(dayRange);
+  const initial = snapshot(1);
+  initial.weight_adjust.enabled = true;
+  queue.shift().send(initial);
+  await first;
+  const stale = app.refresh(dayRange);
+  const old = queue.shift();
+  const save = app.saveFastMode({ mode: "always_on" });
+  queue.shift().send({ fast_mode: { mode: "always_on" } });
+  await save;
+  const partial = snapshot(2);
+  delete partial.weight_adjust;
+  old.send(partial);
+  await stale;
+  assert.deepEqual(app.weightAdjust, { enabled: true, last_run_at_ms: 1, fast_mode_error: "" });
+  assert.equal(app.health.data.version, 2);
+});
