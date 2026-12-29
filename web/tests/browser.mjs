@@ -46,6 +46,11 @@ test("read-only actions, status hints and embedded label references survive narr
   for (const id of ["fast-mode-apply-btn", "reset-credit-apply-btn", "model-detect-run-btn", "model-detect-save-btn"]) {
     assert.ok(await page.locator("#" + id).isDisabled());
   }
+  assert.ok(await page.locator("#model-detect-enabled-toggle").isChecked());
+  assert.equal(await page.locator("#model-detect-status-badge").innerText(), "已暂停");
+  assert.match(await page.locator("#model-detect-latest-schedule").innerText(), /只读.*暂停/);
+  assert.match(await page.locator("#model-detect-endpoint-info").innerText(), /状态未知/);
+  assert.equal(await page.locator("#model-detect-latest-prediction").innerText(), "Previous");
   for (const width of [320, 360, 390, 740, 1440]) {
     await page.setViewportSize({ width, height: 860 });
     await page.emulateMedia({ forcedColors: width === 360 ? "active" : "none" });

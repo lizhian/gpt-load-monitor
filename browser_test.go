@@ -30,6 +30,9 @@ func TestBrowser(t *testing.T) {
 			password: "viewer", sessionKey: strings.Repeat("s", 32), autoWeightEnabled: writable,
 			monthlyPrices: map[string]float64{"plus": 20},
 		}
+		if !writable {
+			cfg.modelDetectConfigFile = savedDetectionFile(t)
+		}
 		a := testApp(t, cfg, func() time.Time { return now })
 		a.modelDetect.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
 			return scoredResult(req.Model, "Synthetic", .9), "test-bank", nil

@@ -42,11 +42,29 @@ func startService(t *testing.T, a *app) (string, func()) {
 	return "http://" + listener.Addr().String(), stop
 }
 
+func savedDetectionFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "detection.json")
+	cfg := detection.DefaultConfig()
+	cfg.Enabled = true
+	cfg.ModelID = "previous"
+	if err := writeJSONAtomically(path, modelDetectPersisted{
+		Config: cfg, AccessKeyID: 7,
+		History: detection.History{{
+			ModelID: cfg.ModelID, Trigger: "manual", Protocol: "responses", Result: scoredResult("previous", "Previous", .9),
+			FinishedAt: time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC).UnixMilli(),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestServiceReadOnlyShutdown(t *testing.T) {
 	var calls atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
 	defer up.Close()
-	a := testApp(t, config{baseURL: up.URL, autoWeightInterval: time.Hour}, time.Now)
+	a := testApp(t, config{baseURL: up.URL, autoWeightInterval: time.Hour, modelDetectConfigFile: savedDetectionFile(t)}, time.Now)
 	url, stop := startService(t, a)
 	client := &http.Client{Timeout: 2 * time.Second}
 	res, err := client.Get(url + "/healthz")
@@ -58,6 +76,11 @@ func TestServiceReadOnlyShutdown(t *testing.T) {
 		t.Fatalf("health: %s", res.Status)
 	}
 	stop()
+	status := a.modelDetect.Status()
+	if !status.Config.Enabled || status.Writable || status.Running || status.NextRunAt != 0 ||
+		status.AccessKeyID != 7 || status.AccessKeyStatus != "unknown" || status.Latest == nil {
+		t.Errorf("stored settings are not live status: %+v", status)
+	}
 	if calls.Load() != 0 {
 		t.Fatalf("%d upstream calls in read-only mode", calls.Load())
 	}

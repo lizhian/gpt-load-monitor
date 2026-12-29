@@ -28,12 +28,10 @@ type detectionKey struct {
 }
 
 func newDetectionKey(up *gptload.Client, store *modelDetectStore) *detectionKey {
-	state := "uncreated"
-	if store.AccessKeyID() > 0 {
-		state = "disabled"
-	}
+	// Only the upstream check can establish whether a managed key exists
+	// and is disabled. In read-only mode that check is never performed.
 	return &detectionKey{
-		upstream: up, store: store, state: state,
+		upstream: up, store: store, state: "unknown",
 		disableRetryDelay: modelDetectDefaultRetryDelay,
 		lifecycle:         make(chan struct{}, 1),
 	}

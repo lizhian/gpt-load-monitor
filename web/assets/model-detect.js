@@ -74,6 +74,10 @@ function renderLatest(md, protocolLabel) {
   byId("model-detect-latest").hidden = !latest;
   byId("model-detect-drift-badge").hidden = !latest?.drifted;
   if (!latest) {
+    if (!md.writable) {
+      empty.textContent = "暂无检测记录。当前为只读模式。";
+      return;
+    }
     empty.textContent = config.model_id
       ? "暂无检测记录，可点击「立即检测」运行首轮探测。"
       : "请先填写模型 ID 并点击「应用」，之后即可启用定时或手动检测。";
@@ -89,10 +93,17 @@ function renderLatest(md, protocolLabel) {
   byId("model-detect-latest-prob").textContent = confidence(latest);
   renderCandidates(latest.candidates);
   byId("model-detect-latest-samples").textContent = sampleText(latest);
-  const schedule = byId("model-detect-latest-schedule");
-  if (md.running) schedule.textContent = "本轮检测运行中…";
-  else if (md.next_run_at_ms) schedule.textContent = `下次计划 ${formatLocalDateTime(md.next_run_at_ms)}`;
-  else schedule.textContent = config.enabled ? "等待窗口内排程" : "定时检测未开启";
+}
+
+function scheduleStatus(md) {
+  if (md.running) return { label: "检测中…", tone: "cool", text: "本轮检测运行中…" };
+  if (md.next_run_at_ms) {
+    return { label: "监听中", tone: "ok", text: `下次计划 ${formatLocalDateTime(md.next_run_at_ms)}` };
+  }
+  if (md.config.enabled && !md.writable) {
+    return { label: "已暂停", tone: "neutral", text: "只读模式，定时检测已暂停" };
+  }
+  return { label: "未启用", tone: "neutral", text: "定时检测未开启" };
 }
 
 function renderHistory(md, protocolLabel) {
@@ -143,9 +154,10 @@ function renderStatus(md, loading) {
     return;
   }
 
-  const listening = md.config.enabled && md.config.model_id;
-  badge.className = md.running ? "badge badge--cool" : listening ? "badge badge--ok" : "badge badge--neutral";
-  badge.textContent = md.running ? "检测中…" : listening ? "监听中" : "未启用";
+  const schedule = scheduleStatus(md);
+  badge.className = `badge badge--${schedule.tone}`;
+  badge.textContent = schedule.label;
+  byId("model-detect-latest-schedule").textContent = schedule.text;
   const parts = [md.window_text];
   if (md.next_run_at_ms) parts.push(`下次 ${formatLocalShortTime(md.next_run_at_ms)}`);
   if (md.latest?.finished_at_ms) parts.push(`上次 ${formatLocalDateTime(md.latest.finished_at_ms)}`);
