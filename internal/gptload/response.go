@@ -101,6 +101,10 @@ func declaresJSON(header http.Header, raw []byte) (bool, error) {
 	return false, errInvalidResponse
 }
 
+// An embedded object may be the upstream receipt, even behind prose.
+// A path template such as /groups/{id} has no JSON member name.
+var objectInText = regexp.MustCompile(`\{[\s\p{Z}]*"`)
+
 // Status prefixes and quoted request paths are both common in proxy
 // messages. Strip those decorations, then require evidence of prose.
 // A structured fragment must never fall back to an HTTP rejection.
@@ -114,7 +118,7 @@ func plainProxyMessage(raw []byte, status int) bool {
 	if len(body) == 0 {
 		return true
 	}
-	if bytes.Contains(body, []byte("\uFEFF")) {
+	if bytes.Contains(body, []byte("\uFEFF")) || objectInText.Match(body) {
 		return false
 	}
 	const separators = " \t\r\n,:"
