@@ -297,6 +297,7 @@ test("Fast choices expose and submit only the active threshold", async t => {
     ["reset_credits", { reset_credit_threshold: 3 }, "至少 3 张"],
     ["always_on", {}, ""],
     ["always_off", {}, ""],
+    ["auto", { threshold_usd: 550000000.05 }, "$550,000,000.05"],
     ["auto", { threshold_usd: 12.25 }, "$12.25"],
   ]) {
     const button = page.locator(`[data-fast-mode="${mode}"]`);

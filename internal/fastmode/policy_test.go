@@ -46,6 +46,23 @@ func TestPolicyValidation(t *testing.T) {
 	}
 }
 
+func TestThresholdHasExactCentPrecision(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, usd := range []float64{math.Copysign(0, -1), 0.29, 550000000.05, 999999999.02, MaxThresholdUSD - 0.01} {
+		cfg.ThresholdUSD = usd
+		got, err := Validate(cfg)
+		if err != nil || got.ThresholdUSD != usd || math.Signbit(got.ThresholdUSD) {
+			t.Errorf("exact threshold %v: got %+v, err=%v", usd, got, err)
+		}
+	}
+	for _, usd := range []float64{1e-9, 0.010000001, math.Nextafter(1, 2), 1.999999999} {
+		cfg.ThresholdUSD = usd
+		if _, err := Validate(cfg); err == nil {
+			t.Errorf("rounded sub-cent input %v", usd)
+		}
+	}
+}
+
 func TestDecide(t *testing.T) {
 	safe, count := 100., int64(2)
 	for _, tc := range []struct {

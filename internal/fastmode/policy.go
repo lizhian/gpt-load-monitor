@@ -46,15 +46,16 @@ func Validate(cfg Config) (Config, error) {
 	if cfg.ResetCreditThreshold < 1 {
 		return Config{}, errors.New("重置卡数量临界值必须为正整数。")
 	}
-	scaled := cfg.ThresholdUSD * 100
-	rounded := math.Round(scaled)
-	if math.IsNaN(cfg.ThresholdUSD) || cfg.ThresholdUSD < 0 || cfg.ThresholdUSD > MaxThresholdUSD || math.Abs(scaled-rounded) > 1e-6 {
+	// All allowed cent amounts fit exactly as integers. Compare after
+	// converting back to USD, since multiplying large amounts by 100
+	// can introduce a rounding error even for valid prices.
+	usd := cfg.ThresholdUSD
+	if usd < 0 || usd > MaxThresholdUSD || usd != math.Round(usd*100)/100 {
 		return Config{}, errors.New("安全额度临界值必须为不小于 0 且最多两位小数的美元数值。")
 	}
 	// Canonicalize a negative zero before serializing the validated value.
-	normalized := max(0.0, rounded/100)
 	cfg.Mode = mode
-	cfg.ThresholdUSD = normalized
+	cfg.ThresholdUSD = max(0.0, usd)
 	return cfg, nil
 }
 
