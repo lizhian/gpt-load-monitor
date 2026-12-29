@@ -18,8 +18,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	lmfpd "github.com/Ikaleio/dubias/sdk/go"
-
+	"gpt-load-monitor/internal/detection"
 	"gpt-load-monitor/internal/gptload"
 	"gpt-load-monitor/internal/period"
 )
@@ -126,26 +125,10 @@ func strPtr(v string) *string     { return &v }
 func boolPtr(v bool) *bool        { return &v }
 func intPtr(v int) *int           { return &v }
 
-func scoredResult(model, name string, prob float64) *lmfpd.DetectResult {
-	return &lmfpd.DetectResult{
-		Samples: []lmfpd.Sample{
-			{State: "complete"},
-			{State: "complete"},
-			{State: "complete"},
-		},
-		Analysis: &lmfpd.Analysis{
-			Decision:             "scored",
-			Prediction:           model,
-			PredictionName:       name,
-			FamilyPredictionName: "Family",
-			Probability:          floatPtr(prob),
-			UsedOutputs:          3,
-			Results: []lmfpd.AnalysisResult{
-				{Model: model, DisplayName: name, Score: 3.5, Probability: floatPtr(prob)},
-				{Model: "alt-1", DisplayName: "Alt 1", Score: 2.1, Probability: floatPtr(0.1)},
-				{Model: "alt-2", DisplayName: "Alt 2", Score: 1.5, Probability: floatPtr(0.05)},
-			},
-		},
+func scoredResult(model, name string, prob float64) detection.Result {
+	return detection.Result{Decision: "scored", Prediction: model, PredictionName: name, FamilyName: "Family",
+		Probability: floatPtr(prob), UsableSamples: 3, TotalSamples: 3,
+		Candidates: []detection.Candidate{{Model: model, DisplayName: name, Score: 3.5, Probability: floatPtr(prob)}},
 	}
 }
 
@@ -165,8 +148,8 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 
 	var seenKey string
 	var seenBaseURL string
-	var seenAPI lmfpd.API
-	runner.probe = func(_ context.Context, cfg lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+	var seenAPI string
+	runner.probe = func(_ context.Context, cfg detection.Request) (detection.Result, string, error) {
 		seenKey = cfg.APIKey
 		seenBaseURL = cfg.BaseURL
 		seenAPI = cfg.API
@@ -192,7 +175,7 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	if seenBaseURL != "http://gpt-load:3001" {
 		t.Fatalf("probe base URL = %q, want http://gpt-load:3001", seenBaseURL)
 	}
-	if seenAPI != lmfpd.APIMessages {
+	if seenAPI != "messages" {
 		t.Fatalf("probe API = %q, want messages", seenAPI)
 	}
 
@@ -228,9 +211,9 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	fake.actions = nil
 	probeCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	runner.probe = func(ctx context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+	runner.probe = func(ctx context.Context, _ detection.Request) (detection.Result, string, error) {
 		cancel()
-		return nil, "", ctx.Err()
+		return detection.Result{}, "", ctx.Err()
 	}
 	if !runner.tryClaimRun() {
 		t.Fatal("failed to claim run")
@@ -246,7 +229,7 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	// Disable failure retries 3 times and sets key_error.
 	fake.actions = nil
 	fake.disableFailCount = 3
-	runner.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+	runner.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 		return scoredResult("claude-opus-4-6", "Claude Opus 4.6", 0.9), "2026-12-14", nil
 	}
 	if !runner.tryClaimRun() {
@@ -292,28 +275,28 @@ func TestModelDetectSchedule(t *testing.T) {
 		}
 		for _, tc := range cases {
 			ts := time.Date(2026, 12, 21, tc.hour, tc.min, 0, 0, period.Beijing)
-			if got := inModelDetectWindow(ts); got != tc.wantIn {
-				t.Errorf("%02d:%02d inModelDetectWindow = %v, want %v", tc.hour, tc.min, got, tc.wantIn)
+			if got := detection.InWindow(ts); got != tc.wantIn {
+				t.Errorf("%02d:%02d detection.InWindow = %v, want %v", tc.hour, tc.min, got, tc.wantIn)
 			}
 		}
 
 		early := time.Date(2026, 12, 21, 7, 59, 0, 0, period.Beijing)
 		wantToday8 := time.Date(2026, 12, 21, 8, 0, 0, 0, period.Beijing)
-		if got := nextModelDetectTime(early, time.Time{}, 30*time.Minute); !got.Equal(wantToday8) {
+		if got := detection.NextTime(early, time.Time{}, 30*time.Minute); !got.Equal(wantToday8) {
 			t.Fatalf("early next = %v, want %v", got, wantToday8)
 		}
 		late := time.Date(2026, 12, 21, 21, 0, 0, 0, period.Beijing)
 		wantNext8 := time.Date(2026, 12, 22, 8, 0, 0, 0, period.Beijing)
-		if got := nextModelDetectTime(late, time.Time{}, 30*time.Minute); !got.Equal(wantNext8) {
+		if got := detection.NextTime(late, time.Time{}, 30*time.Minute); !got.Equal(wantNext8) {
 			t.Fatalf("late next = %v, want %v", got, wantNext8)
 		}
 		mid := time.Date(2026, 12, 21, 10, 0, 0, 0, period.Beijing)
 		lastRecent := time.Date(2026, 12, 21, 9, 45, 0, 0, period.Beijing)
-		if got := nextModelDetectTime(mid, lastRecent, 30*time.Minute); !got.Equal(lastRecent.Add(30 * time.Minute)) {
+		if got := detection.NextTime(mid, lastRecent, 30*time.Minute); !got.Equal(lastRecent.Add(30 * time.Minute)) {
 			t.Fatalf("resume next = %v, want %v", got, lastRecent.Add(30*time.Minute))
 		}
 		lastOld := time.Date(2026, 12, 21, 9, 0, 0, 0, period.Beijing)
-		if got := nextModelDetectTime(mid, lastOld, 30*time.Minute); !got.Equal(mid) {
+		if got := detection.NextTime(mid, lastOld, 30*time.Minute); !got.Equal(mid) {
 			t.Fatalf("overdue next = %v, want %v", got, mid)
 		}
 	})
@@ -333,7 +316,7 @@ func TestModelDetectSchedule(t *testing.T) {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		var runs atomic.Int32
-		runner.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+		runner.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 			runs.Add(1)
 			close(started)
 			<-release
@@ -376,21 +359,21 @@ func TestModelDetectSchedule(t *testing.T) {
 func TestModelDetectConfigAndProtocol(t *testing.T) {
 	cases := []struct {
 		proto, model string
-		want         lmfpd.API
+		want         string
 	}{
-		{"auto", "claude-opus-4-6", lmfpd.APIMessages},
-		{"auto", "anthropic/CLAUDE-sonnet-4", lmfpd.APIMessages},
-		{"auto", "gemini-2.5-pro", lmfpd.APIGemini},
-		{"auto", "gpt-5.2", lmfpd.APIResponses},
-		{"auto", "custom-alias", lmfpd.APIResponses},
-		{"chat_completions", "claude-opus-4-6", lmfpd.APIChatCompletions},
-		{"responses", "gemini-2.5-pro", lmfpd.APIResponses},
-		{"messages", "gpt-5", lmfpd.APIMessages},
-		{"gemini", "gpt-5", lmfpd.APIGemini},
+		{"auto", "claude-opus-4-6", "messages"},
+		{"auto", "anthropic/CLAUDE-sonnet-4", "messages"},
+		{"auto", "gemini-2.5-pro", "gemini"},
+		{"auto", "gpt-5.2", "responses"},
+		{"auto", "custom-alias", "responses"},
+		{"chat_completions", "claude-opus-4-6", "chat_completions"},
+		{"responses", "gemini-2.5-pro", "responses"},
+		{"messages", "gpt-5", "messages"},
+		{"gemini", "gpt-5", "gemini"},
 	}
 	for _, tc := range cases {
-		if got := resolveModelDetectProtocol(tc.proto, tc.model); got != tc.want {
-			t.Errorf("resolveModelDetectProtocol(%q, %q) = %q, want %q", tc.proto, tc.model, got, tc.want)
+		if got := detection.ResolveProtocol(tc.proto, tc.model); got != tc.want {
+			t.Errorf("detection.ResolveProtocol(%q, %q) = %q, want %q", tc.proto, tc.model, got, tc.want)
 		}
 	}
 
@@ -423,13 +406,13 @@ func TestModelDetectConfigAndProtocol(t *testing.T) {
 	}
 
 	// Config validation edge cases.
-	for _, bad := range []modelDetectConfig{
+	for _, bad := range []detection.Config{
 		{Enabled: true, ModelID: " ", IntervalMinutes: 30, Protocol: "auto"},
 		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 0, Protocol: "auto"},
 		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 10081, Protocol: "auto"},
 		{Enabled: false, ModelID: "gpt-5", IntervalMinutes: 30, Protocol: "invalid"},
 	} {
-		if _, err := validateModelDetectConfig(bad); err == nil {
+		if _, err := detection.Validate(bad); err == nil {
 			t.Errorf("expected validation error for %+v", bad)
 		}
 	}
@@ -442,40 +425,40 @@ func TestModelDetectHistoryAndDrift(t *testing.T) {
 		t.Fatalf("openStores: %v", err)
 	}
 
-	r1, err := store.modelDetect.AppendRecord(modelDetectRecord{
-		ID: "1", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-5", PredictionName: "GPT-5", FinishedAt: 1000,
+	r1, err := store.modelDetect.AppendRecord(detection.Record{
+		ID: "1", ModelID: "alias-a", Result: detection.Result{Decision: "scored", Prediction: "gpt-5", PredictionName: "GPT-5"}, FinishedAt: 1000,
 	})
 	if err != nil || r1.Drifted {
 		t.Fatalf("r1 = %+v, err = %v", r1, err)
 	}
 
 	// Non-scored record should not trigger drift.
-	rPartial, err := store.modelDetect.AppendRecord(modelDetectRecord{
-		ID: "2", ModelID: "alias-a", Decision: "partial", Prediction: "gpt-4o", PredictionName: "GPT-4o", FinishedAt: 2000,
+	rPartial, err := store.modelDetect.AppendRecord(detection.Record{
+		ID: "2", ModelID: "alias-a", Result: detection.Result{Decision: "partial", Prediction: "gpt-4o", PredictionName: "GPT-4o"}, FinishedAt: 2000,
 	})
 	if err != nil || rPartial.Drifted {
 		t.Fatalf("partial record should not drift: %+v err=%v", rPartial, err)
 	}
 
 	// Same top-1 scored model should not drift.
-	rSame, err := store.modelDetect.AppendRecord(modelDetectRecord{
-		ID: "3", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-5", PredictionName: "GPT-5", FinishedAt: 3000,
+	rSame, err := store.modelDetect.AppendRecord(detection.Record{
+		ID: "3", ModelID: "alias-a", Result: detection.Result{Decision: "scored", Prediction: "gpt-5", PredictionName: "GPT-5"}, FinishedAt: 3000,
 	})
 	if err != nil || rSame.Drifted {
 		t.Fatalf("same model should not drift: %+v err=%v", rSame, err)
 	}
 
 	// Different top-1 scored model for same target model triggers drift.
-	rDrift, err := store.modelDetect.AppendRecord(modelDetectRecord{
-		ID: "4", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-4.1", PredictionName: "GPT-4.1", FinishedAt: 4000,
+	rDrift, err := store.modelDetect.AppendRecord(detection.Record{
+		ID: "4", ModelID: "alias-a", Result: detection.Result{Decision: "scored", Prediction: "gpt-4.1", PredictionName: "GPT-4.1"}, FinishedAt: 4000,
 	})
 	if err != nil || !rDrift.Drifted || rDrift.PreviousPrediction != "gpt-5" {
 		t.Fatalf("expected drift from gpt-5 -> gpt-4.1, got %+v err=%v", rDrift, err)
 	}
 
 	// Different target model starts fresh (no drift against alias-a).
-	rOther, err := store.modelDetect.AppendRecord(modelDetectRecord{
-		ID: "5", ModelID: "alias-b", Decision: "scored", Prediction: "claude-opus-4-6", PredictionName: "Claude Opus 4.6", FinishedAt: 5000,
+	rOther, err := store.modelDetect.AppendRecord(detection.Record{
+		ID: "5", ModelID: "alias-b", Result: detection.Result{Decision: "scored", Prediction: "claude-opus-4-6", PredictionName: "Claude Opus 4.6"}, FinishedAt: 5000,
 	})
 	if err != nil || rOther.Drifted {
 		t.Fatalf("other target model should not drift: %+v err=%v", rOther, err)
@@ -483,8 +466,8 @@ func TestModelDetectHistoryAndDrift(t *testing.T) {
 
 	// Append 35 more records and confirm cap at 30 + persistence reload.
 	for i := 6; i <= 40; i++ {
-		if _, err := store.modelDetect.AppendRecord(modelDetectRecord{
-			ID: fmt.Sprintf("%d", i), ModelID: "alias-b", Decision: "scored", Prediction: "claude-opus-4-6", FinishedAt: int64(i * 1000),
+		if _, err := store.modelDetect.AppendRecord(detection.Record{
+			ID: fmt.Sprintf("%d", i), ModelID: "alias-b", Result: detection.Result{Decision: "scored", Prediction: "claude-opus-4-6"}, FinishedAt: int64(i * 1000),
 		}); err != nil {
 			t.Fatalf("append %d: %v", i, err)
 		}
@@ -494,8 +477,8 @@ func TestModelDetectHistoryAndDrift(t *testing.T) {
 		t.Fatalf("reload store: %v", err)
 	}
 	hist := reloaded.modelDetect.Snapshot().History
-	if len(hist) != maxModelDetectHistory {
-		t.Fatalf("history len = %d, want %d", len(hist), maxModelDetectHistory)
+	if len(hist) != detection.MaxHistory {
+		t.Fatalf("history len = %d, want %d", len(hist), detection.MaxHistory)
 	}
 	if hist[0].ID != "40" || hist[len(hist)-1].ID != "11" {
 		t.Fatalf("unexpected history bounds: first=%s last=%s", hist[0].ID, hist[len(hist)-1].ID)
@@ -518,7 +501,7 @@ func TestModelDetectHTTP(t *testing.T) {
 		}
 		a := testApp(t, cfg, time.Now)
 		a.modelDetect.key.disableRetryDelay = 0
-		a.modelDetect.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+		a.modelDetect.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 			return scoredResult("gpt-5", "GPT-5", 0.91), "2026-12-14", nil
 		}
 		return a
@@ -658,7 +641,7 @@ func TestDetectDisablesKeyAfterAmbiguousActivation(t *testing.T) {
 	}))
 	loader := testStores(t).modelDetect
 	runner := newModelDetectRunner(client, config{autoWeightEnabled: true}, loader, time.Now)
-	cfg := defaultModelDetectConfig()
+	cfg := detection.DefaultConfig()
 	cfg.ModelID = "test"
 	if !runner.tryClaimRun() {
 		t.Fatal("claim")
@@ -678,8 +661,8 @@ func TestDetectProbeErrorsCannotPersistPlaintext(t *testing.T) {
 	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: strPtr("model")}); err != nil {
 		t.Fatal(err)
 	}
-	runner.probe = func(_ context.Context, req lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
-		return nil, "", fmt.Errorf("failed for Bearer %s", req.APIKey)
+	runner.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
+		return detection.Result{}, "", fmt.Errorf("failed for Bearer %s", req.APIKey)
 	}
 	if !runner.tryClaimRun() {
 		t.Fatal("claim")
@@ -688,7 +671,7 @@ func TestDetectProbeErrorsCannotPersistPlaintext(t *testing.T) {
 	if runner.Status().Error == "" {
 		t.Fatal("probe failure not reported")
 	}
-	runner.probe = func(_ context.Context, req lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+	runner.probe = func(_ context.Context, req detection.Request) (detection.Result, string, error) {
 		return scoredResult(req.APIKey, req.APIKey, .9), req.APIKey, nil
 	}
 	if !runner.tryClaimRun() {

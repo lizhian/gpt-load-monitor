@@ -11,8 +11,7 @@ import (
 	"testing"
 	"time"
 
-	lmfpd "github.com/Ikaleio/dubias/sdk/go"
-
+	"gpt-load-monitor/internal/detection"
 	"gpt-load-monitor/internal/fastmode"
 	"gpt-load-monitor/internal/subscription"
 )
@@ -38,7 +37,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 		t.Fatalf("newApp(app1): %v", err)
 	}
 	app1.modelDetect.key.disableRetryDelay = 0
-	app1.modelDetect.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+	app1.modelDetect.probe = func(_ context.Context, _ detection.Request) (detection.Result, string, error) {
 		return scoredResult("gpt-6.3-astra", "GPT-6.3 Astra", 0.92), "2026-12-14", nil
 	}
 
@@ -122,12 +121,6 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 		t.Fatalf("reloaded modelDetect state = %+v", mdStatus)
 	}
 
-	// Default lmfpd cache path co-locates next to CONFIG_FILE.
-	loader := newLMFPDProbeLoader(cfg.configFile, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir)
-	wantCache := filepath.Join(dir, "lmfpd-data.bin")
-	if loader.cacheFile != wantCache {
-		t.Fatalf("loader.cacheFile = %q, want %q", loader.cacheFile, wantCache)
-	}
 }
 
 func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
@@ -164,8 +157,8 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	})
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
-			if _, err := a.modelDetect.store.AppendRecord(modelDetectRecord{
-				ID: fmt.Sprintf("rec-%d", i), ModelID: "gpt-5", Decision: "scored", Prediction: "gpt-5", FinishedAt: int64(i + 1),
+			if _, err := a.modelDetect.store.AppendRecord(detection.Record{
+				ID: fmt.Sprintf("rec-%d", i), ModelID: "gpt-5", Result: detection.Result{Decision: "scored", Prediction: "gpt-5"}, FinishedAt: int64(i + 1),
 			}); err != nil {
 				t.Error(err)
 			}
@@ -269,15 +262,15 @@ func TestModelDetectHistoryOwnsNestedValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := stores.modelDetect
-	record := modelDetectRecord{
+	record := detection.Record{Result: detection.Result{
 		Prediction: "model", Probability: floatPtr(.75),
-		Candidates: []modelDetectCandidate{{Model: "other", Probability: floatPtr(.25)}},
-	}
+		Candidates: []detection.Candidate{{Model: "other", Probability: floatPtr(.25)}},
+	}}
 	saved, err := store.AppendRecord(record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, copy := range []modelDetectRecord{record, saved, store.Snapshot().History[0]} {
+	for _, copy := range []detection.Record{record, saved, store.Snapshot().History[0]} {
 		*copy.Probability = 0
 		*copy.Candidates[0].Probability = 0
 		copy.Candidates[0].Model = "edited"
@@ -401,7 +394,7 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	if err := s.modelDetect.SetAccessKeyID(7); err == nil {
 		t.Fatal("SetAccessKeyID succeeded")
 	}
-	if _, err := s.modelDetect.AppendRecord(modelDetectRecord{ID: "failed"}); err == nil {
+	if _, err := s.modelDetect.AppendRecord(detection.Record{ID: "failed"}); err == nil {
 		t.Fatal("AppendRecord succeeded")
 	}
 	if s.fastMode.Get() != fastmode.DefaultConfig() || s.resetCredits.Get() != subscription.DefaultCreditPolicy() ||
@@ -455,17 +448,17 @@ func TestConfigRejectsNullFastModeAfterDuplicate(t *testing.T) {
 }
 
 func TestConfigLimitsLoadedDetectionHistory(t *testing.T) {
-	history := make([]modelDetectRecord, maxModelDetectHistory*10)
+	history := make([]detection.Record, detection.MaxHistory*10)
 	for i := range history {
 		history[i].ID = fmt.Sprint(i)
 	}
-	cfg := defaultModelDetectConfig()
+	cfg := detection.DefaultConfig()
 	loaded, err := (modelDetectFileInput{Config: &cfg, History: history}).fromFile()
 	if err != nil {
 		t.Fatal(err)
 	}
 	history[0].ID = "overwritten"
-	if len(loaded.History) != maxModelDetectHistory || loaded.History[0].ID != "0" || loaded.History[maxModelDetectHistory-1].ID != "29" {
+	if len(loaded.History) != detection.MaxHistory || loaded.History[0].ID != "0" || loaded.History[detection.MaxHistory-1].ID != "29" {
 		t.Fatal("did not detach the newest 30 records from oversized history")
 	}
 }

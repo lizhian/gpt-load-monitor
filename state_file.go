@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"gpt-load-monitor/internal/detection"
 	"gpt-load-monitor/internal/fastmode"
 	"gpt-load-monitor/internal/subscription"
 )
@@ -85,7 +86,7 @@ func openStores(cfg config) (policyStores, error) {
 	if err != nil {
 		return policyStores{}, fmt.Errorf("reset_credit_policy: %w", err)
 	}
-	detect, saveDetect, err := bindSection(doc, cfg.modelDetectConfigFile, input.ModelDetect, modelDetectPersisted{Config: defaultModelDetectConfig()},
+	detect, saveDetect, err := bindSection(doc, cfg.modelDetectConfigFile, input.ModelDetect, modelDetectPersisted{Config: detection.DefaultConfig()},
 		func(d *monitorState, v modelDetectPersisted) { d.ModelDetect = &v })
 	if err != nil {
 		return policyStores{}, fmt.Errorf("model_detect: %w", err)

@@ -6,30 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
-	lmfpd "github.com/Ikaleio/dubias/sdk/go"
-
+	"gpt-load-monitor/internal/detection"
+	"gpt-load-monitor/internal/fingerprint"
 	"gpt-load-monitor/internal/gptload"
-	"gpt-load-monitor/internal/period"
-)
-
-const (
-	defaultModelDetectIntervalMinutes = 30
-	minModelDetectIntervalMinutes     = 1
-	maxModelDetectIntervalMinutes     = 10080
-	maxModelDetectModelIDLen          = 200
-	maxModelDetectHistory             = 30
-	modelDetectWindowStartHour        = 8
-	modelDetectWindowEndHour          = 21
-	modelDetectWindowText             = "北京时间 08:00–21:00"
 )
 
 var (
@@ -37,371 +21,24 @@ var (
 	errModelDetectRunning       = errors.New("模型检测正在进行中，请等待本轮完成。")
 )
 
-type modelDetectConfig struct {
-	Enabled         bool   `json:"enabled"`
-	ModelID         string `json:"model_id"`
-	IntervalMinutes int    `json:"interval_minutes"`
-	Protocol        string `json:"protocol"`
-}
-
-func defaultModelDetectConfig() modelDetectConfig {
-	return modelDetectConfig{
-		Enabled:         false,
-		ModelID:         "",
-		IntervalMinutes: defaultModelDetectIntervalMinutes,
-		Protocol:        "auto",
-	}
-}
-
-func validateModelDetectConfig(cfg modelDetectConfig) (modelDetectConfig, error) {
-	cfg.ModelID = strings.TrimSpace(cfg.ModelID)
-	cfg.Protocol = strings.TrimSpace(cfg.Protocol)
-	if len([]rune(cfg.ModelID)) > maxModelDetectModelIDLen {
-		return modelDetectConfig{}, fmt.Errorf("模型 ID 长度不能超过 %d 个字符。", maxModelDetectModelIDLen)
-	}
-	for _, r := range cfg.ModelID {
-		if unicode.IsControl(r) {
-			return modelDetectConfig{}, errors.New("模型 ID 不能包含控制字符。")
-		}
-	}
-	if cfg.Enabled && cfg.ModelID == "" {
-		return modelDetectConfig{}, errors.New("启用模型检测前请先输入需要检测的模型 ID。")
-	}
-	if cfg.IntervalMinutes < minModelDetectIntervalMinutes || cfg.IntervalMinutes > maxModelDetectIntervalMinutes {
-		return modelDetectConfig{}, fmt.Errorf("检测间隔须为 %d 到 %d 分钟的整数。", minModelDetectIntervalMinutes, maxModelDetectIntervalMinutes)
-	}
-	switch cfg.Protocol {
-	case "auto", "responses", "chat_completions", "messages", "gemini":
-	default:
-		return modelDetectConfig{}, errors.New("请选择有效的检测协议。")
-	}
-	return cfg, nil
-}
-
-func resolveModelDetectProtocol(protocol, modelID string) lmfpd.API {
-	switch protocol {
-	case "responses":
-		return lmfpd.APIResponses
-	case "chat_completions":
-		return lmfpd.APIChatCompletions
-	case "messages":
-		return lmfpd.APIMessages
-	case "gemini":
-		return lmfpd.APIGemini
-	default:
-		lower := strings.ToLower(strings.TrimSpace(modelID))
-		switch {
-		case strings.Contains(lower, "claude"):
-			return lmfpd.APIMessages
-		case strings.Contains(lower, "gemini"):
-			return lmfpd.APIGemini
-		default:
-			return lmfpd.APIResponses
-		}
-	}
-}
-
-type modelDetectCandidate struct {
-	Model       string   `json:"model"`
-	DisplayName string   `json:"display_name"`
-	FamilyName  string   `json:"family_name,omitempty"`
-	Score       float64  `json:"score"`
-	Probability *float64 `json:"probability,omitempty"`
-}
-
-type modelDetectRecord struct {
-	ID                     string                 `json:"id"`
-	Trigger                string                 `json:"trigger"`
-	ModelID                string                 `json:"model_id"`
-	Protocol               string                 `json:"protocol"`
-	Decision               string                 `json:"decision"`
-	Prediction             string                 `json:"prediction,omitempty"`
-	PredictionName         string                 `json:"prediction_name,omitempty"`
-	FamilyName             string                 `json:"family_name,omitempty"`
-	Probability            *float64               `json:"probability,omitempty"`
-	Candidates             []modelDetectCandidate `json:"candidates,omitempty"`
-	UsableSamples          int                    `json:"usable_samples"`
-	TotalSamples           int                    `json:"total_samples"`
-	StartedAt              int64                  `json:"started_at_ms"`
-	FinishedAt             int64                  `json:"finished_at_ms"`
-	DurationMS             int64                  `json:"duration_ms"`
-	Drifted                bool                   `json:"drifted,omitempty"`
-	PreviousPrediction     string                 `json:"previous_prediction,omitempty"`
-	PreviousPredictionName string                 `json:"previous_prediction_name,omitempty"`
-	Error                  string                 `json:"error,omitempty"`
-}
-
-type modelDetectPersisted struct {
-	Config      modelDetectConfig   `json:"config"`
-	AccessKeyID int64               `json:"access_key_id,omitempty"`
-	History     []modelDetectRecord `json:"history,omitempty"`
-}
-
 type modelDetectStatus struct {
-	Config          modelDetectConfig   `json:"config"`
-	EndpointURL     string              `json:"endpoint_url"`
-	Writable        bool                `json:"writable"`
-	Running         bool                `json:"running"`
-	AccessKeyName   string              `json:"access_key_name"`
-	AccessKeyID     int64               `json:"access_key_id,omitempty"`
-	AccessKeyStatus string              `json:"access_key_status"`
-	WindowText      string              `json:"window_text"`
-	NextRunAt       int64               `json:"next_run_at_ms,omitempty"`
-	Latest          *modelDetectRecord  `json:"latest,omitempty"`
-	History         []modelDetectRecord `json:"history"`
-	Error           string              `json:"error,omitempty"`
-	KeyError        string              `json:"key_error,omitempty"`
-	BankBuiltAt     string              `json:"bank_built_at,omitempty"`
+	Config          detection.Config  `json:"config"`
+	EndpointURL     string            `json:"endpoint_url"`
+	Writable        bool              `json:"writable"`
+	Running         bool              `json:"running"`
+	AccessKeyName   string            `json:"access_key_name"`
+	AccessKeyID     int64             `json:"access_key_id,omitempty"`
+	AccessKeyStatus string            `json:"access_key_status"`
+	WindowText      string            `json:"window_text"`
+	NextRunAt       int64             `json:"next_run_at_ms,omitempty"`
+	Latest          *detection.Record `json:"latest,omitempty"`
+	History         detection.History `json:"history"`
+	Error           string            `json:"error,omitempty"`
+	KeyError        string            `json:"key_error,omitempty"`
+	BankBuiltAt     string            `json:"bank_built_at,omitempty"`
 }
 
-type modelDetectConfigInput struct {
-	Enabled         *bool   `json:"enabled"`
-	ModelID         *string `json:"model_id"`
-	IntervalMinutes *int    `json:"interval_minutes"`
-	Protocol        *string `json:"protocol"`
-}
-
-func (c modelDetectConfig) applyInput(input modelDetectConfigInput) (modelDetectConfig, error) {
-	next := c
-	if input.Enabled != nil {
-		next.Enabled = *input.Enabled
-	}
-	if input.ModelID != nil {
-		next.ModelID = *input.ModelID
-	}
-	if input.IntervalMinutes != nil {
-		next.IntervalMinutes = *input.IntervalMinutes
-	}
-	if input.Protocol != nil {
-		next.Protocol = *input.Protocol
-	}
-	return validateModelDetectConfig(next)
-}
-
-func cloneModelDetectRecord(rec modelDetectRecord) modelDetectRecord {
-	if rec.Probability != nil {
-		p := *rec.Probability
-		rec.Probability = &p
-	}
-	if len(rec.Candidates) > 0 {
-		candidates := make([]modelDetectCandidate, len(rec.Candidates))
-		for i, c := range rec.Candidates {
-			if c.Probability != nil {
-				p := *c.Probability
-				c.Probability = &p
-			}
-			candidates[i] = c
-		}
-		rec.Candidates = candidates
-	}
-	return rec
-}
-
-func cloneModelDetectHistory(history []modelDetectRecord) []modelDetectRecord {
-	out := make([]modelDetectRecord, len(history))
-	for i, rec := range history {
-		out[i] = cloneModelDetectRecord(rec)
-	}
-	return out
-}
-
-type modelDetectFileInput struct {
-	Config      *modelDetectConfig  `json:"config"`
-	AccessKeyID int64               `json:"access_key_id"`
-	History     []modelDetectRecord `json:"history"`
-}
-
-func (input modelDetectFileInput) fromFile() (modelDetectPersisted, error) {
-	if input.Config == nil {
-		return modelDetectPersisted{}, errors.New("missing config")
-	}
-	cfg, err := validateModelDetectConfig(*input.Config)
-	if err != nil {
-		return modelDetectPersisted{}, err
-	}
-	if input.AccessKeyID < 0 {
-		return modelDetectPersisted{}, errors.New("negative access_key_id")
-	}
-	history := input.History
-	if len(history) > maxModelDetectHistory {
-		history = slices.Clone(history[:maxModelDetectHistory])
-	}
-	return modelDetectPersisted{Config: cfg, AccessKeyID: input.AccessKeyID, History: history}, nil
-}
-
-type modelDetectStore struct {
-	mu      sync.RWMutex
-	data    modelDetectPersisted
-	persist func(modelDetectPersisted) error
-}
-
-func (s *modelDetectStore) Snapshot() modelDetectPersisted {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return modelDetectPersisted{
-		Config:      s.data.Config,
-		AccessKeyID: s.data.AccessKeyID,
-		History:     cloneModelDetectHistory(s.data.History),
-	}
-}
-
-func (s *modelDetectStore) SaveConfig(input modelDetectConfigInput) (modelDetectConfig, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	nextCfg, err := s.data.Config.applyInput(input)
-	if err != nil {
-		return modelDetectConfig{}, err
-	}
-	next := s.data
-	next.Config = nextCfg
-	if err := s.persist(next); err != nil {
-		log.Printf("GPT-Load save model detect config: %v", err)
-		return modelDetectConfig{}, errModelDetectSave
-	}
-	s.data = next
-	return nextCfg, nil
-}
-
-func (s *modelDetectStore) AccessKeyID() int64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.data.AccessKeyID
-}
-
-func (s *modelDetectStore) SetAccessKeyID(id int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.data.AccessKeyID == id {
-		return nil
-	}
-	next := s.data
-	next.AccessKeyID = id
-	if err := s.persist(next); err != nil {
-		return err
-	}
-	s.data = next
-	return nil
-}
-
-func (s *modelDetectStore) AppendRecord(rec modelDetectRecord) (modelDetectRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec = cloneModelDetectRecord(rec)
-	if rec.Decision == "scored" && rec.Prediction != "" {
-		for _, prev := range s.data.History {
-			if prev.ModelID == rec.ModelID && prev.Decision == "scored" && prev.Prediction != "" {
-				if prev.Prediction != rec.Prediction {
-					rec.Drifted = true
-					rec.PreviousPrediction = prev.Prediction
-					rec.PreviousPredictionName = prev.PredictionName
-				}
-				break
-			}
-		}
-	}
-	history := make([]modelDetectRecord, 0, min(len(s.data.History)+1, maxModelDetectHistory))
-	history = append(history, rec)
-	limit := maxModelDetectHistory - 1
-	if len(s.data.History) < limit {
-		limit = len(s.data.History)
-	}
-	history = append(history, s.data.History[:limit]...)
-	next := s.data
-	next.History = history
-	if err := s.persist(next); err != nil {
-		return rec, err
-	}
-	s.data = next
-	return cloneModelDetectRecord(rec), nil
-}
-
-func inModelDetectWindow(t time.Time) bool {
-	hour := t.In(period.Beijing).Hour()
-	return hour >= modelDetectWindowStartHour && hour < modelDetectWindowEndHour
-}
-
-func clampToModelDetectWindow(t time.Time) time.Time {
-	local := t.In(period.Beijing)
-	if local.Hour() < modelDetectWindowStartHour {
-		return time.Date(local.Year(), local.Month(), local.Day(), modelDetectWindowStartHour, 0, 0, 0, period.Beijing)
-	}
-	if local.Hour() >= modelDetectWindowEndHour {
-		nextDay := local.AddDate(0, 0, 1)
-		return time.Date(nextDay.Year(), nextDay.Month(), nextDay.Day(), modelDetectWindowStartHour, 0, 0, 0, period.Beijing)
-	}
-	return local
-}
-
-func nextModelDetectTime(now, lastRunAt time.Time, interval time.Duration) time.Time {
-	due := now
-	if !lastRunAt.IsZero() {
-		candidate := lastRunAt.Add(interval)
-		if candidate.After(now) {
-			due = candidate
-		}
-	}
-	return clampToModelDetectWindow(due)
-}
-
-type modelDetectProbeFunc func(ctx context.Context, cfg lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error)
-
-type lmfpdProbeLoader struct {
-	mu        sync.Mutex
-	detector  *lmfpd.Detector
-	loadedAt  time.Time
-	cacheFile string
-	dataDir   string
-}
-
-func newLMFPDProbeLoader(configFile, cacheFile, dataDir string) *lmfpdProbeLoader {
-	cache := strings.TrimSpace(cacheFile)
-	dir := strings.TrimSpace(dataDir)
-	if cache == "" && dir == "" {
-		if cfgPath := strings.TrimSpace(configFile); cfgPath != "" {
-			cache = filepath.Join(filepath.Dir(cfgPath), "lmfpd-data.bin")
-		} else {
-			cache = filepath.Join(os.TempDir(), "lmfpd-data.bin")
-		}
-	}
-	return &lmfpdProbeLoader{cacheFile: cache, dataDir: dir}
-}
-
-func (l *lmfpdProbeLoader) load(ctx context.Context) (*lmfpd.Detector, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.detector != nil && (l.dataDir != "" || time.Since(l.loadedAt) < 24*time.Hour) {
-		return l.detector, nil
-	}
-	opts := lmfpd.LoadOptions{TTL: 24 * time.Hour}
-	if l.dataDir != "" {
-		opts.Sources = []string{l.dataDir}
-	} else {
-		opts.Cache = l.cacheFile
-	}
-	det, err := lmfpd.Load(ctx, opts)
-	if err != nil {
-		if l.detector != nil {
-			log.Printf("GPT-Load model detect bank refresh failed, reusing cached bank: %v", err)
-			return l.detector, nil
-		}
-		return nil, err
-	}
-	l.detector = det
-	l.loadedAt = time.Now()
-	return det, nil
-}
-
-func (l *lmfpdProbeLoader) probe(ctx context.Context, cfg lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
-	det, err := l.load(ctx)
-	if err != nil {
-		return nil, "", fmt.Errorf("加载模型指纹库失败：%w", err)
-	}
-	res, err := det.Detect(ctx, cfg)
-	if err != nil {
-		return nil, det.BuiltAt(), err
-	}
-	return res, det.BuiltAt(), nil
-}
+type modelDetectProbeFunc func(context.Context, detection.Request) (detection.Result, string, error)
 
 type modelDetectRunner struct {
 	key         *detectionKey
@@ -423,20 +60,17 @@ type modelDetectRunner struct {
 
 func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStore, now func() time.Time) *modelDetectRunner {
 	configPath := cmp.Or(cfg.modelDetectConfigFile, cfg.configFile)
-	loader := newLMFPDProbeLoader(configPath, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir)
+	loader := fingerprint.New(configPath, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir)
 	snap := store.Snapshot()
 	var lastErr string
 	if len(snap.History) > 0 {
-		last := snap.History[0]
-		if last.Decision == "error" || last.Decision == "unscorable" || last.Decision == "not_model" {
-			lastErr = last.Error
-		}
+		lastErr = snap.History[0].Failure()
 	}
 	return &modelDetectRunner{
 		key:         newDetectionKey(up, store),
 		endpointURL: cfg.modelDetectEndpointURL,
 		store:       store,
-		probe:       loader.probe,
+		probe:       loader.Probe,
 		now:         now,
 		writable:    cfg.autoWeightEnabled,
 		baseCtx:     context.Background(),
@@ -471,17 +105,13 @@ func (r *modelDetectRunner) Status() modelDetectStatus {
 	r.mu.Unlock()
 
 	var nextMS int64
-	if !nextRunAt.IsZero() && snap.Config.Enabled && snap.Config.ModelID != "" {
+	if !nextRunAt.IsZero() && snap.Config.Enabled {
 		nextMS = nextRunAt.UnixMilli()
 	}
-	var latest *modelDetectRecord
+	var latest *detection.Record
 	if len(snap.History) > 0 {
-		rec := cloneModelDetectRecord(snap.History[0])
+		rec := snap.History[0].Clone()
 		latest = &rec
-	}
-	history := snap.History
-	if history == nil {
-		history = []modelDetectRecord{}
 	}
 	return modelDetectStatus{
 		Config:          snap.Config,
@@ -491,10 +121,10 @@ func (r *modelDetectRunner) Status() modelDetectStatus {
 		AccessKeyName:   modelDetectAccessKeyName,
 		AccessKeyID:     snap.AccessKeyID,
 		AccessKeyStatus: keyStatus,
-		WindowText:      modelDetectWindowText,
+		WindowText:      detection.WindowText(),
 		NextRunAt:       nextMS,
 		Latest:          latest,
-		History:         history,
+		History:         snap.History,
 		Error:           statusErr,
 		KeyError:        keyErr,
 		BankBuiltAt:     bankBuiltAt,
@@ -510,8 +140,8 @@ func (r *modelDetectRunner) SaveConfig(input modelDetectConfigInput) (modelDetec
 }
 
 func (r *modelDetectRunner) StartManualRun() (modelDetectStatus, error) {
-	snap := r.store.Snapshot()
-	if strings.TrimSpace(snap.Config.ModelID) == "" {
+	cfg := r.store.Config()
+	if cfg.ModelID == "" {
 		return modelDetectStatus{}, errModelDetectModelRequired
 	}
 	r.mu.Lock()
@@ -523,7 +153,7 @@ func (r *modelDetectRunner) StartManualRun() (modelDetectStatus, error) {
 	baseCtx := r.baseCtx
 	r.mu.Unlock()
 
-	go r.executeRun(baseCtx, "manual", snap.Config)
+	go r.executeRun(baseCtx, "manual", cfg)
 	return r.Status(), nil
 }
 
@@ -532,7 +162,7 @@ func (r *modelDetectRunner) Start(ctx context.Context) {
 	r.key.ensureDisabled(ctx)
 	for {
 		snap := r.store.Snapshot()
-		if !snap.Config.Enabled || strings.TrimSpace(snap.Config.ModelID) == "" {
+		if !snap.Config.Enabled {
 			r.mu.Lock()
 			r.nextRunAt = time.Time{}
 			r.mu.Unlock()
@@ -554,7 +184,7 @@ func (r *modelDetectRunner) Start(ctx context.Context) {
 			}
 		}
 		interval := time.Duration(snap.Config.IntervalMinutes) * time.Minute
-		next := nextModelDetectTime(r.now(), lastRun, interval)
+		next := detection.NextTime(r.now(), lastRun, interval)
 		r.mu.Lock()
 		r.nextRunAt = next
 		r.mu.Unlock()
@@ -564,7 +194,7 @@ func (r *modelDetectRunner) Start(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			if inModelDetectWindow(r.now()) && r.tryClaimRun() {
+			if detection.InWindow(r.now()) && r.tryClaimRun() {
 				r.executeRun(ctx, "scheduled", snap.Config)
 				continue
 			}
@@ -579,12 +209,12 @@ func (r *modelDetectRunner) Start(ctx context.Context) {
 			timer.Stop()
 			continue
 		case <-timer.C:
-			latest := r.store.Snapshot()
-			if !latest.Config.Enabled || strings.TrimSpace(latest.Config.ModelID) == "" {
+			latest := r.store.Config()
+			if !latest.Enabled {
 				continue
 			}
-			if inModelDetectWindow(r.now()) && r.tryClaimRun() {
-				r.executeRun(ctx, "scheduled", latest.Config)
+			if detection.InWindow(r.now()) && r.tryClaimRun() {
+				r.executeRun(ctx, "scheduled", latest)
 			}
 		}
 	}
@@ -600,15 +230,15 @@ func (r *modelDetectRunner) tryClaimRun() bool {
 	return true
 }
 
-func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg modelDetectConfig) {
+func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg detection.Config) {
 	started := r.now()
-	api := resolveModelDetectProtocol(cfg.Protocol, cfg.ModelID)
-	rec := modelDetectRecord{
+	api := detection.ResolveProtocol(cfg.Protocol, cfg.ModelID)
+	rec := detection.Record{
 		ID:        fmt.Sprintf("%d-%d", started.UnixMilli(), r.seq.Add(1)),
 		Trigger:   trigger,
 		ModelID:   cfg.ModelID,
-		Protocol:  string(api),
-		Decision:  "error",
+		Protocol:  api,
+		Result:    detection.Result{Decision: "error"},
 		StartedAt: started.UnixMilli(),
 	}
 	var builtAt string
@@ -624,11 +254,7 @@ func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg 
 			rec = saved
 		}
 		r.mu.Lock()
-		if rec.Decision == "error" || rec.Decision == "unscorable" || rec.Decision == "not_model" {
-			r.statusError = rec.Error
-		} else {
-			r.statusError = ""
-		}
+		r.statusError = rec.Failure()
 		if builtAt != "" {
 			r.bankBuiltAt = builtAt
 		}
@@ -638,108 +264,16 @@ func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg 
 	}()
 
 	err := r.key.withKey(ctx, cfg.ModelID, func(plaintext string) {
-		r.runProbe(ctx, &rec, plaintext, &builtAt)
-		rec.redact(plaintext)
-		builtAt = strings.ReplaceAll(builtAt, plaintext, "[redacted]")
+		result, bank, err := r.probe(ctx, detection.Request{BaseURL: r.endpointURL, APIKey: plaintext, Model: cfg.ModelID, API: api})
+		if err != nil {
+			rec.Error = err.Error()
+		} else {
+			rec.Result = result
+		}
+		rec.Redact(plaintext)
+		builtAt = strings.ReplaceAll(bank, plaintext, "[redacted]")
 	})
 	if err != nil {
 		rec.Error = err.Error()
-	}
-}
-
-// A probe can return error text or metadata originating from the external
-// service. Never let a reflected credential reach status or history.
-func (rec *modelDetectRecord) redact(secret string) {
-	clean := func(value string) string { return strings.ReplaceAll(value, secret, "[redacted]") }
-	rec.Error = clean(rec.Error)
-	rec.Decision = clean(rec.Decision)
-	rec.Prediction = clean(rec.Prediction)
-	rec.PredictionName = clean(rec.PredictionName)
-	rec.FamilyName = clean(rec.FamilyName)
-	for i := range rec.Candidates {
-		c := &rec.Candidates[i]
-		c.Model = clean(c.Model)
-		c.DisplayName = clean(c.DisplayName)
-		c.FamilyName = clean(c.FamilyName)
-	}
-}
-
-func (r *modelDetectRunner) runProbe(ctx context.Context, rec *modelDetectRecord, plaintext string, builtAt *string) {
-	probeCfg := lmfpd.DetectConfig{
-		BaseURL:     r.endpointURL,
-		APIKey:      plaintext,
-		Model:       rec.ModelID,
-		API:         lmfpd.API(rec.Protocol),
-		ServiceTier: "default",
-		Count:       3,
-		Parallel:    3,
-		Timeout:     120 * time.Second,
-	}
-	res, bankAt, err := r.probe(ctx, probeCfg)
-	*builtAt = bankAt
-	if err != nil {
-		rec.Error = err.Error()
-		return
-	}
-	if res == nil {
-		rec.Error = "检测未返回结果。"
-		return
-	}
-	rec.TotalSamples = len(res.Samples)
-	if res.Analysis == nil {
-		usable := 0
-		for _, sample := range res.Samples {
-			if sample.State == "complete" {
-				usable++
-			}
-		}
-		rec.UsableSamples = usable
-		if res.Error != nil && strings.TrimSpace(*res.Error) != "" {
-			rec.Error = strings.TrimSpace(*res.Error)
-		} else {
-			rec.Error = "检测未能生成有效指纹分析。"
-		}
-		return
-	}
-
-	analysis := res.Analysis
-	rec.Decision = analysis.Decision
-	rec.UsableSamples = analysis.UsedOutputs
-	rec.Prediction = analysis.Prediction
-	rec.PredictionName = analysis.PredictionName
-	rec.FamilyName = analysis.FamilyPredictionName
-	if analysis.Probability != nil {
-		p := *analysis.Probability
-		rec.Probability = &p
-	}
-	limit := min(len(analysis.Results), 3)
-	if limit > 0 {
-		candidates := make([]modelDetectCandidate, 0, limit)
-		for _, item := range analysis.Results[:limit] {
-			cand := modelDetectCandidate{
-				Model:       item.Model,
-				DisplayName: item.DisplayName,
-				FamilyName:  item.FamilyName,
-				Score:       item.Score,
-			}
-			if item.Probability != nil {
-				p := *item.Probability
-				cand.Probability = &p
-			}
-			candidates = append(candidates, cand)
-		}
-		rec.Candidates = candidates
-	}
-	if rec.Decision == "unscorable" || rec.Decision == "not_model" {
-		switch {
-		case res.Error != nil && strings.TrimSpace(*res.Error) != "":
-			rec.Error = strings.TrimSpace(*res.Error)
-		case strings.TrimSpace(analysis.Evidence.Reason) != "":
-			rec.Error = strings.TrimSpace(analysis.Evidence.Reason)
-		case rec.Decision == "not_model":
-			rec.Error = "回复特征不符合模型随机序列，无法识别。"
-		default:
-			rec.Error = "样本不足或无法完成指纹打分。"
-		}
 	}
 }
