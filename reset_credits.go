@@ -80,26 +80,32 @@ type resetCreditRunner struct {
 	slot     chan struct{}
 	retries  map[subscription.AccountKey]resetCreditRetry
 
-	mu         sync.Mutex
-	cancelScan context.CancelFunc
-	lastRunAt  int64
-	lastError  string
-	writable   bool
+	mu            sync.Mutex
+	policyChanged chan struct{}
+	cancelScan    context.CancelFunc
+	lastRunAt     int64
+	lastError     string
+	writable      bool
 }
 
 func newResetCreditRunner(u *gptload.Client, store *policyStore[subscription.CreditPolicy], writable bool, now func() time.Time) *resetCreditRunner {
 	return &resetCreditRunner{
 		upstream: u, store: store, now: now, writable: writable,
-		slot: make(chan struct{}, 1), retries: make(map[subscription.AccountKey]resetCreditRetry),
+		slot: make(chan struct{}, 1), policyChanged: make(chan struct{}),
+		retries: make(map[subscription.AccountKey]resetCreditRetry),
 	}
 }
 
-func (r *resetCreditRunner) Save(input resetCreditPolicyInput) error {
+// Each successful commit invalidates both active and waiting scans,
+// even if a later save has exactly the same values.
+func (r *resetCreditRunner) save(input resetCreditPolicyInput) (<-chan struct{}, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, err := r.store.Apply(input); err != nil {
-		return err
+		return nil, err
 	}
+	close(r.policyChanged)
+	r.policyChanged = make(chan struct{})
 	if r.cancelScan != nil {
 		r.cancelScan()
 		r.cancelScan = nil
@@ -107,7 +113,7 @@ func (r *resetCreditRunner) Save(input resetCreditPolicyInput) error {
 	if input.Mode == "manual" {
 		r.lastError = ""
 	}
-	return nil
+	return r.policyChanged, nil
 }
 
 func (r *resetCreditRunner) Start(ctx context.Context) {
@@ -135,17 +141,27 @@ func (r *resetCreditRunner) Status() resetCreditPolicyStatus {
 }
 
 func (r *resetCreditRunner) RunOnce(ctx context.Context) error {
+	r.mu.Lock()
+	changed := r.policyChanged
+	r.mu.Unlock()
+	return r.run(ctx, changed)
+}
+
+func (r *resetCreditRunner) run(ctx context.Context, changed <-chan struct{}) error {
 	// Each scan exclusively owns the retry map. Waiting is part of the
 	// caller's deadline; a policy save never needs to acquire this slot.
 	select {
 	case r.slot <- struct{}{}:
 		defer func() { <-r.slot }()
+	case <-changed:
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	r.mu.Lock()
+	// A save and a free slot can become ready at the same time.
 	p := r.store.Get()
-	if p.Mode == "manual" {
+	if changed != r.policyChanged || p.Mode == "manual" {
 		r.mu.Unlock()
 		return nil
 	}
@@ -157,15 +173,14 @@ func (r *resetCreditRunner) RunOnce(ctx context.Context) error {
 	err := r.scan(ctx, p)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Even an identical re-save invalidates this scan. Only its owner can
-	// publish a status while the slot is held.
-	if r.cancelScan != nil {
-		r.cancelScan = nil
-		r.lastRunAt = r.now().UnixMilli()
-		r.lastError = ""
-		if err != nil {
-			r.lastError = err.Error()
-		}
+	if changed != r.policyChanged {
+		return nil
+	}
+	r.cancelScan = nil
+	r.lastRunAt = r.now().UnixMilli()
+	r.lastError = ""
+	if err != nil {
+		r.lastError = err.Error()
 	}
 	return err
 }
@@ -311,14 +326,15 @@ type resetCreditResponse struct {
 }
 
 func (r *resetCreditRunner) Update(ctx context.Context, input resetCreditPolicyInput) (resetCreditResponse, error) {
-	if err := r.Save(input); err != nil {
+	changed, err := r.save(input)
+	if err != nil {
 		return resetCreditResponse{}, err
 	}
 	var syncError string
 	if input.Mode != "manual" {
 		ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
 		defer cancel()
-		if err := r.RunOnce(ctx); err != nil {
+		if err := r.run(ctx, changed); err != nil {
 			syncError = err.Error()
 		}
 	}

@@ -49,14 +49,14 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	guard := 90
 	window := "both"
 	minutes := 15
-	if err := app1.resetCredits.Save(resetCreditPolicyInput{
+	if _, err := app1.resetCredits.save(resetCreditPolicyInput{
 		Mode:                    "quota",
 		Percent:                 &percent,
 		Window:                  &window,
 		Minutes:                 &minutes,
 		WeeklyResetGuardMinutes: &guard,
 	}); err != nil {
-		t.Fatalf("resetCredits.store.Save: %v", err)
+		t.Fatalf("resetCredits.save: %v", err)
 	}
 	if _, err := app1.modelDetect.SaveConfig(modelDetectConfigInput{
 		Enabled:         boolPtr(true),
@@ -147,7 +147,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
 			pct := i
-			if err := a.resetCredits.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
+			if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -211,8 +211,8 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	pct := 2
-	if err := a.resetCredits.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
-		t.Fatalf("resetCredits.store.Save: %v", err)
+	if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
+		t.Fatalf("resetCredits.save: %v", err)
 	}
 	if _, err := os.Stat(fastPath); err != nil {
 		t.Fatalf("expected override file %s: %v", fastPath, err)

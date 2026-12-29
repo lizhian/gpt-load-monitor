@@ -15,7 +15,7 @@
                        └──────→ 日志采样 → 模型路由、输出速度
   GET model-cache-rates → 分时段批次 → 按模型用量摘要
   PUT fast-mode → 保存 → 订阅快照或仅目标分组 → 同步 → 回读状态
-  PUT reset-credit-policy → 保存 → 取消旧扫描 → 非手动时立即扫描
+  PUT reset-credit-policy → 保存 → 取消旧扫描和排队请求 → 非手动时立即扫描
   GET model-detect / PUT config / POST run → 检测状态、排程或手动执行
 
 启动 → 环境与文件 → 组装 HTTP 与管理客户端 → 监听成功 → 可写时启动后台任务
