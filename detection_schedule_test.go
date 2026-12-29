@@ -156,7 +156,7 @@ func TestDetectionManualRunSupersedesTimer(t *testing.T) {
 		if got := r.Status().NextRunAt; got != now.Add(time.Minute).UnixMilli() {
 			t.Fatalf("wrong resume timestamp: %d", got)
 		}
-		if _, err := r.StartManualRun(); err != nil {
+		if _, err := r.StartManualRun(ctx); err != nil {
 			t.Fatal(err)
 		}
 		<-start
@@ -199,7 +199,7 @@ func TestDetectionShutdownWaitsForCleanup(t *testing.T) {
 		stopped := make(chan struct{})
 		go func() { r.Start(ctx); close(stopped) }()
 		synctest.Wait()
-		if _, err := r.StartManualRun(); err != nil {
+		if _, err := r.StartManualRun(ctx); err != nil {
 			t.Fatal(err)
 		}
 		<-started
@@ -216,7 +216,7 @@ func TestDetectionShutdownWaitsForCleanup(t *testing.T) {
 		if status.Running || status.AccessKeyStatus != "disabled" || status.Latest == nil || status.Latest.Error == "" {
 			t.Fatalf("shutdown: %+v", status)
 		}
-		if _, err := r.StartManualRun(); !errors.Is(err, context.Canceled) {
+		if _, err := r.StartManualRun(ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("accepted a manual run during shutdown: %v", err)
 		}
 	})

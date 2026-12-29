@@ -134,8 +134,7 @@ func scoredResult(model, name string, prob float64) detection.Result {
 
 func runManualDetection(t *testing.T, runner *modelDetectRunner, ctx context.Context) {
 	t.Helper()
-	runner.SetBaseContext(ctx)
-	if _, err := runner.StartManualRun(); err != nil {
+	if _, err := runner.StartManualRun(ctx); err != nil {
 		t.Fatal(err)
 	}
 	runner.Wait()
@@ -335,13 +334,13 @@ func TestModelDetectSchedule(t *testing.T) {
 		}
 
 		// Manual run succeeds outside 08:00-21:00.
-		if st, err := runner.StartManualRun(); err != nil || !st.Running {
+		if st, err := runner.StartManualRun(t.Context()); err != nil || !st.Running {
 			t.Fatalf("StartManualRun failed: status=%+v err=%v", st, err)
 		}
 		<-started
 
 		// Second concurrent manual run returns errModelDetectRunning.
-		if _, err := runner.StartManualRun(); !errors.Is(err, errModelDetectRunning) {
+		if _, err := runner.StartManualRun(t.Context()); !errors.Is(err, errModelDetectRunning) {
 			t.Fatalf("concurrent StartManualRun err = %v, want errModelDetectRunning", err)
 		}
 		close(release)
@@ -506,7 +505,7 @@ func TestModelDetectHTTP(t *testing.T) {
 
 	// Unauthenticated 401.
 	a := newTestApp(true)
-	h := a.handler()
+	h := a.handler(t.Context())
 	for _, tc := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/model-detect", ""},
 		{http.MethodPut, "/api/model-detect/config", `{"model_id":"gpt-5"}`},
@@ -534,7 +533,7 @@ func TestModelDetectHTTP(t *testing.T) {
 
 	// Readonly mode rejects mutations with 403.
 	ro := newTestApp(false)
-	roCookie := loginCookie(t, ro.handler(), "pw")
+	roCookie := loginCookie(t, ro.handler(t.Context()), "pw")
 	for _, tc := range []struct{ method, path, body string }{
 		{http.MethodPut, "/api/model-detect/config", `{"model_id":"gpt-5"}`},
 		{http.MethodPost, "/api/model-detect/run", ""},
@@ -542,7 +541,7 @@ func TestModelDetectHTTP(t *testing.T) {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.AddCookie(roCookie)
 		rec := httptest.NewRecorder()
-		ro.handler().ServeHTTP(rec, req)
+		ro.handler(t.Context()).ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("readonly %s %s status = %d, want 403", tc.method, tc.path, rec.Code)
 		}
@@ -565,23 +564,19 @@ func TestModelDetectHTTP(t *testing.T) {
 		t.Fatalf("POST run status = %d, body = %s", runRec.Code, runRec.Body.String())
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	var finalStatus modelDetectStatus
-	for time.Now().Before(deadline) {
-		getReq := httptest.NewRequest(http.MethodGet, "/api/model-detect", nil)
-		getReq.AddCookie(cookie)
-		getRec := httptest.NewRecorder()
-		h.ServeHTTP(getRec, getReq)
-		if getRec.Code != http.StatusOK {
-			t.Fatalf("GET status = %d", getRec.Code)
-		}
-		_ = json.Unmarshal(getRec.Body.Bytes(), &finalStatus)
-		if !finalStatus.Running && finalStatus.Latest != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	a.modelDetect.Wait()
+	getReq := httptest.NewRequest(http.MethodGet, "/api/model-detect", nil)
+	getReq.AddCookie(cookie)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET status = %d", getRec.Code)
 	}
-	if finalStatus.Latest == nil || finalStatus.Latest.Prediction != "gpt-5" {
+	var finalStatus modelDetectStatus
+	if err := json.Unmarshal(getRec.Body.Bytes(), &finalStatus); err != nil {
+		t.Fatal(err)
+	}
+	if finalStatus.Running || finalStatus.Latest == nil || finalStatus.Latest.Prediction != "gpt-5" {
 		t.Fatalf("unexpected final status: %+v", finalStatus)
 	}
 

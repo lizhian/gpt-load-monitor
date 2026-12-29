@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"errors"
 	"html/template"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,22 +33,51 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	application.modelDetect.SetBaseContext(ctx)
-	if cfg.autoWeightEnabled {
-		go application.subscriptions.Start(ctx)
-		go application.resetCredits.Start(ctx)
-		go application.modelDetect.Start(ctx)
+	listener, err := net.Listen("tcp", cfg.addr)
+	if err != nil {
+		log.Fatal(err)
 	}
+	log.Printf("GPT-Load dashboard listening on %s", listener.Addr())
+	if err := application.serve(ctx, listener); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func (a *app) serve(parent context.Context, listener net.Listener) error {
+	ctx, cancel := context.WithCancel(parent)
 	server := &http.Server{
-		Addr:              cfg.addr,
-		Handler:           application.handler(),
+		Handler:           a.handler(ctx),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
-	log.Printf("GPT-Load dashboard listening on %s", cfg.addr)
-	log.Fatal(server.ListenAndServe())
+
+	var workers sync.WaitGroup
+	if a.autoWeightEnabled {
+		workers.Go(func() { a.subscriptions.Start(ctx) })
+		workers.Go(func() { a.resetCredits.Start(ctx) })
+		workers.Go(func() { a.modelDetect.Start(ctx) })
+	}
+
+	var shutdownErr error
+	workers.Go(func() {
+		<-ctx.Done()
+		drain, stop := context.WithTimeout(context.Background(), server.WriteTimeout)
+		defer stop()
+		if shutdownErr = server.Shutdown(drain); shutdownErr != nil {
+			_ = server.Close()
+		}
+	})
+
+	err := server.Serve(listener)
+	cancel() // A listener failure also stops the workers.
+	workers.Wait()
+	if errors.Is(err, http.ErrServerClosed) {
+		return shutdownErr
+	}
+	return errors.Join(err, shutdownErr)
 }
 
 type app struct {

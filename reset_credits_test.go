@@ -571,9 +571,9 @@ func TestResetCreditManualCancelsQueuedConsume(t *testing.T) {
 		a := testApp(t, config{autoWeightEnabled: true, password: "viewer"}, time.Now)
 		a.resetCredits = runner
 		req := httptest.NewRequest(http.MethodPut, "/api/reset-credit-policy", strings.NewReader(`{"mode":"manual"}`))
-		req.AddCookie(loginCookie(t, a.handler(), "viewer"))
+		req.AddCookie(loginCookie(t, a.handler(t.Context()), "viewer"))
 		rec := httptest.NewRecorder()
-		a.handler().ServeHTTP(rec, req)
+		a.handler(t.Context()).ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Errorf("manual update: %d %s", rec.Code, rec.Body.String())
 		}
@@ -624,7 +624,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.json")
 	cfg := config{baseURL: "https://upstream.test", resetCreditPolicyFile: path, password: "viewer", sessionKey: strings.Repeat("k", 32)}
 	readOnly := testApp(t, cfg, time.Now)
-	cookie := loginCookie(t, readOnly.handler(), cfg.password)
+	cookie := loginCookie(t, readOnly.handler(t.Context()), cfg.password)
 	put := func(a *app, body string, auth bool, want int) resetCreditPolicyStatus {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPut, "/api/reset-credit-policy", strings.NewReader(body))
@@ -632,7 +632,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 			req.AddCookie(cookie)
 		}
 		rec := httptest.NewRecorder()
-		a.handler().ServeHTTP(rec, req)
+		a.handler(t.Context()).ServeHTTP(rec, req)
 		if rec.Code != want {
 			t.Fatalf("PUT %q: %d, want %d: %s", body, rec.Code, want, rec.Body.String())
 		}
@@ -745,9 +745,9 @@ func TestResetCreditAccordionMarkup(t *testing.T) {
 	}
 	a := testApp(t, cfg, time.Now)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(loginCookie(t, a.handler(), cfg.password))
+	req.AddCookie(loginCookie(t, a.handler(t.Context()), cfg.password))
 	rec := httptest.NewRecorder()
-	a.handler().ServeHTTP(rec, req)
+	a.handler(t.Context()).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}

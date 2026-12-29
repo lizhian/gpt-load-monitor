@@ -3,6 +3,7 @@ services:
     image: ghcr.io/lizhian/gpt-load-monitor:latest
     build: .
     restart: unless-stopped
+    stop_grace_period: 60s
     environment:
       GPT_LOAD_BASE_URL: ${GPT_LOAD_BASE_URL:?set GPT_LOAD_BASE_URL in .env}
       GPT_LOAD_AUTH_KEY: ${GPT_LOAD_AUTH_KEY:?set GPT_LOAD_AUTH_KEY in .env}

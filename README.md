@@ -1,6 +1,6 @@
 # GPT-Load 监控面板
 
-包含订阅额度与重置倒计时、AccessKey 统计、网关与分组健康、整体用量趋势，以及自动调整凭据权重、切换 Fast 模式与使用重置卡的后台任务。「订阅额度」板块可配置 Fast 模式策略与重置卡使用策略，其余部分保持只读（设置 `AUTO_WEIGHT_ENABLED=false` 时全站保持纯只读），每 60 秒刷新一次，也可手动刷新。
+包含订阅额度与重置倒计时、AccessKey 统计、网关与分组健康、整体用量趋势，以及自动调整凭据权重、切换 Fast 模式与使用重置卡的后台任务。「订阅额度」板块可配置 Fast 模式与重置卡策略，「模型检测」板块可配置和手动发起检测。设置 `AUTO_WEIGHT_ENABLED=false` 后全站只读。看板每 60 秒刷新一次，也可手动刷新。
 
 [架构与改动入口](docs/architecture.md) · [领域术语表](GLOSSARY.md) · [治理进度](docs/progress.md)
 
@@ -23,6 +23,8 @@
 
 Compose 默认绑定 `127.0.0.1:8080`，可用 `DASHBOARD_PORT` 调整宿主机端口。通过 HTTPS 反向代理提供访问时，请在 `.env` 设置 `COOKIE_SECURE=true`，并让代理保留原始 `Host` 请求头。
 
+收到 SIGTERM 或 SIGINT 后，服务停止接收请求，取消后台任务并等待检测专用 Key 停用重试和历史保存。Compose 预留 60 秒的停止宽限期。强制终止或上游持续不可用时，请在 GPT-Load 核对专用 Key 状态。
+
 每次推送到 `main` 都会构建并发布 `ghcr.io/lizhian/gpt-load-monitor` 的 Linux amd64 和 arm64 镜像。发布会更新 `latest` 和北京时间的 `YYYYMMDD` 标签。同日再次发布会覆盖同一日期标签。
 
 ## 运行配置
@@ -36,7 +38,7 @@ Compose 默认绑定 `127.0.0.1:8080`，可用 `DASHBOARD_PORT` 调整宿主机�
 | `COOKIE_SECURE` | HTTPS 部署设为 `true` |
 | `SUBSCRIPTION_MONTHLY_PRICES` | 可选，按套餐名覆盖或补充美元月费，例如 `SUBSCRIPTION_MONTHLY_PRICES='{"Pro100":95,"Team":30}'`。价格须为正数，同一档位的别名须使用相同价格。 |
 | `ADDR` | Go 服务监听地址，本地默认 `127.0.0.1:8080`，Docker 内为 `:8080` |
-| `AUTO_WEIGHT_ENABLED` | 是否启用自动调权、Fast 模式切换与重置卡自动使用（含页面在线修改），默认 `true`，设为 `false` 可保持全站纯只读 |
+| `AUTO_WEIGHT_ENABLED` | 是否启用自动调权、Fast 模式切换、重置卡自动使用与模型检测（含页面在线修改），默认 `true`，设为 `false` 可保持全站纯只读 |
 | `AUTO_WEIGHT_INTERVAL` | 自动调权与 Fast 模式巡检间隔，默认 `30m`，需为正数时长（如 `30m`、`1h`） |
 | `CONFIG_FILE` | 可选，统一 JSON 配置文件路径，合并保存 Fast 模式策略、重置卡使用策略及模型检测配置/托管 AccessKey ID（不含明文）/最近 30 条历史；Compose 默认挂载 `dashboard-data:/data` 并写入 `/data/config.json`（同时将 `lmfpd-data.bin` 缓存到同目录）。留空时仅存内存 |
 | `FAST_MODE_CONFIG_FILE` | 可选（旧环境变量覆盖），单独指定 Fast 模式策略 JSON 文件路径；未设置时跟随 `CONFIG_FILE` |

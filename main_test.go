@@ -100,7 +100,7 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 	handler := testApp(t, config{
 		baseURL: upstream.URL, upstreamKey: upstreamKey, password: "viewer",
 		sessionKey: strings.Repeat("k", 32), secureCookie: true,
-	}, func() time.Time { return time.Date(2026, 11, 23, 6, 54, 0, 0, time.UTC) }).handler()
+	}, func() time.Time { return time.Date(2026, 11, 23, 6, 54, 0, 0, time.UTC) }).handler(t.Context())
 	request := func(method, path, password string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		t.Helper()
 		values := url.Values{"password": {password}}
@@ -347,7 +347,7 @@ func TestDashboardQuotaAndAccessKeyWindow(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, func() time.Time { return now }).handler()
+	handler := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, func() time.Time { return now }).handler(t.Context())
 	r := httptest.NewRequest(http.MethodGet, "/api/dashboard?range=yesterday", nil)
 	r.AddCookie(loginCookie(t, handler, "viewer"))
 	w := httptest.NewRecorder()
@@ -507,7 +507,7 @@ func TestDashboardWeightAdjustStatusAndAllAccounts(t *testing.T) {
 		autoWeightEnabled:  true,
 		autoWeightInterval: 30 * time.Minute,
 	}, func() time.Time { return now })
-	handler := a.handler()
+	handler := a.handler(t.Context())
 
 	_ = a.subscriptions.RunOnce(context.Background())
 

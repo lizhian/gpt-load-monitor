@@ -298,7 +298,7 @@ func TestDashboardFastModeStatus(t *testing.T) {
 	handler := testApp(t, config{
 		baseURL: upstream.URL, upstreamKey: "k", password: "viewer",
 		sessionKey: strings.Repeat("k", 32), secureCookie: false,
-	}, func() time.Time { return now }).handler()
+	}, func() time.Time { return now }).handler(t.Context())
 
 	cookie := loginCookie(t, handler, "viewer")
 
@@ -681,7 +681,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		handler := testApp(t, config{
 			baseURL: upstreamSrv.URL, upstreamKey: "k", password: "viewer",
 			sessionKey: strings.Repeat("k", 32), autoWeightEnabled: false,
-		}, func() time.Time { return now }).handler()
+		}, func() time.Time { return now }).handler(t.Context())
 		cookie := loginCookie(t, handler, "viewer")
 
 		putsBefore := settingsPutCalls.Load()
@@ -716,7 +716,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 			baseURL: upstreamSrv.URL, upstreamKey: "k", password: "viewer",
 			sessionKey: strings.Repeat("k", 32), autoWeightEnabled: true,
 			autoWeightInterval: 30 * time.Minute, fastModeConfigFile: cfgPath,
-		}, func() time.Time { return now }).handler()
+		}, func() time.Time { return now }).handler(t.Context())
 
 		// Unauthenticated -> 401
 		unauthReq := httptest.NewRequest(http.MethodPut, "/api/fast-mode", strings.NewReader(`{"mode":"always_on"}`))
@@ -883,7 +883,7 @@ func TestFastModeSavesCannotApplyOutOfOrder(t *testing.T) {
 		})
 		a := testApp(t, config{autoWeightEnabled: true, password: "viewer"}, time.Now)
 		a.subscriptions.upstream = gptload.New("https://upstream.test", "admin", transport)
-		h := a.handler()
+		h := a.handler(t.Context())
 		cookie := loginCookie(t, h, "viewer")
 		save := func(mode string) {
 			req := httptest.NewRequest("PUT", "/api/fast-mode", strings.NewReader(`{"mode":"`+mode+`"}`))

@@ -37,9 +37,9 @@ func loginCookie(t *testing.T, h http.Handler, password string) *http.Cookie {
 
 func TestAPIAccess(t *testing.T) {
 	cfg := config{baseURL: "https://upstream.test", password: "viewer", sessionKey: strings.Repeat("k", 32)}
-	readOnly := testApp(t, cfg, time.Now).handler()
+	readOnly := testApp(t, cfg, time.Now).handler(t.Context())
 	cfg.autoWeightEnabled = true
-	writable := testApp(t, cfg, time.Now).handler()
+	writable := testApp(t, cfg, time.Now).handler(t.Context())
 	cookie := loginCookie(t, readOnly, cfg.password)
 	for _, route := range []struct{ method, path string }{
 		{"GET", "/api/dashboard"}, {"GET", "/api/model-cache-rates"}, {"GET", "/api/model-detect"},
@@ -88,7 +88,7 @@ func TestAPIAccess(t *testing.T) {
 func TestSessionExpiryAndLoginLimits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := config{password: "viewer", sessionKey: strings.Repeat("k", 32), secureCookie: true}
-		h := testApp(t, cfg, time.Now).handler()
+		h := testApp(t, cfg, time.Now).handler(t.Context())
 		cookie := loginCookie(t, h, "viewer")
 		if cookie.Name != "__Host-gpt_load_viewer" || cookie.Path != "/" || cookie.MaxAge != 7*24*3600 || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode {
 			t.Fatalf("unexpected cookie attributes: %+v", cookie)
@@ -113,7 +113,7 @@ func TestSessionExpiryAndLoginLimits(t *testing.T) {
 		}
 		other := cfg
 		other.password = "changed"
-		check(testApp(t, other, time.Now).handler(), cookie, 401)
+		check(testApp(t, other, time.Now).handler(t.Context()), cookie, 401)
 		for _, value := range []string{"", "bad", strings.Repeat("A", len(cookie.Value))} {
 			invalid := *cookie
 			invalid.Value = value
@@ -146,7 +146,7 @@ func TestPolicySaveFailuresArePrivate(t *testing.T) {
 		configFile:        filepath.Join(t.TempDir(), "private-name.json"),
 	}
 	a := testApp(t, cfg, time.Now)
-	h := a.handler()
+	h := a.handler(t.Context())
 	cookie := loginCookie(t, h, cfg.password)
 	if err := os.Mkdir(cfg.configFile, 0700); err != nil {
 		t.Fatal(err)
@@ -173,7 +173,7 @@ func TestPolicySaveFailuresArePrivate(t *testing.T) {
 }
 
 func TestUsageRangeControls(t *testing.T) {
-	h := testApp(t, config{password: "viewer"}, time.Now).handler()
+	h := testApp(t, config{password: "viewer"}, time.Now).handler(t.Context())
 	r := httptest.NewRequest("GET", "/", nil)
 	r.AddCookie(loginCookie(t, h, "viewer"))
 	w := httptest.NewRecorder()

@@ -55,7 +55,7 @@ func TestModelCacheRates(t *testing.T) {
 	a := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, func() time.Time {
 		return time.UnixMilli(clock.Load())
 	})
-	handler := a.handler()
+	handler := a.handler(t.Context())
 	cookie := loginCookie(t, handler, "viewer")
 	get := func(query string, authenticated bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "/api/model-cache-rates?"+query, nil)
@@ -154,7 +154,7 @@ func TestModelCacheTimeoutDoesNotHoldDashboard(t *testing.T) {
 	}))
 	defer upstream.Close()
 	a := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, time.Now)
-	handler := a.handler()
+	handler := a.handler(t.Context())
 	cookie := loginCookie(t, handler, "viewer")
 	get := func(path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)

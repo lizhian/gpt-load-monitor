@@ -48,7 +48,6 @@ type modelDetectRunner struct {
 	writable    bool
 
 	mu          sync.Mutex
-	baseCtx     context.Context
 	active      chan struct{}
 	lastRunAt   time.Time
 	nextRunAt   time.Time
@@ -73,19 +72,12 @@ func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStor
 		probe:       loader.Probe,
 		now:         now,
 		writable:    cfg.autoWeightEnabled,
-		baseCtx:     context.Background(),
 		statusError: lastErr,
 		notifyCh:    make(chan struct{}, 1),
 		lastRunAt:   snap.History.LastRunAt(),
 	}
 	runner.reschedule(snap.Config, false)
 	return runner
-}
-
-func (r *modelDetectRunner) SetBaseContext(ctx context.Context) {
-	r.mu.Lock()
-	r.baseCtx = ctx
-	r.mu.Unlock()
 }
 
 func (r *modelDetectRunner) notify() {
@@ -159,7 +151,7 @@ func (r *modelDetectRunner) SaveConfig(input modelDetectConfigInput) (modelDetec
 	return r.statusLocked(), nil
 }
 
-func (r *modelDetectRunner) StartManualRun() (modelDetectStatus, error) {
+func (r *modelDetectRunner) StartManualRun(ctx context.Context) (modelDetectStatus, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cfg := r.store.Config()
@@ -169,10 +161,10 @@ func (r *modelDetectRunner) StartManualRun() (modelDetectStatus, error) {
 	if r.active != nil {
 		return modelDetectStatus{}, errModelDetectRunning
 	}
-	if err := r.baseCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return modelDetectStatus{}, err
 	}
-	r.launchLocked(r.baseCtx, "manual", cfg)
+	r.launchLocked(ctx, "manual", cfg)
 	return r.statusLocked(), nil
 }
 
@@ -195,7 +187,6 @@ func (r *modelDetectRunner) Wait() {
 }
 
 func (r *modelDetectRunner) Start(ctx context.Context) {
-	r.SetBaseContext(ctx)
 	defer r.Wait()
 	r.key.ensureDisabled(ctx)
 	for ctx.Err() == nil {

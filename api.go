@@ -16,7 +16,7 @@ import (
 	"gpt-load-monitor/internal/period"
 )
 
-func (a *app) handler() http.Handler {
+func (a *app) handler(serviceCtx context.Context) http.Handler {
 	assets, err := fs.Sub(web, "web/assets")
 	if err != nil {
 		panic(err)
@@ -44,7 +44,10 @@ func (a *app) handler() http.Handler {
 	api("PUT /api/reset-credit-policy", policyHandler(a.resetCredits.Update))
 	api("GET /api/model-detect", a.getModelDetect)
 	api("PUT /api/model-detect/config", policyHandler(a.updateModelDetectConfig))
-	api("POST /api/model-detect/run", a.runModelDetect)
+	// Accepted jobs outlive the HTTP response, but stop with the service.
+	api("POST /api/model-detect/run", func(w http.ResponseWriter, _ *http.Request) {
+		a.runModelDetect(serviceCtx, w)
+	})
 	mux.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
@@ -123,8 +126,8 @@ func (a *app) updateModelDetectConfig(_ context.Context, input modelDetectConfig
 	return modelDetectResponse{status}, err
 }
 
-func (a *app) runModelDetect(w http.ResponseWriter, _ *http.Request) {
-	status, err := a.modelDetect.StartManualRun()
+func (a *app) runModelDetect(ctx context.Context, w http.ResponseWriter) {
+	status, err := a.modelDetect.StartManualRun(ctx)
 	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, errModelDetectModelRequired) {
