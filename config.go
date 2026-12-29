@@ -83,8 +83,48 @@ func resolveStorageTarget(name, path string) (storageTarget, error) {
 	}
 }
 
-func (a storageTarget) matches(b storageTarget) bool {
-	return os.SameFile(a.info, b.info) && sameStorageName(a.ancestor, a.suffix, b.suffix)
+// Existing objects use file identity. For missing names the volume's
+// rules can differ from the OS default and from Go's Unicode version.
+func (a storageTarget) matches(b storageTarget) (bool, error) {
+	if !os.SameFile(a.info, b.info) {
+		return false, nil
+	}
+	return sameStorageName(a.ancestor, a.suffix, b.suffix)
+}
+
+func sameStorageName(dir, a, b string) (same bool, err error) {
+	if a == b {
+		return true, nil
+	}
+	sep := string(filepath.Separator)
+	if a == "" || b == "" || strings.Count(a, sep) != strings.Count(b, sep) {
+		return false, nil
+	}
+	// Distinct plain ASCII names need no I/O unless only case differs.
+	if strings.IndexFunc(a+b, func(r rune) bool { return r > 127 }) < 0 && !strings.EqualFold(a, b) {
+		return false, nil
+	}
+
+	// Ask the actual volume about ambiguous names, using a private
+	// directory and no user files. Root confines both names to the probe.
+	tmp, err := os.MkdirTemp(dir, ".monitor-path-check-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
+	root, err := os.OpenRoot(tmp)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(a, 0700); err != nil {
+		return false, err
+	}
+	_, err = root.Stat(b)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Different formats must never write the same file. Only CONFIG_FILE can
@@ -109,7 +149,11 @@ func (cfg config) validateStoragePaths() error {
 			return err
 		}
 		for _, other := range owners {
-			if other.matches(target) {
+			same, err := other.matches(target)
+			if err != nil {
+				return fmt.Errorf("compare %s and %s: %w", other.name, f.name, err)
+			}
+			if same {
 				return fmt.Errorf("%s and %s must use different files", other.name, f.name)
 			}
 		}

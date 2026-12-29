@@ -603,6 +603,11 @@ func TestStorageNamesRespectUnicodeEquivalence(t *testing.T) {
 		{"İ", "i\u0307"},
 		{"ﬃ", "ffi"},
 		{"①", "1"},
+		// Newer filesystems may know case pairs and decompositions
+		// that the minimum supported Go toolchain does not.
+		{"\u1c89", "\u1c8a"},
+		{"\U000105c9", "\U000105d2\u0307"},
+		{"x\u0897\u0334", "x\u0334\u0897"},
 		{"\u13a0", "\uab70"}, // Cherokee upper and lower case
 		{"\u13a0ß", "\uab70ss"},
 		{"x" + marks + "\u0328", "x\u0328" + marks},
@@ -621,7 +626,15 @@ func TestStorageNamesRespectUnicodeEquivalence(t *testing.T) {
 			}
 			for _, suffix := range []string{".json", "/state.json"} {
 				cfg := config{autoWeightEnabled: true, fastModeConfigFile: filepath.Join(dir, a+suffix), resetCreditPolicyFile: filepath.Join(dir, b+suffix)}
+				before, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
 				stores, err := openStores(cfg)
+				after, readErr := os.ReadDir(dir)
+				if readErr != nil || len(after) != len(before) {
+					t.Fatalf("storage check left artifacts: %v => %v err=%v", before, after, readErr)
+				}
 				if probe == nil {
 					if err == nil || !strings.Contains(err.Error(), "FAST_MODE_CONFIG_FILE") || !strings.Contains(err.Error(), "RESET_CREDIT_POLICY_FILE") {
 						t.Errorf("missed equivalent policy paths %q and %q: %v", cfg.fastModeConfigFile, cfg.resetCreditPolicyFile, err)
