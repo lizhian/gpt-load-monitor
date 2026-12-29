@@ -1,10 +1,15 @@
 import { bindChoice, byId, createEl } from "./dom.js";
-import { toFiniteNum } from "./format.js";
 import { formatBucketAxisLabel, formatBucketSpan, formatBucketWidthLabel, formatLocalShortTime } from "./time.js";
 import { drawPlot, moveChartFocus, observeSize } from "./chart.js";
 import {
   accessKeyTrend, formatMetric, metricCeiling,
 } from "./access-key-data.js";
+
+/** @import { KeyData, TimeBucket } from "./access-key-data.js" */
+/** @import { RangeView } from "./dashboard-data.js" */
+/** @import { Preset } from "./time.js" */
+/** @import { Plot } from "./chart.js" */
+/** @typedef {ReturnType<typeof accessKeyTrend>} Trend */
 
 const ALL_HIDDEN = "已隐藏全部 AccessKey 曲线，点击上方图例可重新显示。";
 const ACCESS_KEY_FALLBACK_COLORS = [
@@ -28,28 +33,23 @@ function accessKeyPalette() {
     styles.getPropertyValue(`--ak-series-${i}`).trim() || color);
 }
 
+/** @param {TimeBucket} bucket @param {Preset} range */
 function bucketSpan(bucket, range) {
   if (!bucket) return "—";
   return formatBucketSpan(bucket.startMs, bucket.endMs, range, "hour");
 }
 
-function setLiveText(text) {
-  const liveEl = byId("access-keys-trend-live");
-  if (!liveEl) return;
-  liveEl.textContent = text || "";
-}
-
-function drawTimeLabels(plot, chart, spanMs) {
+/** @param {Plot} plot @param {Trend} model @param {number[]} pointsX @param {number} spanMs */
+function drawTimeLabels(plot, model, pointsX, spanMs) {
   const { ctx, colors, cssWidth, padLeft, padRight, plotW, baseY } = plot;
-  const { pointsX } = chart;
-  const count = chart.buckets.length;
+  const count = model.buckets.length;
   // Non-overlapping Asia/Shanghai X-axis time labels
-  const firstBucket = chart.buckets[0];
+  const firstBucket = model.buckets[0];
   ctx.fillStyle = colors.axisText;
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
 
-  const sampleLabel = formatBucketAxisLabel(firstBucket.startMs, chart.range, chart.isDay, spanMs);
+  const sampleLabel = formatBucketAxisLabel(firstBucket.startMs, model.range, model.isDay, spanMs);
   const sampleWidth = Math.max(32, ctx.measureText(sampleLabel).width);
   const minLabelGap = 14;
   const maxLabels = count === 1
@@ -59,7 +59,7 @@ function drawTimeLabels(plot, chart, spanMs) {
   let prevRight = -Infinity;
   for (let k = 0; k < maxLabels; k++) {
     const idx = maxLabels === 1 ? 0 : Math.round((k * (count - 1)) / (maxLabels - 1));
-    const label = formatBucketAxisLabel(chart.buckets[idx].startMs, chart.range, chart.isDay, spanMs);
+    const label = formatBucketAxisLabel(model.buckets[idx].startMs, model.range, model.isDay, spanMs);
     if (!label) continue;
     const w = ctx.measureText(label).width;
     const half = w / 2;
@@ -77,78 +77,65 @@ function drawTimeLabels(plot, chart, spanMs) {
 }
 
 export function createAccessKeyTrend() {
+  const live = byId("access-keys-trend-live");
   const chart = {
-    metric: null,
-    range: null,
-    fromMs: null,
-    toMs: null,
-    buckets: [],
-    series: [],
-    bucketWidthMs: null,
-    isDay: false,
+    /** @type {Set<string>} */
     hiddenKeyIds: new Set(),
+    /** @type {Map<string, number>} */
     colorByKeyId: new Map(),
     hoveredIndex: -1,
     focusedIndex: -1,
+    /** @type {"keyboard" | "tap" | null} */
     interactionSource: null,
+    /** @type {number[]} */
     pointsX: [],
     plotLeft: 0,
     plotRight: 0,
     legendSignature: "",
   };
+  /** @type {RangeView<KeyData>} */
   let current;
+  /** @type {Trend} */
+  let model;
   const metrics = bindChoice(byId("access-keys-trend-metrics"), "metric", () => {
     const label = metrics.label(metrics.value);
     byId("access-keys-trend-selected-metric").textContent = label;
     byId("access-keys-trend-details-summary").textContent = `查看${label}分桶明细`;
     byId("access-keys-trend-table-caption").textContent = `AccessKey ${label}分桶明细`;
-    setLiveText("");
+    live.textContent = "";
     render(current);
   });
 
   function visibleSeriesForChart() {
-    return chart.series.filter((s) => !chart.hiddenKeyIds.has(s.keyId));
+    return model.series.filter((s) => !chart.hiddenKeyIds.has(s.keyId));
   }
 
+  /** @param {RangeView<KeyData>} view */
   function render(view) {
+    const focusedBucket = model?.range === view.range ? model.buckets[chart.focusedIndex] : null;
     current = view;
-    chart.metric = metrics.value;
-    const { range: activeRange, section: { data } } = view;
-    const model = accessKeyTrend(data, activeRange, chart.metric, chart.colorByKeyId, ACCESS_KEY_FALLBACK_COLORS.length);
+    model = accessKeyTrend(view.section.data, view.range, metrics.value, chart.colorByKeyId, ACCESS_KEY_FALLBACK_COLORS.length);
     for (const row of model.series) chart.colorByKeyId.set(row.keyId, row.colorIndex);
 
-    const rangeChanged = chart.range !== activeRange;
-    const focusedBucket = rangeChanged ? null : chart.buckets[chart.focusedIndex];
-    const first = model.buckets[0];
-    const last = model.buckets[model.buckets.length - 1];
-    chart.range = activeRange;
-    chart.fromMs = toFiniteNum(data?.from_ms) ?? first?.startMs ?? null;
-    chart.toMs = toFiniteNum(data?.to_ms) ?? last?.endMs ?? last?.startMs ?? null;
-    chart.buckets = model.buckets;
-    chart.series = model.series;
-    chart.bucketWidthMs = model.bucketWidthMs;
-    chart.isDay = model.isDay;
     chart.hoveredIndex = -1;
 
-    chart.focusedIndex = focusedBucket ? chart.buckets.findIndex((bucket) =>
+    chart.focusedIndex = focusedBucket ? model.buckets.findIndex((bucket) =>
       bucket.startMs === focusedBucket.startMs ||
       (focusedBucket.endMs !== null && bucket.endMs === focusedBucket.endMs)
     ) : -1;
     if (chart.focusedIndex < 0) {
       chart.interactionSource = null;
-      setLiveText("");
+      live.textContent = "";
     }
 
     const winLabelEl = byId("access-keys-trend-window-label");
-    if (winLabelEl) {
-      const { fromMs, toMs } = chart;
-      if (fromMs !== null && toMs !== null && toMs >= fromMs) {
-        const granText = formatBucketWidthLabel(chart.bucketWidthMs);
-        const gran = granText ? `（${granText}）` : "";
-        winLabelEl.textContent = `${formatLocalShortTime(fromMs)} 至 ${formatLocalShortTime(toMs)}${gran}`;
-      } else {
-        winLabelEl.textContent = current.range.label;
-      }
+    const { fromMs, toMs } = model;
+    if (fromMs !== null && toMs !== null && toMs >= fromMs) {
+      const granText = formatBucketWidthLabel(model.bucketWidthMs);
+      const gran = granText ? `（${granText}）` : "";
+      winLabelEl.textContent = `${formatLocalShortTime(fromMs)} 至 ${formatLocalShortTime(toMs)}${gran}`;
+    } else {
+      winLabelEl.textContent = current.range.label;
     }
 
     renderLegend();
@@ -158,9 +145,8 @@ export function createAccessKeyTrend() {
 
   function renderLegend() {
     const legendEl = byId("access-keys-trend-legend");
-    if (!legendEl) return;
 
-    if (chart.series.length === 0) {
+    if (model.series.length === 0) {
       legendEl.replaceChildren();
       legendEl.hidden = true;
       chart.legendSignature = "";
@@ -168,24 +154,24 @@ export function createAccessKeyTrend() {
     }
 
     legendEl.hidden = false;
-    const nextSignature = JSON.stringify(chart.series.map(s => [s.keyId, s.name, s.colorIndex, s.deleted]));
+    const nextSignature = JSON.stringify(model.series.map(s => [s.keyId, s.name, s.colorIndex, s.deleted]));
 
     if (nextSignature === chart.legendSignature) {
       const buttons = legendEl.querySelectorAll("button[data-trend-key-id]");
       for (const btn of buttons) {
-        const isVisible = !chart.hiddenKeyIds.has(btn.getAttribute("data-trend-key-id"));
+        const isVisible = !chart.hiddenKeyIds.has(btn.getAttribute("data-trend-key-id") ?? "");
         btn.setAttribute("aria-pressed", String(isVisible));
       }
       return;
     }
 
     const activeEl = document.activeElement;
-    const focusedKeyId = legendEl.contains(activeEl) ? activeEl.getAttribute("data-trend-key-id") : null;
+    const focusedKeyId = activeEl && legendEl.contains(activeEl) ? activeEl.getAttribute("data-trend-key-id") : null;
 
     legendEl.replaceChildren();
     let buttonToRefocus = null;
 
-    for (const s of chart.series) {
+    for (const s of model.series) {
       const isVisible = !chart.hiddenKeyIds.has(s.keyId);
       const children = [
         createEl("span", {
@@ -221,14 +207,14 @@ export function createAccessKeyTrend() {
     }
   }
 
+  /** @param {Trend["series"]} visibleSeries @param {boolean} announceLive */
   function updateInspect(visibleSeries, announceLive) {
     const inspectEl = byId("access-keys-trend-inspect");
-    if (!inspectEl) return;
 
-    const label = metrics.label(chart.metric);
+    const label = metrics.label(model.metric);
     inspectEl.replaceChildren();
 
-    if (chart.series.length === 0 || chart.buckets.length === 0) {
+    if (model.series.length === 0 || model.buckets.length === 0) {
       const akState = current.section;
       const msg = current.loading && !akState.data
         ? `正在加载${current.range.label}${label}分桶数据…`
@@ -239,20 +225,20 @@ export function createAccessKeyTrend() {
 
     if (visibleSeries.length === 0) {
       inspectEl.textContent = ALL_HIDDEN;
-      if (announceLive) setLiveText(ALL_HIDDEN);
+      if (announceLive) live.textContent = ALL_HIDDEN;
       return;
     }
 
     const activeIdx = chart.hoveredIndex >= 0 ? chart.hoveredIndex : chart.focusedIndex;
-    if (activeIdx >= 0 && activeIdx < chart.buckets.length) {
-      const span = bucketSpan(chart.buckets[activeIdx], chart.range);
+    if (activeIdx >= 0 && activeIdx < model.buckets.length) {
+      const span = bucketSpan(model.buckets[activeIdx], model.range);
       const itemNodes = [];
       const liveParts = [];
 
       for (const s of visibleSeries) {
         const point = s.points[activeIdx];
         const hasVal = point != null;
-        const valText = formatMetric(chart.metric, point);
+        const valText = formatMetric(model.metric, point);
         liveParts.push(`${s.name} ${valText}`);
         itemNodes.push(
           createEl("span", { className: "ak-inspect-item" }, [
@@ -277,62 +263,50 @@ export function createAccessKeyTrend() {
       inspectEl.appendChild(createEl("span", { className: "ak-inspect-list" }, itemNodes));
 
       if (announceLive) {
-        setLiveText(`${label} ${span}：${liveParts.join("，")}`);
+        live.textContent = `${label} ${span}：${liveParts.join("，")}`;
       }
       return;
     }
 
-    const summary = `共 ${chart.buckets.length} 个时间分桶，显示 ${visibleSeries.length}/${chart.series.length} 条曲线`;
+    const summary = `共 ${model.buckets.length} 个时间分桶，显示 ${visibleSeries.length}/${model.series.length} 条曲线`;
     inspectEl.textContent = `${summary}（悬停、轻点或聚焦图表按左右方向键查看明细）。`;
-    if (announceLive) setLiveText(summary);
+    if (announceLive) live.textContent = summary;
   }
 
+  /** @param {boolean} announceLive */
   function draw(announceLive) {
     const canvas = byId("access-keys-trend-canvas", "canvas");
     const emptyEl = byId("access-keys-trend-empty");
-    if (!canvas) return;
 
     const visibleSeries = visibleSeriesForChart();
     updateInspect(visibleSeries, Boolean(announceLive));
 
-    if (chart.series.length === 0 || chart.buckets.length === 0) {
-      canvas.hidden = true;
-      if (emptyEl) {
-        const akState = current.section;
-        const hasErr = Boolean(akState.error || current.globalError);
-        emptyEl.textContent = current.loading && !akState.data
-          ? `正在加载${current.range.label}${metrics.label(chart.metric)}趋势…`
-          : (hasErr && !akState.data ? `${metrics.label(chart.metric)}趋势加载失败` : `该时间范围内暂无${metrics.label(chart.metric)}趋势数据`);
-        emptyEl.hidden = false;
-      }
+    canvas.hidden = !visibleSeries.length || !model.buckets.length;
+    emptyEl.hidden = !canvas.hidden;
+    if (canvas.hidden) {
+      const { section, loading, globalError } = current;
+      const label = metrics.label(model.metric);
+      if (model.series.length && model.buckets.length) emptyEl.textContent = ALL_HIDDEN;
+      else if (loading && !section.data) emptyEl.textContent = `正在加载${current.range.label}${label}趋势…`;
+      else if ((section.error || globalError) && !section.data) emptyEl.textContent = `${label}趋势加载失败`;
+      else emptyEl.textContent = `该时间范围内暂无${label}趋势数据`;
       chart.pointsX = [];
       return;
     }
 
-    if (visibleSeries.length === 0) {
-      canvas.hidden = true;
-      if (emptyEl) {
-        emptyEl.textContent = ALL_HIDDEN;
-        emptyEl.hidden = false;
-      }
-      chart.pointsX = [];
-      return;
-    }
-
-    canvas.hidden = false;
-    if (emptyEl) emptyEl.hidden = true;
-
-    const ceiling = metricCeiling(chart.metric, visibleSeries);
-    drawPlot(canvas, { ceiling, format: value => formatMetric(chart.metric, value), minWidth: 200, padRight: 12, dash: [2, 4] }, plot => {
+    const { fromMs, toMs } = model;
+    if (fromMs === null || toMs === null) return;
+    const ceiling = metricCeiling(model.metric, visibleSeries);
+    drawPlot(canvas, { ceiling, format: value => formatMetric(model.metric, value), minWidth: 200, padRight: 12, dash: [2, 4] }, plot => {
       const { ctx, colors, cssWidth, padLeft, padRight, padTop, plotW, plotH, baseY } = plot;
       const palette = accessKeyPalette();
-      const yFor = (value) => baseY - plotH * Math.max(0, Math.min(1, value / ceiling));
+      const yFor = (/** @type {number} */ value) => baseY - plotH * Math.max(0, Math.min(1, value / ceiling));
 
-      const count = chart.buckets.length;
-      const spanMs = chart.toMs - chart.fromMs;
-      const pointsX = chart.buckets.map(({ startMs, endMs }) => {
+      const count = model.buckets.length;
+      const spanMs = toMs - fromMs;
+      const pointsX = model.buckets.map(({ startMs, endMs }) => {
         const midpoint = (startMs + (endMs ?? startMs)) / 2;
-        const fraction = spanMs > 0 ? (midpoint - chart.fromMs) / spanMs : 0.5;
+        const fraction = spanMs > 0 ? (midpoint - fromMs) / spanMs : 0.5;
         return padLeft + Math.max(0, Math.min(1, fraction)) * plotW;
       });
       chart.pointsX = pointsX;
@@ -404,7 +378,7 @@ export function createAccessKeyTrend() {
         }
       }
 
-      drawTimeLabels(plot, chart, spanMs);
+      drawTimeLabels(plot, model, pointsX, spanMs);
     });
   }
 
@@ -412,9 +386,8 @@ export function createAccessKeyTrend() {
     const detailsEl = byId("access-keys-trend-details", "details");
     const thead = byId("access-keys-trend-table-head");
     const tbody = byId("access-keys-trend-table-body", "tbody");
-    if (!detailsEl || !thead || !tbody) return;
 
-    if (chart.series.length === 0 || chart.buckets.length === 0) {
+    if (model.series.length === 0 || model.buckets.length === 0) {
       detailsEl.hidden = true;
       return;
     }
@@ -453,12 +426,12 @@ export function createAccessKeyTrend() {
     }
     thead.appendChild(createEl("tr", null, headerCells));
 
-    for (let i = 0; i < chart.buckets.length; i++) {
+    for (let i = 0; i < model.buckets.length; i++) {
       const rowCells = [
         createEl("th", {
           attrs: { scope: "row" },
           className: "col-sticky measured",
-          text: bucketSpan(chart.buckets[i], chart.range),
+          text: bucketSpan(model.buckets[i], model.range),
         }),
       ];
       for (const s of visibleSeries) {
@@ -466,7 +439,7 @@ export function createAccessKeyTrend() {
         rowCells.push(
           createEl("td", {
             className: point != null ? "num" : "num text-muted",
-            text: formatMetric(chart.metric, point),
+            text: formatMetric(model.metric, point),
           })
         );
       }
@@ -474,6 +447,7 @@ export function createAccessKeyTrend() {
     }
   }
 
+  /** @param {HTMLCanvasElement} canvas @param {number} clientX */
   function bucketAt(canvas, clientX) {
     const pointsX = chart.pointsX;
     if (!pointsX || pointsX.length === 0) return -1;
@@ -551,7 +525,7 @@ export function createAccessKeyTrend() {
   });
 
   akCanvas.addEventListener("keydown", function (ev) {
-    const len = chart.buckets.length;
+    const len = model.buckets.length;
     if (len === 0 || visibleSeriesForChart().length === 0) return;
     if (moveChartFocus(ev, chart, len)) {
       chart.interactionSource = "keyboard";
@@ -569,7 +543,7 @@ export function createAccessKeyTrend() {
     if (chart.interactionSource === "keyboard" && chart.focusedIndex !== -1) {
       chart.focusedIndex = -1;
       chart.interactionSource = null;
-      setLiveText("");
+      live.textContent = "";
       draw(false);
     }
   });

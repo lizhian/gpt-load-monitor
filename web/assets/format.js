@@ -21,7 +21,7 @@ export function toFiniteNum(v) {
   return null;
 }
 
-/** @param {unknown} v @param {string | null} [fallback] */
+/** @param {unknown} v @param {string} [fallback] */
 export function formatInt(v, fallback) {
   const n = toFiniteNum(v);
   if (n === null) return fallback !== undefined ? fallback : "—";

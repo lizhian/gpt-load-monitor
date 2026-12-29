@@ -194,7 +194,7 @@ export function createDetection(dashboard) {
   }, render);
   const protocol = bindChoice(byId("model-detect-protocol-group"), "detectProtocol", form.edit);
   /** @type {ProtocolLabel} */
-  const protocolLabel = value => protocol.label(value) || value || "—";
+  const protocolLabel = value => protocol.label(value) || "—";
   let triggering = false;
   /** @type {string | null} */
   let runError = null;

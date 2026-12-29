@@ -72,7 +72,7 @@ export function bindChoice(group, key, edit) {
   return {
     select,
     /** @param {string} value */
-    label: value => choices.get(value)?.textContent,
+    label: value => choices.get(value)?.textContent ?? value,
     get value() {
       for (const [value, button] of choices) {
         if (button.getAttribute("aria-pressed") === "true") return value;

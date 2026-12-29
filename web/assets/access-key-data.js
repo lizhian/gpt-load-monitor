@@ -2,6 +2,14 @@ import {
   formatAccessKeyTokens, formatAmount, formatCompactInt, formatPercent, parseNanoUsd, toFiniteNum,
 } from "./format.js";
 
+/** @import * as Wire from "../contract" */
+/** @import { Preset } from "./time.js" */
+/** @typedef {Wire.AccessKeyRow & {stale?: boolean}} KeyRow */
+/** @typedef {Omit<Wire.AccessKeyData, "items"> & {items: KeyRow[] | null}} KeyData */
+/** @typedef {{startMs: number, endMs: number | null}} TimeBucket */
+/** @typedef {{read: (point: Wire.AccessKeyUsagePoint) => number | null, format: (value: number) => string}} Metric */
+
+/** @type {Record<string, Metric>} */
 const metrics = {
   requests: { read: (point) => toFiniteNum(point.request_count), format: formatCompactInt },
   tokens: { read: (point) => toFiniteNum(point.total_tokens), format: formatAccessKeyTokens },
@@ -9,13 +17,15 @@ const metrics = {
   cost: { read: (point) => parseNanoUsd(point.estimated_cost_nano_usd), format: formatAccessKeyTrendCost },
 };
 
+/** @param {KeyRow} item */
 export function getAccessKeyDisplayName(item) {
   const rawName = item && item.name != null ? String(item.name).trim() : "";
   if (rawName) return rawName;
-  if (item && item.id != null && item.id !== "") return `AccessKey #${item.id}`;
+  if (item?.id != null) return `AccessKey #${item.id}`;
   return "未命名 AccessKey";
 }
 
+/** @param {string} id @param {number} paletteSize */
 function preferredColor(id, paletteSize) {
   const num = toFiniteNum(id);
   if (num !== null) {
@@ -29,6 +39,11 @@ function preferredColor(id, paletteSize) {
   return hash % paletteSize;
 }
 
+/**
+ * @param {Array<{keyId: string, colorIndex: number}>} rows
+ * @param {Map<string, number>} previous
+ * @param {number} paletteSize
+ */
 function assignAccessKeyColors(rows, previous, paletteSize) {
   const assigned = new Set();
   const pending = [];
@@ -51,15 +66,18 @@ function assignAccessKeyColors(rows, previous, paletteSize) {
   }
 }
 
+/** @param {number} value */
 function formatAccessKeyTrendCost(value) {
   if (value > 0 && value < 0.0001) return `$${value.toFixed(9).replace(/0+$/, "")}`;
   return formatAmount(value);
 }
 
+/** @param {string} metric @param {number | null | undefined} value */
 export function formatMetric(metric, value) {
   return value == null ? "无数据" : metrics[metric].format(value);
 }
 
+/** @param {string} metric @param {Array<{points: Array<number | null | undefined>}>} series */
 export function metricCeiling(metric, series) {
   if (metric === "cache") return 1;
   let peak = 0;
@@ -74,22 +92,29 @@ export function metricCeiling(metric, series) {
   return 4 * step * Math.max(1, Math.ceil(peak / (4 * step)));
 }
 
+/**
+ * @param {KeyData | null} data
+ * @param {Preset} range
+ * @param {string} metric
+ * @param {Map<string, number>} previous
+ * @param {number} paletteSize
+ */
 export function accessKeyTrend(data, range, metric, previous, paletteSize) {
   const items = data?.items ?? [];
   const eligibleRows = [];
+  /** @type {Map<number, TimeBucket>} */
   const bucketMap = new Map();
   const { read } = metrics[metric];
 
   for (const item of items) {
-    if (!item || typeof item !== "object" || item.stale) continue;
-    if (!Array.isArray(item.series) || item.series.length === 0) continue;
+    if (item.stale || !item.series?.length) continue;
 
+    /** @type {Map<number, number | null>} */
     const pointsByStart = new Map();
     const rowBuckets = [];
     let hasValidPoint = false;
 
     for (const pt of item.series) {
-      if (!pt || typeof pt !== "object") continue;
       const startMs = toFiniteNum(pt.bucket_start_ms);
       if (startMs === null) continue;
       const endMs = toFiniteNum(pt.bucket_end_ms);
@@ -110,7 +135,7 @@ export function accessKeyTrend(data, range, metric, previous, paletteSize) {
     }
 
     const name = getAccessKeyDisplayName(item);
-    const hasId = item.id != null && item.id !== "";
+    const hasId = item.id != null;
     const keyId = hasId ? String(item.id) : name;
     eligibleRows.push({
       keyId,
@@ -132,11 +157,15 @@ export function accessKeyTrend(data, range, metric, previous, paletteSize) {
   }));
 
   const bucketWidthMs = bucketWidth(buckets);
-  const isDay = bucketWidthMs !== null ? bucketWidthMs >= 20 * 3600 * 1000 : range.hours >= 30 * 24;
-  return { buckets, series, bucketWidthMs, isDay };
+  const isDay = bucketWidthMs !== null ? bucketWidthMs >= 20 * 3600 * 1000 : (range.hours ?? 0) >= 30 * 24;
+  const last = buckets.at(-1);
+  const fromMs = toFiniteNum(data?.from_ms) ?? buckets[0]?.startMs ?? null;
+  const toMs = toFiniteNum(data?.to_ms) ?? last?.endMs ?? last?.startMs ?? null;
+  return { range, metric, buckets, series, bucketWidthMs, isDay, fromMs, toMs };
 }
 
 // Prefer the widest complete interval. Older samples may only have starts.
+/** @param {TimeBucket[]} buckets */
 function bucketWidth(buckets) {
   let bucketWidthMs = null;
   for (const b of buckets) {

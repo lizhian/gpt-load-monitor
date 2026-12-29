@@ -83,7 +83,7 @@ export function createAccessKeys(costCell) {
         createEl("div", { className: "cell-entity" }, identityChildren),
       ]),
       costCell(parseNanoUsd(item.estimated_cost_nano_usd), item.estimated_cost_nano_usd),
-      metricCell(totalTokensText, item.total_tokens, formatInt(item.total_tokens, null)),
+      metricCell(totalTokensText, item.total_tokens, item.total_tokens == null ? undefined : formatInt(item.total_tokens)),
       metricCell(reqCountText, item.request_count),
       metricCell(cacheHitText, item.cache_hit_rate),
       costCell(item.cost_per_million_tokens_usd, item.cost_per_million_tokens_usd),

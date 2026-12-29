@@ -3,6 +3,13 @@ import { formatInt, formatPercent, toFiniteNum } from "./format.js";
 import { formatBucketAxisLabel, formatBucketSpan, isDayGranularity, needsDateOnAxis } from "./time.js";
 import { drawPlot, moveChartFocus, observeSize } from "./chart.js";
 
+/** @import * as Wire from "../contract" */
+/** @import { RangeView } from "./dashboard-data.js" */
+/** @import { Preset } from "./time.js" */
+/** @import { Plot } from "./chart.js" */
+/** @typedef {ReturnType<typeof requestTrend>} Trend */
+
+/** @param {number} maxVal */
 function computeNiceMax(maxVal) {
   if (!Number.isFinite(maxVal) || maxVal <= 0) return 4;
   const exp = Math.floor(Math.log10(maxVal));
@@ -18,12 +25,21 @@ function computeNiceMax(maxVal) {
   return nice < 4 ? 4 : nice;
 }
 
+/** @param {number} val */
 function formatAxisTick(val) {
   if (val >= 1e6) return (val / 1e6).toFixed(val % 1e6 === 0 ? 0 : 1) + "M";
   if (val >= 1e3) return (val / 1e3).toFixed(val % 1e3 === 0 ? 0 : 1) + "K";
   return String(Math.round(val));
 }
 
+/**
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {number} x
+ * @param {number} y
+ * @param {number} w
+ * @param {number} h
+ * @param {number} r
+ */
 function drawTopRoundedRect(ctx, x, y, w, h, r) {
   const radius = Math.min(r, h, w / 2);
   if (radius <= 0.5) {
@@ -42,6 +58,7 @@ function drawTopRoundedRect(ctx, x, y, w, h, r) {
 }
 
 // The canvas, keyboard inspector and accessible table use the same buckets.
+/** @param {Wire.Dashboard | null} data @param {Preset} range */
 export function requestTrend(data, range) {
   const granularity = data?.granularity;
   let peak = 0;
@@ -64,6 +81,7 @@ export function requestTrend(data, range) {
   return { series, peak, failed, ceiling: computeNiceMax(Math.max(peak, maxFailures)), range, granularity };
 }
 
+/** @param {Trend["series"]} series */
 function renderBuckets(series) {
   const body = byId("usage-buckets-body", "tbody");
   body.replaceChildren();
@@ -81,6 +99,7 @@ function renderBuckets(series) {
   }
 }
 
+/** @param {Trend} trend @param {number} index */
 function inspect({ series, peak, failed }, index) {
   if (!series.length) return "该时间范围内暂无请求趋势分桶数据。";
   if (series[index]) {
@@ -91,6 +110,7 @@ function inspect({ series, peak, failed }, index) {
   return `共 ${series.length} 个时间分桶，峰值单桶 ${formatInt(peak)} 次请求，累计失败 ${formatInt(failed)} 次（移动指针或按左右键查看明细）。`;
 }
 
+/** @param {Plot} plot @param {Trend} trend @param {number} activeIdx */
 function drawBars(plot, trend, activeIdx) {
   const { ctx, colors, cssWidth, padLeft, padRight, padTop, plotW, plotH, baseY } = plot;
   const { series, range, granularity, ceiling: yMax } = trend;
@@ -130,7 +150,6 @@ function drawBars(plot, trend, activeIdx) {
     }
   }
 
-
   // Space labels evenly between both ends so the last two stay readable on mobile.
   const isDay = isDayGranularity(range, granularity);
   const wideAxisLabel = !isDay && needsDateOnAxis(range);
@@ -156,7 +175,9 @@ function drawBars(plot, trend, activeIdx) {
 export function createUsageTrend() {
   const canvas = byId("usage-trend-canvas", "canvas");
   const empty = byId("usage-chart-empty");
+  /** @type {{hoveredIndex: number, focusedIndex: number, bars: ReturnType<typeof drawBars>}} */
   const chart = { hoveredIndex: -1, focusedIndex: -1, bars: [] };
+  /** @type {Trend} */
   let trend;
 
   function draw() {
@@ -171,6 +192,7 @@ export function createUsageTrend() {
     });
   }
 
+  /** @param {RangeView<Wire.Dashboard>} view */
   function render({ range, section, loading, globalError }) {
     trend = requestTrend(section.data, range);
     renderBuckets(trend.series);
@@ -185,6 +207,7 @@ export function createUsageTrend() {
     draw();
   }
 
+  /** @param {number} clientX */
   function findChartIndexAtClientX(clientX) {
     const rect = canvas.getBoundingClientRect();
     const x = clientX - rect.left;

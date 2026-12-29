@@ -13,8 +13,17 @@ function getChartColors() {
   };
 }
 
+/**
+ * @typedef {{ctx: CanvasRenderingContext2D, colors: ReturnType<typeof getChartColors>,
+ *   cssWidth: number, padLeft: number, padRight: number, padTop: number,
+ *   plotW: number, plotH: number, baseY: number}} Plot
+ * @typedef {{ceiling: number, format: (n: number) => string, minWidth: number,
+ *   padLeft?: number, padRight: number, dash?: number[]}} PlotOptions
+ */
+
 // The drawing callback works in CSS pixels. Each plot chooses its metric,
 // axis format and geometry; both use five ticks on a zero-based grid.
+/** @param {HTMLCanvasElement} canvas @param {PlotOptions} options @param {(plot: Plot) => void} draw */
 export function drawPlot(canvas, options, draw) {
   const { ceiling, format, minWidth, padRight, dash = [] } = options;
   const rect = canvas.getBoundingClientRect();
@@ -64,6 +73,11 @@ export function drawPlot(canvas, options, draw) {
   }
 }
 
+/**
+ * @param {KeyboardEvent} event
+ * @param {{hoveredIndex: number, focusedIndex: number}} chart
+ * @param {number} length
+ */
 export function moveChartFocus(event, chart, length) {
   switch (event.key) {
     case "ArrowRight":
@@ -87,6 +101,7 @@ export function moveChartFocus(event, chart, length) {
   return true;
 }
 
+/** @param {Element} element @param {() => void} render */
 export function observeSize(element, render) {
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(render).observe(element);

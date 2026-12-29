@@ -66,3 +66,20 @@ test("an isolated point uses monthly labels only for a long range without bucket
   assert.equal(trend(7 * 24).isDay, false);
   assert.equal(trend(30 * 24).isDay, true);
 });
+
+test("series, labels and inspection share one selected range and time window", () => {
+  const range = { hours: 6 };
+  const items = [{ id: 1, series: [
+    { bucket_start_ms: 40, request_count: 2 },
+    { bucket_start_ms: 10, bucket_end_ms: 20, request_count: 0 },
+  ] }];
+  const project = data => accessKeyTrend({ items, ...data }, range, "requests", new Map(), 12);
+  const explicit = project({ from_ms: 0, to_ms: 50 });
+  assert.equal(explicit.range, range);
+  assert.equal(explicit.metric, "requests");
+  assert.deepEqual([explicit.fromMs, explicit.toMs], [0, 50]);
+  const inferred = project({});
+  assert.deepEqual([inferred.fromMs, inferred.toMs], [10, 40]);
+  const missing = project({ items: [] });
+  assert.deepEqual([missing.fromMs, missing.toMs], [null, null]);
+});

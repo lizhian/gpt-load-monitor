@@ -5,8 +5,7 @@ import { calendarUsageStart } from "./time.js";
 /** @import * as Wire from "../contract" */
 /** @import { Preset } from "./time.js" */
 /** @import { Payload, Section } from "./section.js" */
-/** @typedef {Wire.AccessKeyRow & {stale?: boolean}} KeyRow */
-/** @typedef {Omit<Wire.AccessKeyData, "items"> & {items: KeyRow[] | null}} KeyData */
+/** @import { KeyData } from "./access-key-data.js" */
 /** @typedef {{start: number | null, usage: Section<Wire.Dashboard>, accessKeys: Section<KeyData>}} PeriodData */
 /** @template T @typedef {{range: Preset, loading: boolean, globalError: string | null, section: Section<T>}} RangeView */
 
