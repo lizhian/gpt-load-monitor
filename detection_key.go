@@ -102,8 +102,12 @@ func (k *detectionKey) ensureDisabled(ctx context.Context) {
 		k.report("uncreated", "")
 	case found.Status == "active":
 		k.disable(found.ID)
-	default:
+	case found.Status == "disabled":
 		k.report("disabled", "")
+	default:
+		const problem = "无法确认检测专用 AccessKey 的状态，请在 GPT-Load 核查是否已停用。"
+		log.Printf("GPT-Load model detect startup key check: %s", problem)
+		k.report("unknown", problem)
 	}
 }
 

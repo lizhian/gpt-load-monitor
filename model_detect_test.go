@@ -738,3 +738,26 @@ func TestOfflineBankFailureNeverUsesKeyOrPublishesPaths(t *testing.T) {
 		t.Errorf("should not request a key before a detector is ready: %v", fake.actions)
 	}
 }
+
+func TestDetectStartupRequiresExplicitDisabledStatus(t *testing.T) {
+	for _, tc := range []struct{ name, extra, want string }{
+		{"missing", "", "unknown"},
+		{"unrecognized", `,"status":"private-state"`, "unknown"},
+		{"disabled", `,"status":"disabled"`, "disabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := gptload.New("https://upstream.test", "admin", transportFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != "GET" || r.URL.Path != "/api/access-keys/options" {
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				}
+				return upstreamData(`[{"id":7,"name":"模型检测"` + tc.extra + `}]`)
+			}))
+			key := newDetectionKey(client, testStores(t).modelDetect)
+			key.ensureDisabled(t.Context())
+			state, problem := key.status()
+			if state != tc.want || (problem != "") != (state == "unknown") || strings.Contains(problem, "private") {
+				t.Errorf("state=%q problem=%q", state, problem)
+			}
+		})
+	}
+}
