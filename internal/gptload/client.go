@@ -119,11 +119,16 @@ func request[T any](ctx context.Context, c *Client, method, path string, write w
 		Message   string `json:"message"`
 		Data      *T     `json:"data"`
 	}
-	decoder := json.NewDecoder(io.LimitReader(response.Body, 4<<20))
+	// Observe one byte past the budget to distinguish a bounded document
+	// from a valid prefix of a larger response.
+	limited := &io.LimitedReader{R: response.Body, N: (4 << 20) + 1}
+	decoder := json.NewDecoder(limited)
 	decoder.UseNumber()
 	err = decoder.Decode(&envelope)
-	if err != nil && response.StatusCode == http.StatusOK {
-		return zero, errors.New("invalid management API response")
+	if response.StatusCode == http.StatusOK {
+		if err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF || limited.N == 0 {
+			return zero, errors.New("invalid management API response")
+		}
 	}
 	if response.StatusCode != http.StatusOK || envelope.Code != json.Number("0") || envelope.ErrorCode != "" {
 		code, _ := envelope.Code.(string)

@@ -13,13 +13,19 @@ import (
 )
 
 func TestManagementContract(t *testing.T) {
+	const success = `{"code":0,"data":{"version":"v1","extra":1}}`
+	atLimit := success + strings.Repeat(" ", 4<<20-len(success))
 	for _, tc := range []struct {
 		name      string
 		status    int
 		body      string
 		wantError string
 	}{
-		{"ok", 200, `{"code":0,"data":{"version":"v1","extra":1}}`, ""},
+		{"ok", 200, success + "\r\n", ""},
+		{"at limit", 200, atLimit, ""},
+		{"oversized suffix", 200, atLimit + " ", "invalid management API response"},
+		{"second object", 200, success + `{"code":1}`, "invalid management API response"},
+		{"invalid suffix", 200, success + "private", "invalid management API response"},
 		{"nonzero", 200, `{"code":1,"message":"private"}`, "management API did not return success"},
 		{"string", 200, `{"code":"0","data":{}}`, "management API did not return success"},
 		{"no data", 200, `{"code":0}`, "management API did not return data"},
@@ -132,4 +138,15 @@ func TestManagementBudgetSharedAcrossMethods(t *testing.T) {
 			t.Errorf("waiter sent a write after cancellation")
 		}
 	})
+}
+
+func TestDamagedCreditAcknowledgementIsUncertain(t *testing.T) {
+	const body = `{"code":0}{"error_code":"reset_credit_rejected"}`
+	c := New("https://upstream.test", "admin", transportFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	err := c.ConsumeResetCredit(t.Context(), 1, 2, "pending")
+	if err == nil || ClassifyCreditFailure(err) != CreditUncertain {
+		t.Fatalf("damaged acknowledgement cannot confirm success or allow a new attempt: %v", err)
+	}
 }
