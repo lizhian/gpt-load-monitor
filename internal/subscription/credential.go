@@ -88,17 +88,19 @@ type CredentialWindow struct {
 }
 
 type CredentialObservation struct {
-	LastAttemptAt *int64 `json:"last_attempt_at_ms"`
-	LastErrorCode string `json:"last_error_code"`
-	State         string `json:"state"`
-	ObservedAt    int64  `json:"observed_at_ms"`
-	Snapshot      *struct {
-		Plan    *PlanSummary `json:"plan_summary"`
-		Account *struct {
-			Email string `json:"email"`
-		} `json:"account_summary"`
-		Windows               []CredentialWindow `json:"quota_windows"`
-		ResetCreditsAvailable *int64             `json:"reset_credits_available"`
-		ResetCredits          []ResetCredit      `json:"reset_credits"`
-	} `json:"snapshot"`
+	LastAttemptAt *int64              `json:"last_attempt_at_ms"`
+	LastErrorCode string              `json:"last_error_code"`
+	State         string              `json:"state"`
+	ObservedAt    int64               `json:"observed_at_ms"`
+	Snapshot      *CredentialSnapshot `json:"snapshot"`
+}
+
+type CredentialSnapshot struct {
+	Plan    *PlanSummary `json:"plan_summary"`
+	Account *struct {
+		Email string `json:"email"`
+	} `json:"account_summary"`
+	Windows               []CredentialWindow `json:"quota_windows"`
+	ResetCreditsAvailable *int64             `json:"reset_credits_available"`
+	ResetCredits          []ResetCredit      `json:"reset_credits"`
 }
