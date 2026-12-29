@@ -68,12 +68,12 @@ func (retry resetCreditRetry) holdsIdentity(now time.Time) bool {
 }
 
 type resetCreditRunner struct {
-	upstream *gptload.Client
-	store    *policyStore[subscription.CreditPolicy]
-	now      func() time.Time
-	slot     chan struct{}
-	retries  map[creditTarget]resetCreditRetry
-	resume   creditTarget // owned by the current slot holder, like retries
+	upstream   *gptload.Client
+	store      *policyStore[subscription.CreditPolicy]
+	now        func() time.Time
+	slot       chan struct{}
+	retries    map[creditTarget]resetCreditRetry
+	unfinished []creditTarget // owned by the current slot holder, like retries
 
 	mu         sync.Mutex
 	cancelScan context.CancelFunc
@@ -206,21 +206,21 @@ func (r *resetCreditRunner) scan(ctx context.Context, p policyVersion[subscripti
 	}
 	defer func() { accounts.remember(r.retries, r.now()) }()
 	failed := 0
-	plan := accounts.plan(r.retries, r.now(), r.resume)
-	r.resume = creditTarget{}
+	plan := accounts.plan(r.retries, r.now(), r.unfinished)
+	r.unfinished = nil
 	for i, member := range plan {
 		if p.superseded() {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
-			r.resume = member.target()
+			r.unfinished = accounts.unfinished(plan[i:])
 			return err
 		}
 		if err := r.processAccount(ctx, p, accounts, member); err != nil {
 			// Retry a partially served account with a fresh budget. If
 			// even the first one used it all, advance to its successor.
 			if i > 0 && ctx.Err() != nil {
-				r.resume = member.target()
+				r.unfinished = accounts.unfinished(plan[i:])
 				return ctx.Err()
 			}
 			failed++

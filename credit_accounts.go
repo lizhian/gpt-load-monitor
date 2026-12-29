@@ -95,12 +95,8 @@ func (all creditAccounts) observe(member creditMember, fresh *subscription.Crede
 	return all[target]
 }
 
-func (a creditTarget) compare(b creditTarget) int {
-	return cmp.Or(cmp.Compare(a.groupID, b.groupID), cmp.Compare(a.credentialID, b.credentialID))
-}
-
 func compareMembers(a, b creditMember) int {
-	return a.target().compare(b.target())
+	return cmp.Or(cmp.Compare(a.group.ID, b.group.ID), cmp.Compare(a.cred.ID, b.cred.ID))
 }
 
 func (all creditAccounts) restore(retries map[creditTarget]resetCreditRetry, now time.Time) {
@@ -136,39 +132,57 @@ func (account *creditAccount) candidate(retries map[creditTarget]resetCreditRetr
 	return creditMember{}, false
 }
 
-func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time, resume creditTarget) []creditMember {
+// Carry only IDs. Rebuild membership and eligibility from the next
+// complete inventory, including when representatives change or disappear.
+func (all creditAccounts) unfinished(tail []creditMember) []creditTarget {
+	var targets []creditTarget
+	seen := make(map[*creditAccount]bool)
+	for _, member := range tail {
+		account := all[creditIdentity{target: member.target()}]
+		if seen[account] {
+			continue
+		}
+		seen[account] = true
+		for _, m := range account.members {
+			targets = append(targets, m.target())
+		}
+	}
+	return targets
+}
+
+func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time, unfinished []creditTarget) []creditMember {
 	all.restore(retries, now)
-	interrupted := all[creditIdentity{target: resume}]
-	var resumed, first, later []creditMember
+	// Finish the previous pass in order. A single cursor is insufficient
+	// when several sibling groups elect different representatives at once.
+	var resumed, pending, regular []creditMember
+	queued := make(map[*creditAccount]bool)
+	for _, target := range unfinished {
+		account := all[creditIdentity{target: target}]
+		if account == nil || queued[account] {
+			continue
+		}
+		queued[account] = true
+		if m, ok := account.candidate(retries); ok {
+			resumed = append(resumed, m)
+		}
+	}
 	for id, account := range all {
-		if id != account.identities[0] {
+		if id != account.identities[0] || queued[account] {
 			continue
 		}
 		m, ok := account.candidate(retries)
 		if !ok {
 			continue
 		}
-		if account == interrupted {
-			// A new representative gets the interrupted account's turn.
-			// The other accounts keep their place after the old cursor.
-			resumed = append(resumed, m)
-			continue
-		}
-		// New passes confirm pending operations first. On a continuation
-		// pending status can change, so order by stable target IDs alone.
-		priority := account.pending
-		if resume != (creditTarget{}) {
-			priority = m.target().compare(resume) >= 0
-		}
-		if priority {
-			first = append(first, m)
+		if account.pending {
+			pending = append(pending, m)
 		} else {
-			later = append(later, m)
+			regular = append(regular, m)
 		}
 	}
-	slices.SortFunc(first, compareMembers)
-	slices.SortFunc(later, compareMembers)
-	return slices.Concat(resumed, first, later)
+	slices.SortFunc(pending, compareMembers)
+	slices.SortFunc(regular, compareMembers)
+	return slices.Concat(resumed, pending, regular)
 }
 
 // A different pending target may have been confirmed this round. Carry

@@ -300,13 +300,13 @@ func TestCreditScanResumesAcrossPendingTransitions(t *testing.T) {
 func TestCreditResumeFollowsAccountWithoutRewindingOtherTargets(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
-		resume     int64
+		unfinished []int64
 		firstReady bool
 		want       []int64
 	}{
-		{"lower representative returns", 8, true, []int64{1, 9, 10, 2, 3}},
-		{"original member offline", 1, false, []int64{8, 2, 3, 9, 10}},
-		{"target missing", 7, false, []int64{8, 9, 10, 2, 3}},
+		{"lower representative returns", []int64{8, 9, 10}, true, []int64{1, 9, 10, 2, 3}},
+		{"original member offline", []int64{1, 8}, false, []int64{8, 2, 3, 9, 10}},
+		{"target missing", []int64{7, 8, 9, 10}, false, []int64{8, 9, 10, 2, 3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			all := make(creditAccounts)
@@ -320,13 +320,50 @@ func TestCreditResumeFollowsAccountWithoutRewindingOtherTargets(t *testing.T) {
 				}
 				all.add(creditMember{group: subscription.Group{ID: 1, ChannelID: "codex"}, cred: cred})
 			}
+			var tail []creditTarget
+			for _, id := range tc.unfinished {
+				tail = append(tail, creditTarget{1, id})
+			}
 			var got []int64
-			for _, m := range all.plan(nil, time.Now(), creditTarget{1, tc.resume}) {
+			for _, m := range all.plan(nil, time.Now(), tail) {
 				got = append(got, m.cred.ID)
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("visited %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCreditScanRemembersTheWholeUnservedTail(t *testing.T) {
+	roster := func(readyLow bool) creditAccounts {
+		all := make(creditAccounts)
+		for _, id := range []int64{1, 2, 3, 4, 9, 14, 15, 21} {
+			cred := subscription.Credential{ID: id, AuthState: "ready"}
+			switch id {
+			case 1, 15:
+				cred.Account.Email = "one@example.test"
+			case 4, 9:
+				cred.Account.Email = "two@example.test"
+			}
+			if !readyLow && (id == 1 || id == 4) {
+				cred.AuthState = "reauthorization_required"
+			}
+			all.add(creditMember{group: subscription.Group{ID: 1, ChannelID: "codex"}, cred: cred})
+		}
+		return all
+	}
+	first := roster(false)
+	plan := first.plan(nil, time.Now(), nil)
+	// 2 and 3 completed. Both 9 and 15 will be represented by lower
+	// IDs next time, with independent accounts interleaved in the tail.
+	remaining := first.unfinished(plan[2:])
+	next := roster(true).plan(nil, time.Now(), remaining)
+	var got []int64
+	for _, m := range next {
+		got = append(got, m.cred.ID)
+	}
+	if !slices.Equal(got, []int64{4, 14, 1, 21, 2, 3}) {
+		t.Fatalf("changed or lost unserved accounts: %v", got)
 	}
 }
