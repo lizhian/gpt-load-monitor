@@ -20,13 +20,18 @@ type monitorState struct {
 	ModelDetect       *modelDetectPersisted      `json:"model_detect,omitempty"`
 }
 
-// Every file and policy request contains exactly one JSON value. Upstream
+// Every file and policy request contains exactly one JSON object. Upstream
 // responses deliberately use a different, forward-compatible decoder.
-func decodeStrictJSON(r io.Reader, dst any) error {
+func decodeStrictJSON[T any](r io.Reader, dst *T) error {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	// Decoding null directly into a struct silently preserves its old
+	// fields. A pointer lets us distinguish null from an empty object.
+	if err := dec.Decode(&dst); err != nil {
 		return err
+	}
+	if dst == nil {
+		return errors.New("expected a JSON object")
 	}
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return errors.New("unexpected trailing content")
@@ -34,7 +39,7 @@ func decodeStrictJSON(r io.Reader, dst any) error {
 	return nil
 }
 
-func readConfigFile(path string, dst any) (bool, error) {
+func readConfigFile[T any](path string, dst *T) (bool, error) {
 	if path == "" {
 		return false, nil
 	}

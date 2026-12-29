@@ -22,7 +22,7 @@ type resetCreditPolicyStatus struct {
 }
 
 type resetCreditPolicyInput struct {
-	Mode                    string  `json:"mode"`
+	Mode                    *string `json:"mode"`
 	Percent                 *int    `json:"percent"`
 	Window                  *string `json:"window"`
 	Minutes                 *int    `json:"minutes"`
@@ -30,7 +30,10 @@ type resetCreditPolicyInput struct {
 }
 
 func (input resetCreditPolicyInput) apply(p subscription.CreditPolicy) (subscription.CreditPolicy, error) {
-	p.Mode = input.Mode
+	p.Mode = ""
+	if input.Mode != nil {
+		p.Mode = *input.Mode
+	}
 	if input.Percent != nil {
 		p.Percent = *input.Percent
 	}
@@ -101,7 +104,8 @@ func newResetCreditRunner(u *gptload.Client, store *policyStore[subscription.Cre
 func (r *resetCreditRunner) save(input resetCreditPolicyInput) (<-chan struct{}, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, err := r.store.Apply(input); err != nil {
+	saved, err := r.store.Apply(input)
+	if err != nil {
 		return nil, err
 	}
 	close(r.policyChanged)
@@ -110,8 +114,9 @@ func (r *resetCreditRunner) save(input resetCreditPolicyInput) (<-chan struct{},
 		r.cancelScan()
 		r.cancelScan = nil
 	}
-	if input.Mode == "manual" {
+	if saved.Mode == "manual" {
 		r.lastError = ""
+		return nil, nil // No immediate scan for manual policy.
 	}
 	return r.policyChanged, nil
 }
@@ -331,7 +336,7 @@ func (r *resetCreditRunner) Update(ctx context.Context, input resetCreditPolicyI
 		return resetCreditResponse{}, err
 	}
 	var syncError string
-	if input.Mode != "manual" {
+	if changed != nil {
 		ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
 		defer cancel()
 		if err := r.run(ctx, changed); err != nil {

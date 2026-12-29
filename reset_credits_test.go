@@ -35,7 +35,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		t.Fatalf("defaults = %+v, err = %v", store, err)
 	}
 	percent, window, minutes, guard := 0, "both", 153722867, 0
-	if _, err := store.resetCredits.Apply(resetCreditPolicyInput{"either", &percent, &window, &minutes, &guard}); err != nil {
+	if _, err := store.resetCredits.Apply(resetCreditPolicyInput{strPtr("either"), &percent, &window, &minutes, &guard}); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := openStores(config{resetCreditPolicyFile: path})
@@ -171,7 +171,7 @@ func testCreditRunner(t *testing.T, now func() time.Time, mode string, transport
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.resetCredits.Apply(resetCreditPolicyInput{Mode: mode}); err != nil {
+	if _, err := store.resetCredits.Apply(resetCreditPolicyInput{Mode: strPtr(mode)}); err != nil {
 		t.Fatal(err)
 	}
 	u := gptload.New("https://upstream.test", "test-key", transport)
@@ -390,7 +390,7 @@ func TestResetCreditPendingObservationChanges(t *testing.T) {
 					return creditResponse(409, `{"error_code":"reset_credit_outcome_unknown"}`)
 				}}
 			runner := s.runner(t)
-			if _, err := runner.save(resetCreditPolicyInput{Mode: tc.mode}); err != nil {
+			if _, err := runner.save(resetCreditPolicyInput{Mode: strPtr(tc.mode)}); err != nil {
 				t.Fatal(err)
 			}
 			if err := runner.RunOnce(t.Context()); err == nil || len(s.keys) != 1 {
@@ -519,7 +519,7 @@ func TestResetCreditManualStopsScan(t *testing.T) {
 				t.Errorf("unexpected call %s", req.URL)
 			}
 			refreshes++
-			if _, err := runner.save(resetCreditPolicyInput{Mode: "manual"}); err != nil {
+			if _, err := runner.save(resetCreditPolicyInput{Mode: strPtr("manual")}); err != nil {
 				t.Error(err)
 			}
 			return creditData(creditObservation)
@@ -528,7 +528,7 @@ func TestResetCreditManualStopsScan(t *testing.T) {
 	if err := runner.RunOnce(t.Context()); err != nil || calls != 0 {
 		t.Fatalf("manual: calls=%d err=%v", calls, err)
 	}
-	if _, err := runner.save(resetCreditPolicyInput{Mode: "quota"}); err != nil {
+	if _, err := runner.save(resetCreditPolicyInput{Mode: strPtr("quota")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := runner.RunOnce(t.Context()); err != nil || refreshes != 1 || calls != 3 {
@@ -796,7 +796,7 @@ func TestReplacedCreditScanCannotPublishOldFailure(t *testing.T) {
 		<-started
 		// The same values can be committed again before the old request exits.
 		for _, mode := range []string{"manual", "quota"} {
-			if _, err := runner.save(resetCreditPolicyInput{Mode: mode}); err != nil {
+			if _, err := runner.save(resetCreditPolicyInput{Mode: strPtr(mode)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -836,7 +836,7 @@ func TestOnlyCurrentCreditSaveMayStartQueuedScan(t *testing.T) {
 				<-busy
 				done := make(chan string, 2)
 				save := func(id, mode string) {
-					status, err := runner.Update(t.Context(), resetCreditPolicyInput{Mode: mode})
+					status, err := runner.Update(t.Context(), resetCreditPolicyInput{Mode: strPtr(mode)})
 					if err != nil || status.SyncError != "" {
 						t.Errorf("%s: save=%v sync=%s", id, err, status.SyncError)
 					}
@@ -876,7 +876,7 @@ func TestFailedCreditSaveKeepsCurrentAndWaitingScan(t *testing.T) {
 		synctest.Wait()
 		go runner.RunOnce(t.Context())
 		synctest.Wait()
-		if _, err := runner.Update(t.Context(), resetCreditPolicyInput{Mode: "manual"}); err != errResetCreditSave {
+		if _, err := runner.Update(t.Context(), resetCreditPolicyInput{Mode: strPtr("manual")}); err != errResetCreditSave {
 			t.Errorf("save failure: %v", err)
 		}
 		close(release)

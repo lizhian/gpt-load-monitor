@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"gpt-load-monitor/internal/subscription"
 )
 
 func testApp(t *testing.T, cfg config, now func() time.Time) *app {
@@ -82,7 +84,7 @@ func TestAPIAccess(t *testing.T) {
 				check(t, readOnly, method, path, true, false, "invalid", 403)
 				check(t, writable, method, path, true, true, "", 403)
 				if method == "PUT" {
-					for _, body := range []string{`{"unexpected":1}`, `{} {}`, `{}` + strings.Repeat(" ", 4096)} {
+					for _, body := range []string{`null`, `{"unexpected":1}`, `{} {}`, `{}` + strings.Repeat(" ", 4096)} {
 						check(t, writable, method, path, true, false, body, 400)
 					}
 				}
@@ -195,5 +197,38 @@ func TestUsageRangeControls(t *testing.T) {
 	}
 	if !strings.Contains(html, `<option value="24h" selected>`) || strings.Count(html, `data-range="`) != 7 {
 		t.Fatal("default or number of ranges changed")
+	}
+}
+
+func TestInvalidPolicyRequestsHaveNoSideEffects(t *testing.T) {
+	now := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
+	cfg := config{autoWeightEnabled: true, password: "viewer", configFile: filepath.Join(t.TempDir(), "monitor.json")}
+	a := testApp(t, cfg, func() time.Time { return now })
+	status, err := a.modelDetect.SaveConfig(modelDetectConfigInput{Enabled: boolPtr(true), ModelID: strPtr("alias")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(29 * time.Minute)
+	// Count writes instead of comparing bytes. A no-op write can still
+	// postpone the first due run or cancel a pending credit scan.
+	writes := 0
+	a.modelDetect.store.persist = func(modelDetectPersisted) error { writes++; return os.ErrPermission }
+	a.resetCredits.store.persist = func(subscription.CreditPolicy) error { writes++; return os.ErrPermission }
+	h := a.handler(t.Context())
+	cookie := loginCookie(t, h, cfg.password)
+	for _, tc := range []struct{ path, body string }{
+		{"/api/model-detect/config", "null"},
+		{"/api/reset-credit-policy", `{"mode":"quota","mode":null}`},
+	} {
+		req := httptest.NewRequest(http.MethodPut, tc.path, strings.NewReader(tc.body))
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status=%d", tc.path, w.Code)
+		}
+	}
+	if writes != 0 || status.NextRunAt != a.modelDetect.Status().NextRunAt || a.resetCredits.Status().Mode != "manual" {
+		t.Fatalf("invalid requests attempted %d writes or changed state", writes)
 	}
 }

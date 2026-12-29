@@ -50,7 +50,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	window := "both"
 	minutes := 15
 	if _, err := app1.resetCredits.save(resetCreditPolicyInput{
-		Mode:                    "quota",
+		Mode:                    strPtr("quota"),
 		Percent:                 &percent,
 		Window:                  &window,
 		Minutes:                 &minutes,
@@ -147,7 +147,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
 			pct := i
-			if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
+			if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: strPtr("quota"), Percent: &pct}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -211,7 +211,7 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	pct := 2
-	if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
+	if _, err := a.resetCredits.save(resetCreditPolicyInput{Mode: strPtr("quota"), Percent: &pct}); err != nil {
 		t.Fatalf("resetCredits.save: %v", err)
 	}
 	if _, err := os.Stat(fastPath); err != nil {
@@ -353,7 +353,7 @@ func TestOverrideDoesNotReplaceShadowedState(t *testing.T) {
 	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: "quota"}); err != nil {
+	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: strPtr("quota")}); err != nil {
 		t.Fatal(err)
 	}
 	s, err = openStores(config{configFile: cfg.configFile})
@@ -385,7 +385,7 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != errFastModeSave {
 		t.Fatalf("Fast mode failure = %v", err)
 	}
-	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: "quota"}); err != errResetCreditSave {
+	if _, err := s.resetCredits.Apply(resetCreditPolicyInput{Mode: strPtr("quota")}); err != errResetCreditSave {
 		t.Fatalf("reset credit failure = %v", err)
 	}
 	if err := s.modelDetect.SetAccessKeyID(7); err == nil {
@@ -426,20 +426,23 @@ func testStores(t *testing.T) policyStores {
 	return stores
 }
 
-func TestConfigRejectsNullFastModeAfterDuplicate(t *testing.T) {
-	for _, unified := range []bool{false, true} {
-		path := filepath.Join(t.TempDir(), "settings.json")
-		raw := `{"mode":"always_on","mode":null,"threshold_usd":10}`
-		cfg := config{fastModeConfigFile: path}
-		if unified {
-			raw = `{"fast_mode":` + raw + `}`
-			cfg = config{configFile: path}
-		}
-		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+func TestConfigRejectsNullPolicyObjectsAndModes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	for _, tc := range []struct {
+		cfg config
+		raw string
+	}{
+		{config{configFile: path}, "null"},
+		{config{fastModeConfigFile: path}, `{"mode":"always_on","mode":null,"threshold_usd":10}`},
+		{config{configFile: path}, `{"fast_mode":{"mode":"always_on","mode":null,"threshold_usd":10}}`},
+		{config{resetCreditPolicyFile: path}, `{"mode":"quota","mode":null,"percent":1,"window":"weekly","minutes":10}`},
+		{config{configFile: path}, `{"reset_credit_policy":{"mode":"quota","mode":null,"percent":1,"window":"weekly","minutes":10}}`},
+	} {
+		if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := openStores(cfg); err == nil {
-			t.Errorf("unified=%t: accepted null fast mode", unified)
+		if _, err := openStores(tc.cfg); err == nil {
+			t.Errorf("accepted invalid config %s", tc.raw)
 		}
 	}
 }
