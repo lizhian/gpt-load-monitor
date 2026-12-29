@@ -359,6 +359,7 @@ func TestResetCreditPendingObservationChanges(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, old, replacement string
 	}{
+		{"identity learned", "quota", `"reset_credits_available":2`, `"account_summary":{"email":"member@example.test"},"reset_credits_available":1`},
 		{"cards changed", "quota", `"reset_credits_available":2`, `"reset_credits_available":1`},
 		{"window changed", "quota", "604800", `604800,"reset_at_ms":2000000`},
 		{"expiry changed", "expiry", "1600000", "1500000"},
@@ -867,4 +868,106 @@ func TestFailedCreditSaveKeepsCurrentAndWaitingScan(t *testing.T) {
 			t.Fatalf("attempted save invalidated work: calls=%d status=%+v", calls, status)
 		}
 	})
+}
+
+func TestCreditRetryFollowsCredentialWhenEmailChanges(t *testing.T) {
+	identified := strings.Replace(creditObservation, `"reset_credits_available":2`, `"account_summary":{"email":"member@example.test"},"reset_credits_available":2`, 1)
+	for _, tc := range []struct{ name, before, after string }{
+		{"learned", creditObservation, identified},
+		{"removed", identified, creditObservation},
+		{"corrected", identified, strings.Replace(identified, "member@", "other@", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := creditScenario{now: time.UnixMilli(1000000), local: tc.before, fresh: tc.before,
+				consume: func() (*http.Response, error) { return upstreamResponse(429, "") }}
+			r := s.runner(t)
+			if err := r.RunOnce(t.Context()); err == nil {
+				t.Fatal("missing rejection")
+			}
+			s.now = s.now.Add(30 * time.Second)
+			s.local, s.fresh, s.consume = tc.after, tc.after, nil
+			if err := r.RunOnce(t.Context()); err != nil || len(s.keys) != 1 {
+				t.Fatalf("skipped cooldown: %v, %v", s.keys, err)
+			}
+			s.now = s.now.Add(30 * time.Second)
+			if err := r.RunOnce(t.Context()); err != nil || len(s.keys) != 2 || s.keys[0] == s.keys[1] || len(r.retries) != 0 {
+				t.Fatalf("retry not resolved: %v, %v", s.keys, err)
+			}
+		})
+	}
+}
+
+func TestCreditRetryRequiresItsReadyTarget(t *testing.T) {
+	const group = "/api/modern/groups/1/credentials"
+	const member = `{"credential_id":11,"auth_state":"ready","account":{"email":"member@example.test"}}`
+	const sibling = `{"credential_id":7,"auth_state":"ready","account":{"email":"member@example.test"}}`
+	rows := member
+	s := creditScenario{now: time.UnixMilli(1000000), fresh: creditObservation,
+		consume: func() (*http.Response, error) { return nil, context.DeadlineExceeded }}
+	r := testCreditRunner(t, func() time.Time { return s.now }, "quota", func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == group {
+			return upstreamData(`{"items":[` + rows + `]}`)
+		}
+		if req.URL.Path == "/api/groups/1/credentials/7/observation-refresh" && len(s.keys) == 2 {
+			return upstreamData(creditObservation)
+		}
+		return s.transport(t)(req)
+	})
+	if err := r.RunOnce(t.Context()); err == nil {
+		t.Fatal("expected pending operation")
+	}
+	s.consume = nil
+	s.now = s.now.Add(time.Minute)
+	rows = sibling
+	if err := r.RunOnce(t.Context()); err != nil || len(s.keys) != 1 || len(r.retries) != 1 {
+		t.Fatalf("retried missing target or consumed via sibling: err=%v keys=%v", err, s.keys)
+	}
+	rows = sibling + "," + member
+	if err := r.RunOnce(t.Context()); err != nil || len(s.keys) != 2 || s.keys[0] != s.keys[1] || len(r.retries) != 0 {
+		t.Fatalf("failed to resolve original operation when ready: err=%v keys=%v", err, s.keys)
+	}
+}
+
+func TestMergedAccountsConfirmOnlyOnePendingCreditPerScan(t *testing.T) {
+	// Initially the two upstream identities are unknown and both attempts
+	// time out. On the next scan both credentials identify one account.
+	merged := false
+	keys := map[string][]string{}
+	runner := testCreditRunner(t, time.Now, "quota", func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/modern/groups":
+			return upstreamData(oneCreditGroup)
+		case "/api/modern/groups/1/credentials":
+			extra := ""
+			if merged {
+				extra = `,"account":{"email":"member@example.test"}`
+			}
+			return upstreamData(`{"items":[{"credential_id":11,"auth_state":"ready"` + extra + `},{"credential_id":12,"auth_state":"ready"` + extra + `}]}`)
+		}
+		if strings.HasSuffix(r.URL.Path, "/observation-refresh") {
+			return upstreamData(creditObservation)
+		}
+		keys[r.URL.Path] = append(keys[r.URL.Path], r.Header.Get("Idempotency-Key"))
+		if !merged {
+			return nil, context.DeadlineExceeded
+		}
+		return upstreamData(`{}`)
+	})
+	if err := runner.RunOnce(t.Context()); err == nil || len(runner.retries) != 2 {
+		t.Fatalf("expected two pending attempts: %v", err)
+	}
+	merged = true
+	for _, remaining := range []int{1, 0} {
+		if err := runner.RunOnce(t.Context()); err != nil || len(runner.retries) != remaining {
+			t.Fatalf("want %d pending operations, got %d: %v", remaining, len(runner.retries), err)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("unexpected targets %v", keys)
+	}
+	for path, attempts := range keys {
+		if len(attempts) != 2 || attempts[0] != attempts[1] {
+			t.Errorf("target %s used keys %v", path, attempts)
+		}
+	}
 }
