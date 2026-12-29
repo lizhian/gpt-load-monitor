@@ -42,8 +42,13 @@ func TestRequestBatchWorkersAndCoverage(t *testing.T) {
 
 func TestIncompleteCredentialsCannotAuthorizeBackgroundWrites(t *testing.T) {
 	for name, inventory := range map[string]string{
-		"short":       `{"pagination":{"page":1,"total_pages":1,"total_items":2},"items":[{"credential_id":1,"auth_state":"ready"}]}`,
-		"invalid row": `{"pagination":{"total_items":2},"items":[{"credential_id":1,"auth_state":"ready","observation":` + creditObservation + `},null]}`,
+		"ambiguous ID":      `{"items":[{"credential_id":11,"credential_id":null,"auth_state":"ready"}]}`,
+		"case alias":        `{"items":[{"credential_id":11,"CREDENTIAL_ID":12,"auth_state":"ready"}]}`,
+		"escaped alias":     `{"items":[{"credential_id":11,"auth_state":"unavailable","auth_\u0073tate":"ready"}]}`,
+		"reused list":       `{"items":[{"credential_id":11,"auth_state":"ready"}],"items":[{"credential_id":12}]}`,
+		"reused after null": `{"items":[{"credential_id":11,"auth_state":"ready"}],"items":[null]}`,
+		"short":             `{"pagination":{"page":1,"total_pages":1,"total_items":2},"items":[{"credential_id":1,"auth_state":"ready"}]}`,
+		"invalid row":       `{"pagination":{"total_items":2},"items":[{"credential_id":1,"auth_state":"ready","observation":` + creditObservation + `},null]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var unexpected atomic.Int32
@@ -80,6 +85,7 @@ func TestConflictingInventoryIDsStopActionsAtTheList(t *testing.T) {
 	const key = `{"id":9,"name":"模型检测","status":"disabled"}`
 	for _, tc := range []struct{ name, groups, keys string }{
 		{"duplicate", group + "," + group, key + `,{"id":9,"name":"other","status":"active"}`},
+		{"repeated field", `{"id":2,"ID":1,"channel_id":"codex","connection_type":"subscription","enabled":true,"model_names":["astra"]}`, `{"id":5,"id":9,"name":"模型检测","status":"disabled"}`},
 		{"invalid", group + ",null", key + `,{"name":"模型检测","status":"active"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -50,7 +50,8 @@ func checkGoBoundaries(t *testing.T, files *token.FileSet, name string, file *as
 		"subscription": {"period", "usage"},
 		"fastmode":     {"subscription"},
 		"detection":    {"period"},
-		"gptload":      {"period", "subscription", "usage"},
+		"jsondoc":      {},
+		"gptload":      {"jsondoc", "period", "subscription", "usage"},
 		"fingerprint":  {"detection"},
 	}
 	dir := path.Dir(name)

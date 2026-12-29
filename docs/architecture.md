@@ -35,7 +35,8 @@ internal/usage         → period
 internal/subscription  → period, usage
 internal/fastmode      → subscription
 internal/detection     → period
-internal/gptload       → period, subscription, usage
+internal/jsondoc       → 无内部依赖
+internal/gptload       → jsondoc, period, subscription, usage
 internal/fingerprint   → detection, Dubias SDK
 ```
 
@@ -49,6 +50,7 @@ internal/fingerprint   → detection, Dubias SDK
 | --- | --- | --- |
 | 启动、会话和权限 | `main.go` 传入 os.Getenv，`config.go` 独占变量名与解析，`viewer.go` 持有会话材料和限流窗口，`api.go` 注册路由 | 登录、退出、首页、静态资源、健康检查与 API 规则分离。写操作先鉴权再判断只读。 |
 | 配置 | `state_file.go` 统一文档，`policyStore` 原子发布两种值策略及各自的失效通知，`modelDetectStore` 管理检测记录 | 兼容旧路径。配置和缓存路径由 `config.go` 解析，可写时检查冲突。数据校验通过且落盘成功才可见，缺省和零值有不同语义。 |
+| JSON 输入 | `internal/jsondoc` 为策略请求、配置文件、价格字典与管理响应检查字段身份 | 结构体字段按标准库别名匹配，字典按精确键匹配。策略和文件拒绝未知字段，管理响应允许扩展。 |
 | 管理接口 | `internal/gptload.Client`，全实例共享客户端和 8 个请求槽，`batch.go` 限制每批的工作协程数量 | 禁止重定向，8 秒超时，管理信封与错误信息不透传。 |
 | 看板 | `dashboard.go` 每次请求组装 dashboardResponse | 各区独立失败。日志采样和历史 Key 查询无需等待分组名。健康、历史 Key 或日志降级不影响其他可用数据。 |
 | 用量 | `internal/period` 的 Preset、Span 和 `internal/usage` 的 Report、Summary | 模板按时段输出自然日偏移或滚动小时数。前端仅将时段名称用于标识，图表与缓存读取边界信息。金额按纳美元字符串传输，未定价、缺失和零值分开。 |

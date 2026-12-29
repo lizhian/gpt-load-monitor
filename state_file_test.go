@@ -385,12 +385,14 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	}
 }
 
-func TestConfigRejectsNullPolicyObjectsAndModes(t *testing.T) {
+func TestConfigRejectsAmbiguousPolicyObjectsAndModes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	for _, tc := range []struct {
 		cfg config
 		raw string
 	}{
+		{config{configFile: path}, `{"fast_mode":{"mode":"always_on","threshold_usd":10},"fast_mode":{"mode":"always_off"}}`},
+		{config{fastModeConfigFile: path}, `{"mode":"always_on","Mode":"always_off","threshold_usd":10}`},
 		{config{configFile: path}, "null"},
 		{config{fastModeConfigFile: path}, `{"mode":"always_on","mode":null,"threshold_usd":10}`},
 		{config{configFile: path}, `{"fast_mode":{"mode":"always_on","mode":null,"threshold_usd":10}}`},

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gpt-load-monitor/internal/jsondoc"
 	"gpt-load-monitor/internal/period"
 )
 
@@ -91,7 +92,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 func policyHandler[Input, Output any](update func(context.Context, Input) (Output, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var input Input
-		if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 4096), &input); err != nil {
+		if err := jsondoc.ReadStrict(http.MaxBytesReader(w, r.Body, 4096), &input); err != nil {
 			writeError(w, http.StatusBadRequest, "配置请求格式无效。")
 			return
 		}

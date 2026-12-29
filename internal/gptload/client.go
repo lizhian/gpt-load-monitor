@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"gpt-load-monitor/internal/jsondoc"
 )
 
 // MaxConcurrentRequests applies across requests from all components of a monitor.
@@ -167,7 +169,7 @@ func decodeResponse[T any](response *http.Response, method string) (T, error) {
 		Message   string          `json:"message"`
 		Data      *T              `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
+	if err := jsondoc.Unmarshal(raw, &envelope); err != nil {
 		return zero, errInvalidResponse
 	}
 	if string(envelope.Code) != "0" {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"gpt-load-monitor/internal/jsondoc"
 	"gpt-load-monitor/internal/subscription"
 )
 
@@ -198,7 +198,7 @@ func subscriptionPrices(raw string) (map[string]float64, error) {
 		return prices, nil
 	}
 	var overrides map[string]float64
-	if err := json.Unmarshal([]byte(raw), &overrides); err != nil || overrides == nil {
+	if err := jsondoc.Unmarshal([]byte(raw), &overrides); err != nil || overrides == nil {
 		return nil, errors.New("SUBSCRIPTION_MONTHLY_PRICES must be a JSON object of monthly USD prices")
 	}
 	seen := make(map[string]float64)

@@ -21,6 +21,9 @@ func TestManagementContract(t *testing.T) {
 		body      string
 		wantError string
 	}{
+		{"duplicate envelope", 200, `{"code":1,"code":0,"data":{}}`, "invalid management API response"},
+		{"duplicate content", 200, `{"code":0,"data":{"version":"v1","ver\u0073ion":"v2"}}`, "invalid management API response"},
+		{"forward compatible", 200, `{"code":0,"data":{"version":"v1","more":{"A":1,"a":2},"X":true,"x":false}}`, ""},
 		{"ok", 200, success + "\r\n", ""},
 		{"at limit", 200, atLimit, ""},
 		{"oversized suffix", 200, atLimit + " ", "invalid management API response"},

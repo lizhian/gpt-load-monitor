@@ -203,6 +203,8 @@ func TestInvalidPolicyRequestsHaveNoSideEffects(t *testing.T) {
 	h := a.handler(t.Context())
 	cookie := loginCookie(t, h, cfg.password)
 	for _, tc := range []struct{ path, body string }{
+		{"/api/model-detect/config", `{"enabled":false,"enabled":true}`},
+		{"/api/reset-credit-policy", `{"mode":"manual","MODE":"quota"}`},
 		{"/api/model-detect/config", "null"},
 		{"/api/reset-credit-policy", `{"mode":"quota","mode":null}`},
 	} {

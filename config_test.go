@@ -97,7 +97,7 @@ func TestSubscriptionPrices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range []string{`null`, `{"Plus":-5}`, `{"Pro":100,"Pro200":200}`, `{"Team":"30"}`} {
+	for _, raw := range []string{`null`, `{"Plus":-5}`, `{"Pro":100,"Pro200":200}`, `{"Team":20,"Team":30}`, `{"Team":"30"}`} {
 		if _, err := subscriptionPrices(raw); err == nil {
 			t.Errorf("accepted invalid prices %s", raw)
 		}

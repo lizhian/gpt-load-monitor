@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sync"
 
 	"gpt-load-monitor/internal/detection"
 	"gpt-load-monitor/internal/fastmode"
+	"gpt-load-monitor/internal/jsondoc"
 	"gpt-load-monitor/internal/subscription"
 )
 
@@ -18,25 +18,6 @@ type monitorState struct {
 	FastMode          *fastmode.Config           `json:"fast_mode,omitempty"`
 	ResetCreditPolicy *subscription.CreditPolicy `json:"reset_credit_policy,omitempty"`
 	ModelDetect       *modelDetectPersisted      `json:"model_detect,omitempty"`
-}
-
-// Every file and policy request contains exactly one JSON object. Upstream
-// responses deliberately use a different, forward-compatible decoder.
-func decodeStrictJSON[T any](r io.Reader, dst *T) error {
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
-	// Decoding null directly into a struct silently preserves its old
-	// fields. A pointer lets us distinguish null from an empty object.
-	if err := dec.Decode(&dst); err != nil {
-		return err
-	}
-	if dst == nil {
-		return errors.New("expected a JSON object")
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return errors.New("unexpected trailing content")
-	}
-	return nil
 }
 
 func readConfigFile[T any](path string, dst *T) (bool, error) {
@@ -51,7 +32,7 @@ func readConfigFile[T any](path string, dst *T) (bool, error) {
 		return false, fmt.Errorf("read config file %q: %w", path, err)
 	}
 	defer f.Close()
-	if err := decodeStrictJSON(f, dst); err != nil {
+	if err := jsondoc.ReadStrict(f, dst); err != nil {
 		return false, fmt.Errorf("parse config file %q: %w", path, err)
 	}
 	return true, nil
