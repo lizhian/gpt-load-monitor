@@ -68,15 +68,15 @@ func (retry resetCreditRetry) holdsIdentity(now time.Time) bool {
 }
 
 type resetCreditRunner struct {
-	upstream   *gptload.Client
-	store      *policyStore[subscription.CreditPolicy]
-	now        func() time.Time
-	slot       chan struct{}
-	retries    map[creditTarget]resetCreditRetry
-	unfinished []creditTarget // owned by the current slot holder, like retries
+	upstream *gptload.Client
+	store    *policyStore[subscription.CreditPolicy]
+	now      func() time.Time
+	slot     chan struct{}
+	retries  map[creditTarget]resetCreditRetry
 
 	mu         sync.Mutex
 	cancelScan context.CancelFunc
+	unfinished creditBacklog
 	lastRunAt  int64
 	lastError  string
 	writable   bool
@@ -103,6 +103,8 @@ func (r *resetCreditRunner) save(input resetCreditPolicyInput) (policyVersion[su
 		r.cancelScan()
 		r.cancelScan = nil
 	}
+	// A new policy discards ordering hints, never outstanding operations.
+	r.unfinished = nil
 	// A new commit has no report until its own scan finishes.
 	r.lastRunAt = 0
 	r.lastError = ""
@@ -160,15 +162,18 @@ func (r *resetCreditRunner) run(ctx context.Context, p policyVersion[subscriptio
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r.cancelScan = cancel
+	backlog := r.unfinished
+	r.unfinished = nil
 	r.mu.Unlock()
 
-	err := r.scan(ctx, p)
+	next, err := r.scan(ctx, p, backlog)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if p.superseded() {
 		return nil
 	}
 	r.cancelScan = nil
+	r.unfinished = next
 	r.lastRunAt = r.now().UnixMilli()
 	r.lastError = ""
 	if err != nil {
@@ -198,39 +203,36 @@ func (r *resetCreditRunner) accounts(ctx context.Context) (creditAccounts, error
 	return accounts, nil
 }
 
-func (r *resetCreditRunner) scan(ctx context.Context, p policyVersion[subscription.CreditPolicy]) error {
+func (r *resetCreditRunner) scan(ctx context.Context, p policyVersion[subscription.CreditPolicy], backlog creditBacklog) (creditBacklog, error) {
 	accounts, err := r.accounts(ctx)
 	if err != nil {
 		log.Printf("GPT-Load reset credit accounts: %v", err)
-		return errors.New("订阅账号拉取失败，本轮未使用重置卡。")
+		return backlog, errors.New("订阅账号拉取失败，本轮未使用重置卡。")
 	}
 	defer func() { accounts.remember(r.retries, r.now()) }()
 	failed := 0
-	plan := accounts.plan(r.retries, r.now(), r.unfinished)
-	r.unfinished = nil
+	plan := accounts.plan(r.retries, r.now(), backlog)
 	for i, member := range plan {
 		if p.superseded() {
-			return nil
+			return nil, nil
 		}
 		if err := ctx.Err(); err != nil {
-			r.unfinished = accounts.unfinished(plan[i:])
-			return err
+			return accounts.unfinished(plan[i:]), err
 		}
 		if err := r.processAccount(ctx, p, accounts, member); err != nil {
 			// Retry a partially served account with a fresh budget. If
 			// even the first one used it all, advance to its successor.
 			if i > 0 && ctx.Err() != nil {
-				r.unfinished = accounts.unfinished(plan[i:])
-				return ctx.Err()
+				return accounts.unfinished(plan[i:]), ctx.Err()
 			}
 			failed++
 			log.Printf("GPT-Load reset credit %v", err)
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("本轮 %d 个订阅账号刷新或使用重置卡失败，详见服务端日志。", failed)
+		return nil, fmt.Errorf("本轮 %d 个订阅账号刷新或使用重置卡失败，详见服务端日志。", failed)
 	}
-	return nil
+	return nil, nil
 }
 
 func (r *resetCreditRunner) processAccount(ctx context.Context, p policyVersion[subscription.CreditPolicy], accounts creditAccounts, rep creditMember) error {

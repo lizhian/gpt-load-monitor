@@ -132,10 +132,13 @@ func (account *creditAccount) candidate(retries map[creditTarget]resetCreditRetr
 	return creditMember{}, false
 }
 
-// Carry only IDs. Rebuild membership and eligibility from the next
-// complete inventory, including when representatives change or disappear.
-func (all creditAccounts) unfinished(tail []creditMember) []creditTarget {
-	var targets []creditTarget
+// One unfinished account gets one position, even if it splits before
+// the next scan. Identity hints only restore order. They do not authorize
+// a charge or merge accounts in the new inventory.
+type creditBacklog [][]creditIdentity
+
+func (all creditAccounts) unfinished(tail []creditMember) creditBacklog {
+	var backlog creditBacklog
 	seen := make(map[*creditAccount]bool)
 	for _, member := range tail {
 		account := all[creditIdentity{target: member.target()}]
@@ -143,27 +146,33 @@ func (all creditAccounts) unfinished(tail []creditMember) []creditTarget {
 			continue
 		}
 		seen[account] = true
-		for _, m := range account.members {
-			targets = append(targets, m.target())
+		// Prefer the same subscription after a split. A reassigned
+		// credential is only a fallback if that account disappeared.
+		aliases := slices.Clone(account.identities)
+		key := creditIdentity{account: member.group.AccountKey(member.cred)}
+		if i := slices.Index(aliases, key); i > 0 {
+			aliases[0], aliases[i] = aliases[i], aliases[0]
 		}
+		backlog = append(backlog, aliases)
 	}
-	return targets
+	return backlog
 }
 
-func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time, unfinished []creditTarget) []creditMember {
+func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now time.Time, unfinished creditBacklog) []creditMember {
 	all.restore(retries, now)
-	// Finish the previous pass in order. A single cursor is insufficient
-	// when several sibling groups elect different representatives at once.
 	var resumed, pending, regular []creditMember
 	queued := make(map[*creditAccount]bool)
-	for _, target := range unfinished {
-		account := all[creditIdentity{target: target}]
-		if account == nil || queued[account] {
-			continue
-		}
-		queued[account] = true
-		if m, ok := account.candidate(retries); ok {
-			resumed = append(resumed, m)
+	for _, aliases := range unfinished {
+		for _, id := range aliases {
+			account := all[id]
+			if account == nil || queued[account] {
+				continue
+			}
+			queued[account] = true
+			if m, ok := account.candidate(retries); ok {
+				resumed = append(resumed, m)
+				break
+			}
 		}
 	}
 	for id, account := range all {

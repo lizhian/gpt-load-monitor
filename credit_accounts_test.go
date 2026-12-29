@@ -222,6 +222,12 @@ func TestCreditScanMakesProgressAfterTimeout(t *testing.T) {
 		if len(completed) != 7 {
 			t.Fatalf("unserved accounts after two scans: completed=%v", completed)
 		}
+		if len(r.unfinished) == 0 {
+			t.Fatal("expected the last refresh to be interrupted")
+		}
+		if _, err := r.save(resetCreditPolicyInput{Mode: ptr("manual")}); err != nil || len(r.unfinished) != 0 {
+			t.Fatalf("obsolete scan order survived manual policy: %v", err)
+		}
 	})
 }
 
@@ -320,9 +326,9 @@ func TestCreditResumeFollowsAccountWithoutRewindingOtherTargets(t *testing.T) {
 				}
 				all.add(creditMember{group: subscription.Group{ID: 1, ChannelID: "codex"}, cred: cred})
 			}
-			var tail []creditTarget
+			var tail creditBacklog
 			for _, id := range tc.unfinished {
-				tail = append(tail, creditTarget{1, id})
+				tail = append(tail, []creditIdentity{{target: creditTarget{1, id}}})
 			}
 			var got []int64
 			for _, m := range all.plan(nil, time.Now(), tail) {
@@ -365,5 +371,44 @@ func TestCreditScanRemembersTheWholeUnservedTail(t *testing.T) {
 	}
 	if !slices.Equal(got, []int64{4, 14, 1, 21, 2, 3}) {
 		t.Fatalf("changed or lost unserved accounts: %v", got)
+	}
+}
+
+// Multiple old aliases are evidence for the same turn. They can recover
+// one turn after a change in group, but cannot produce six turns when
+// the account splits and block an independent account waiting behind it.
+func TestCreditBacklogKeepsOneTurnPerAccount(t *testing.T) {
+	member := func(group, id int64, email string, ready bool) creditMember {
+		c := subscription.Credential{ID: id, AuthState: "ready"}
+		if !ready {
+			c.AuthState = "reauthorization_required"
+		}
+		c.Account.Email = email
+		return creditMember{group: subscription.Group{ID: group, ChannelID: "codex"}, cred: c}
+	}
+	old := make(creditAccounts)
+	old.add(member(1, 1, "a@example.test", true))
+	old.add(member(1, 2, "a@example.test", true))
+	old.add(member(1, 3, "b@example.test", true))
+	old.add(member(1, 4, "b@example.test", false))
+	old.add(member(1, 5, "c@example.test", true))
+	old.add(member(1, 6, "d@example.test", true))
+	backlog := old.unfinished(old.plan(nil, time.Now(), nil))
+	if len(backlog) != 4 {
+		t.Fatalf("turns=%d, want 4", len(backlog))
+	}
+	all := make(creditAccounts)
+	for _, m := range []creditMember{
+		member(1, 1, "another@example.test", true), member(1, 2, "a@example.test", true),
+		member(1, 4, "", true), member(2, 8, "c@example.test", true), member(1, 6, "d@example.test", true),
+	} {
+		all.add(m)
+	}
+	var got []int64
+	for _, m := range all.plan(nil, time.Now(), backlog) {
+		got = append(got, m.cred.ID)
+	}
+	if !slices.Equal(got, []int64{2, 4, 8, 6, 1}) {
+		t.Fatalf("served out of turn: %v", got)
 	}
 }
