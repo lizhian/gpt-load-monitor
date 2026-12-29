@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -130,6 +132,18 @@ func request[T any](ctx context.Context, c *Client, method, path string, write w
 
 var errInvalidResponse = errors.New("invalid management API response")
 
+// Empty errors and ordinary proxy messages carry only an HTTP status.
+// A byte order mark or a declared JSON media type signals structured
+// content even if the first object delimiter was damaged.
+func plainHTTPError(header http.Header, body []byte) bool {
+	if len(body) == 0 {
+		return true
+	}
+	mediaType, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	return mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") &&
+		body[0] != '{' && body[0] != '[' && !bytes.HasPrefix(body, []byte("\uFEFF"))
+}
+
 func decodeResponse[T any](response *http.Response, method string) (T, error) {
 	const maxBytes = 4 << 20
 	var zero T
@@ -141,8 +155,11 @@ func decodeResponse[T any](response *http.Response, method string) (T, error) {
 	// JSON reply, however, may have lost a business code that overrides
 	// the status. Never confirm or reject a write from a partial document.
 	body := bytes.TrimSpace(raw)
-	if response.StatusCode != http.StatusOK && (len(body) == 0 || body[0] != '{' && body[0] != '[') {
+	if response.StatusCode != http.StatusOK && plainHTTPError(response.Header, body) {
 		return zero, &apiError{status: response.StatusCode}
+	}
+	if len(body) == 0 || body[0] != '{' {
+		return zero, errInvalidResponse
 	}
 	var envelope struct {
 		Code      json.RawMessage `json:"code"`
@@ -153,7 +170,7 @@ func decodeResponse[T any](response *http.Response, method string) (T, error) {
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return zero, errInvalidResponse
 	}
-	if response.StatusCode != http.StatusOK || string(envelope.Code) != "0" || envelope.ErrorCode != "" {
+	if string(envelope.Code) != "0" {
 		var code string
 		if len(envelope.Code) > 0 && envelope.Code[0] == '"' {
 			_ = json.Unmarshal(envelope.Code, &code)
@@ -161,6 +178,11 @@ func decodeResponse[T any](response *http.Response, method string) (T, error) {
 		return zero, &apiError{
 			status: response.StatusCode, code: code, errorCode: envelope.ErrorCode, message: envelope.Message,
 		}
+	}
+	// A numeric success code cannot coexist with an HTTP failure or a
+	// recognized business failure, even in a legacy message field.
+	if _, failure := creditFailureSignal(envelope.Message); response.StatusCode != http.StatusOK || envelope.ErrorCode != "" || failure {
+		return zero, errInvalidResponse
 	}
 	if envelope.Data != nil {
 		return *envelope.Data, nil

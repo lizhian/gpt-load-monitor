@@ -158,6 +158,24 @@ const (
 	CreditNotSent
 )
 
+// Legacy deployments can put a business code in any of three fields.
+// An uncertain outcome always wins over a conflicting rejection.
+func creditFailureSignal(fields ...string) (CreditFailure, bool) {
+	rejected := false
+	for _, code := range fields {
+		switch strings.ToLower(strings.TrimSpace(code)) {
+		case "reset_credit_rejected", "reset_credit_unavailable", "credential_reauthorization_required":
+			rejected = true
+		case "reset_credit_outcome_unknown", "reset_credit_preparation_failed":
+			return CreditUncertain, true
+		}
+	}
+	if rejected {
+		return CreditRejected, true
+	}
+	return CreditUncertain, false
+}
+
 // A business code takes precedence over HTTP status: a rejection can be a
 // 502, while a 409 can mean that the credential needs reauthorization.
 func ClassifyCreditFailure(err error) CreditFailure {
@@ -169,13 +187,8 @@ func ClassifyCreditFailure(err error) CreditFailure {
 	if !errors.As(err, &apiErr) {
 		return CreditUncertain
 	}
-	for _, code := range []string{apiErr.errorCode, apiErr.code, apiErr.message} {
-		switch strings.ToLower(strings.TrimSpace(code)) {
-		case "reset_credit_rejected", "reset_credit_unavailable", "credential_reauthorization_required":
-			return CreditRejected
-		case "reset_credit_outcome_unknown", "reset_credit_preparation_failed":
-			return CreditUncertain
-		}
+	if outcome, ok := creditFailureSignal(apiErr.errorCode, apiErr.code, apiErr.message); ok {
+		return outcome
 	}
 	switch apiErr.status {
 	case http.StatusTooManyRequests, http.StatusConflict:

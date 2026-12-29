@@ -207,3 +207,24 @@ func TestConcurrencyRequiresBothReadings(t *testing.T) {
 		})
 	}
 }
+
+func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
+	for _, tc := range []struct {
+		contentType, body string
+		want              CreditFailure
+	}{
+		{"application/json; charset=utf-8", "damaged response", CreditUncertain},
+		{"application/problem+json", "not an object", CreditUncertain},
+		{"APPLICATION/JSON", "null", CreditUncertain},
+		{"application/json", "", CreditRejected},
+		{"text/plain", "too many requests", CreditRejected},
+		{"text/plain", "\uFEFF" + `{"code":"reset_credit_outcome_unknown"}`, CreditUncertain},
+		{"text/plain", `{"code":"reset_credit_outcome_unknown"}`, CreditUncertain},
+	} {
+		res := &http.Response{StatusCode: 429, Header: http.Header{"Content-Type": {tc.contentType}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+		_, err := decodeResponse[any](res, http.MethodPost)
+		if err == nil || ClassifyCreditFailure(err) != tc.want {
+			t.Errorf("content type %q body %q: err=%v outcome=%v, want %v", tc.contentType, tc.body, err, ClassifyCreditFailure(err), tc.want)
+		}
+	}
+}
