@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gpt-load-monitor/internal/gptload"
+	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/subscription"
 	"gpt-load-monitor/internal/usage"
 )
@@ -28,13 +29,13 @@ type dashboardResponse struct {
 	ModelDetect       *modelDetectStatus           `json:"model_detect,omitempty"`
 }
 
-func (a *app) dashboardData(ctx context.Context, rangeValue string) dashboardResponse {
+func (a *app) dashboardData(ctx context.Context, preset period.Preset) dashboardResponse {
 	var response dashboardResponse
 	var group sync.WaitGroup
 	ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
 	defer cancel()
 	now := a.now()
-	span := selectedUsageSpan(rangeValue, now)
+	span := preset.Span(now)
 	healthReady := make(chan struct{})
 	usageReady := make(chan struct{})
 	var report *usage.Report
@@ -80,7 +81,7 @@ func (a *app) dashboardData(ctx context.Context, rangeValue string) dashboardRes
 				names[group.ID] = group.Name
 			}
 		}
-		projection := data.Dashboard(rangeValue, span, names)
+		projection := data.Dashboard(preset.Key, span, names)
 		if rows, err := a.upstream.ModelSamples(ctx, span); err == nil {
 			projection.ApplySamples(rows)
 		} else if ctx.Err() == nil {
@@ -132,7 +133,7 @@ type quotaData struct {
 	FastMode *fastModeStatus `json:"fast_mode,omitempty"`
 }
 
-func (a *app) accessKeyUsage(ctx context.Context, span usage.Span, keys []usage.AccessKey) section[usage.AccessKeyData] {
+func (a *app) accessKeyUsage(ctx context.Context, span period.Span, keys []usage.AccessKey) section[usage.AccessKeyData] {
 	data := usage.AccessKeyData{Span: span, Items: make([]usage.AccessKeyRow, 0, len(keys))}
 	for _, key := range keys {
 		if key.ID > 0 {

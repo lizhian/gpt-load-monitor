@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gpt-load-monitor/internal/period"
@@ -47,6 +49,7 @@ func TestModelCacheRates(t *testing.T) {
 	defer upstream.Close()
 
 	var clock atomic.Int64
+	today, _ := period.Parse("today")
 	beforeMidnight := time.Date(2026, 11, 30, 23, 59, 30, 0, period.Beijing)
 	clock.Store(beforeMidnight.UnixMilli())
 	a := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, func() time.Time {
@@ -77,7 +80,7 @@ func TestModelCacheRates(t *testing.T) {
 
 	const complete = "range=today&model=model%2Ba&model=model-b&model=empty&model=broken"
 	const reordered = "range=today&model=broken&model=empty&model=model-b&model=model%2Ba&model=model-b"
-	check := func(w *httptest.ResponseRecorder, span usage.Span) {
+	check := func(w *httptest.ResponseRecorder, span period.Span) {
 		t.Helper()
 		var data modelCacheData
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &data) != nil {
@@ -100,7 +103,7 @@ func TestModelCacheRates(t *testing.T) {
 
 	var clients sync.WaitGroup
 	for _, query := range []string{complete, reordered} {
-		clients.Go(func() { check(get(query, true), selectedUsageSpan("today", beforeMidnight)) })
+		clients.Go(func() { check(get(query, true), today.Span(beforeMidnight)) })
 	}
 	clients.Wait()
 	if calls.Load() != 4 {
@@ -108,21 +111,21 @@ func TestModelCacheRates(t *testing.T) {
 	}
 
 	clock.Store(beforeMidnight.Add(10 * time.Second).UnixMilli())
-	check(get(reordered, true), selectedUsageSpan("today", beforeMidnight))
+	check(get(reordered, true), today.Span(beforeMidnight))
 	if calls.Load() != 4 {
 		t.Fatal("a fresh cached batch was queried again")
 	}
 
 	afterMidnight := beforeMidnight.Add(time.Minute)
 	clock.Store(afterMidnight.UnixMilli())
-	check(get(complete, true), selectedUsageSpan("today", afterMidnight))
+	check(get(complete, true), today.Span(afterMidnight))
 	if calls.Load() != 8 {
 		t.Fatal("yesterday's batch was reused after midnight")
 	}
 
 	expired := afterMidnight.Add(modelCacheTTL)
 	clock.Store(expired.UnixMilli())
-	check(get(complete, true), selectedUsageSpan("today", expired))
+	check(get(complete, true), today.Span(expired))
 	if calls.Load() != 12 {
 		t.Fatal("an expired batch was reused")
 	}
@@ -190,4 +193,64 @@ func TestModelCacheTimeoutDoesNotHoldDashboard(t *testing.T) {
 	case <-time.After(modelCacheTimeout + time.Second):
 		t.Fatal("slow query did not time out")
 	}
+}
+
+func TestModelCacheViewerCancellationAndReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var calls atomic.Int32
+		cache := newModelCache(time.Now, func(ctx context.Context, _ period.Span, model string) (usage.Summary, error) {
+			calls.Add(1)
+			if model == "first" {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					t.Error("viewer canceled shared query")
+					return usage.Summary{}, ctx.Err()
+				}
+			}
+			return usage.Summary{CacheTokens: usage.CacheTokens{CacheRead: 1}}, nil
+		})
+		preset, _ := period.Parse("24h")
+		start := func(ctx context.Context, model string) <-chan error {
+			done := make(chan error, 1)
+			go func() {
+				data, err := cache.Rates(ctx, preset, []string{model})
+				if err == nil && (len(data.Items) != 1 || data.Items[0].Model != model || data.Items[0].Rate == nil || *data.Items[0].Rate != 1) {
+					t.Errorf("unexpected result for %s: %+v", model, data)
+				}
+				done <- err
+			}()
+			return done
+		}
+		ownerCtx, cancelOwner := context.WithCancel(t.Context())
+		owner := start(ownerCtx, "first")
+		synctest.Wait()
+		cancelOwner()
+		waitCtx, cancelWait := context.WithCancel(t.Context())
+		waiter := start(waitCtx, "first")
+		next := start(t.Context(), "next")
+		synctest.Wait()
+		cancelWait()
+		synctest.Wait()
+		if err := <-waiter; err != context.Canceled {
+			t.Errorf("waiter cancellation: %v", err)
+		}
+		if calls.Load() != 1 {
+			t.Errorf("started a competing query before first batch completed")
+		}
+		close(release)
+		if err := <-owner; err != nil {
+			t.Errorf("owner: %v", err)
+		}
+		if err := <-next; err != nil {
+			t.Errorf("replacement: %v", err)
+		}
+		if err := <-start(t.Context(), "next"); err != nil {
+			t.Fatal(err)
+		}
+		if calls.Load() != 2 {
+			t.Errorf("unexpected upstream call count: %d", calls.Load())
+		}
+	})
 }

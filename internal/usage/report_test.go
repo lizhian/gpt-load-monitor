@@ -3,6 +3,8 @@ package usage
 import (
 	"encoding/json"
 	"testing"
+
+	"gpt-load-monitor/internal/period"
 )
 
 func TestAccessKeySeriesUnknownVersusZero(t *testing.T) {
@@ -13,7 +15,7 @@ func TestAccessKeySeriesUnknownVersusZero(t *testing.T) {
 	]}`), &report); err != nil {
 		t.Fatal(err)
 	}
-	points := report.accessKeySeries(Span{0, 30})
+	points := report.accessKeySeries(period.Span{From: 0, To: 30})
 	if len(points) != 3 {
 		t.Fatalf("buckets: %+v", points)
 	}
@@ -35,7 +37,7 @@ func TestFillBucketsClipsAndAlignsUnorderedSamples(t *testing.T) {
 			Bucket: Bucket{Start: start, Requests: start},
 		})
 	}
-	got := report.fillBuckets(Span{From: 12, To: 36})
+	got := report.fillBuckets(period.Span{From: 12, To: 36})
 	want := []Bucket{
 		{Start: 12, End: 20, Requests: 15},
 		{Start: 20, End: 30},
@@ -56,7 +58,7 @@ func TestSampleProjectionIsIndependentAndKeepsRouteOrder(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"distributions":{"model":{"requests":{"items":[{"model":"m"}]}}}}`), &report); err != nil {
 		t.Fatal(err)
 	}
-	d := report.Dashboard("24h", Span{From: 1, To: 10}, nil)
+	d := report.Dashboard("24h", period.Span{From: 1, To: 10}, nil)
 	d.ApplySamples([]Sample{
 		{Model: "m", Client: " alias ", OutputTokens: "1", DurationMS: 100},
 		{Model: "m", Client: "", OutputTokens: "3", DurationMS: 100},

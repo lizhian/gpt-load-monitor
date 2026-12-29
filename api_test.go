@@ -171,3 +171,23 @@ func TestPolicySaveFailuresArePrivate(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageRangeControls(t *testing.T) {
+	h := testApp(t, config{password: "viewer"}, time.Now).handler()
+	r := httptest.NewRequest("GET", "/", nil)
+	r.AddCookie(loginCookie(t, h, "viewer"))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("status: %d", w.Code)
+	}
+	html := w.Body.String()
+	for _, key := range []string{"6h", "12h", "24h", "today", "yesterday", "7d", "30d"} {
+		if strings.Count(html, `data-range="`+key+`"`) != 1 || strings.Count(html, `<option value="`+key+`"`) != 1 {
+			t.Errorf("missing range controls for %q", key)
+		}
+	}
+	if !strings.Contains(html, `<option value="24h" selected>`) || strings.Count(html, `data-range="`) != 7 {
+		t.Fatal("default or number of ranges changed")
+	}
+}

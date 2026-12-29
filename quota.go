@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gpt-load-monitor/internal/gptload"
+	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/subscription"
 	"gpt-load-monitor/internal/usage"
 )
@@ -51,7 +52,7 @@ func loadSubscriptionSnapshot(ctx context.Context, u *gptload.Client, now time.T
 		Snapshot:    subscription.Aggregate(groupsResp.ObservedAt, groups),
 		FastTargets: fastModeTargets(groupsResp.Items),
 	}
-	load := func(span usage.Span, ids []int64) []*usage.Summary {
+	load := func(span period.Span, ids []int64) []*usage.Summary {
 		results := make([]*usage.Summary, len(ids))
 		var group sync.WaitGroup
 		for i, id := range ids {

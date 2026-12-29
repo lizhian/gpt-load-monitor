@@ -13,3 +13,29 @@ func TestMidnightUsesBeijingAcrossYearBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestPresets(t *testing.T) {
+	now := time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC)
+	durations := map[string]time.Duration{"6h": 6 * time.Hour, "12h": 12 * time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour, "today": 0, "yesterday": 24 * time.Hour}
+	for _, p := range Presets() {
+		want, ok := durations[p.Key]
+		if !ok || p.Label == "" || p.Default() != (p.Key == "24h") {
+			t.Errorf("unexpected preset: %+v", p)
+		}
+		delete(durations, p.Key)
+		parsed, ok := Parse(p.Key)
+		span := p.Span(now)
+		if !ok || parsed != p || span.To != now.UnixMilli() || span.To-span.From != want.Milliseconds() || p.Calendar() != (p.Key == "today" || p.Key == "yesterday") {
+			t.Errorf("invalid span for %q: %+v", p.Key, span)
+		}
+	}
+	if len(durations) != 0 {
+		t.Errorf("missing ranges: %v", durations)
+	}
+	if p, ok := Parse(""); !ok || p.Key != "24h" {
+		t.Error("default is not 24h")
+	}
+	if _, ok := Parse("all"); ok {
+		t.Fatal("accepted unknown range")
+	}
+}

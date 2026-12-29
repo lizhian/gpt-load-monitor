@@ -1,17 +1,9 @@
 (function () {
   "use strict";
 
-  const RANGE_KEYS = ["6h", "12h", "24h", "today", "yesterday", "7d", "30d"];
-  const VALID_RANGES = new Set(RANGE_KEYS);
-  const RANGE_LABELS = {
-    "6h": "近 6 小时",
-    "12h": "近 12 小时",
-    "24h": "近 24 小时",
-    today: "今天",
-    yesterday: "昨天",
-    "7d": "近 7 天",
-    "30d": "近 30 天",
-  };
+  const rangeOptions = [...document.querySelectorAll("#topbar-range-select option")];
+  const RANGE_LABELS = new Map(rangeOptions.map(option => [option.value, option.textContent]));
+  const DEFAULT_RANGE = rangeOptions.find(option => option.defaultSelected).value;
   const DISPLAY_TIMEZONE = "Asia/Shanghai";
   const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
   const REFRESH_INTERVAL_MS = 60000;
@@ -27,14 +19,14 @@
 
   function createRangeCache() {
     const cache = {};
-    for (const key of RANGE_KEYS) {
+    for (const key of RANGE_LABELS.keys()) {
       cache[key] = { data: null, updatedAtMs: null, error: null };
     }
     return cache;
   }
 
   const state = {
-    range: "24h",
+    range: DEFAULT_RANGE,
     accessKeySort: { column: 1, direction: "descending" },
     useCny: false,
     activeRankTab: "models",
@@ -94,7 +86,7 @@
     modelCache: { request: null, result: null },
     chart: {
       series: [],
-      range: "24h",
+      range: DEFAULT_RANGE,
       granularity: "",
       hoveredIndex: -1,
       focusedIndex: -1,
@@ -102,7 +94,7 @@
     },
     accessKeyTrend: {
       metric: "cost",
-      range: "24h",
+      range: DEFAULT_RANGE,
       fromMs: null,
       toMs: null,
       buckets: [],
@@ -549,7 +541,7 @@
   }
 
   function rangeLabel(range) {
-    return RANGE_LABELS[range] || RANGE_LABELS["24h"];
+    return RANGE_LABELS.get(range) || RANGE_LABELS.get(DEFAULT_RANGE);
   }
 
   function mapStatusBadge(status) {
@@ -586,9 +578,9 @@
     try {
       const params = new URLSearchParams(window.location.search);
       const r = params.get("range");
-      return VALID_RANGES.has(r) ? r : "24h";
+      return RANGE_LABELS.has(r) ? r : DEFAULT_RANGE;
     } catch (_err) {
-      return "24h";
+      return DEFAULT_RANGE;
     }
   }
 
@@ -3774,7 +3766,7 @@
      ------------------------------------------------------------------------ */
 
   function selectRange(nextRange, pushHistory) {
-    if (!VALID_RANGES.has(nextRange)) return;
+    if (!RANGE_LABELS.has(nextRange)) return;
     const changed = state.range !== nextRange;
     state.range = nextRange;
     syncRangeToUrl(nextRange, pushHistory);

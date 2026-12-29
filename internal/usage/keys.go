@@ -3,6 +3,8 @@ package usage
 import (
 	"cmp"
 	"slices"
+
+	"gpt-load-monitor/internal/period"
 )
 
 type accessKeyUsagePoint struct {
@@ -15,7 +17,7 @@ type accessKeyUsagePoint struct {
 	PricingIncomplete bool     `json:"pricing_incomplete,omitempty"`
 }
 
-func (r Report) accessKeySeries(span Span) []accessKeyUsagePoint {
+func (r Report) accessKeySeries(span period.Span) []accessKeyUsagePoint {
 	if len(r.Series) == 0 {
 		return nil
 	}
@@ -79,7 +81,7 @@ type AccessKeyRow struct {
 }
 
 type AccessKeyData struct {
-	Span
+	period.Span
 	Items []AccessKeyRow `json:"items"`
 }
 
@@ -98,7 +100,7 @@ func (data *AccessKeyData) Sort() {
 	})
 }
 
-func (report Report) ForKey(key AccessKey, span Span) AccessKeyRow {
+func (report Report) ForKey(key AccessKey, span period.Span) AccessKeyRow {
 	r := AccessKeyRow{AccessKey: key, Series: report.accessKeySeries(span)}
 	summary := report.Summary
 	r.Totals = &summary.Totals

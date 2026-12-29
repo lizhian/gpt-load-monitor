@@ -2,15 +2,11 @@ package main
 
 import (
 	"context"
-	"net/http"
-	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/usage"
 )
 
@@ -19,8 +15,12 @@ const (
 	modelCacheTimeout = 3 * time.Second
 )
 
+type modelUsageReader func(context.Context, period.Span, string) (usage.Summary, error)
+
 type modelCacheStore struct {
-	mu sync.Mutex
+	now  func() time.Time
+	read modelUsageReader
+	mu   sync.Mutex
 	// One active or cached batch per preset bounds memory and upstream work.
 	byRange map[string]*modelCacheBatch
 	slots   chan struct{}
@@ -34,7 +34,7 @@ type modelCacheBatch struct {
 }
 
 type modelCacheData struct {
-	usage.Span
+	period.Span
 	Items []modelCacheRate `json:"items"`
 }
 
@@ -43,43 +43,31 @@ type modelCacheRate struct {
 	Rate  *float64 `json:"cache_hit_rate"`
 }
 
-func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	period := usageRange(query.Get("range"))
-	models := query["model"]
-	if err != nil || period == "" || len(query["range"]) != 1 || len(models) == 0 || len(models) > 10 {
-		writeError(w, http.StatusBadRequest, "请选择有效的统计时间范围和模型。")
-		return
-	}
-	for _, model := range models {
-		if model == "" || len(model) > 255 || !utf8.ValidString(model) || strings.TrimSpace(model) != model ||
-			strings.ContainsFunc(model, unicode.IsControl) {
-			writeError(w, http.StatusBadRequest, "请选择有效的模型。")
-			return
-		}
-	}
+func newModelCache(now func() time.Time, read modelUsageReader) *modelCacheStore {
+	return &modelCacheStore{now: now, read: read, byRange: make(map[string]*modelCacheBatch), slots: make(chan struct{}, 2)}
+}
+
+// Rates returns a read-only batch. One viewer owns the load; waiters can
+// leave independently. A changed model set waits for the current batch to
+// finish before replacing it, keeping one batch per preset.
+func (store *modelCacheStore) Rates(parent context.Context, preset period.Preset, models []string) (modelCacheData, error) {
+	models = slices.Clone(models)
 	slices.Sort(models)
 	models = slices.Compact(models)
-
 	deadline := time.Now().Add(modelCacheTimeout)
-	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	ctx, cancel := context.WithDeadline(parent, deadline)
 	defer cancel()
-
-	store := &a.modelCache
 	for ctx.Err() == nil {
-		now := a.now()
-		span := selectedUsageSpan(period, now)
+		now := store.now()
+		span := preset.Span(now)
 		store.mu.Lock()
-		batch := store.byRange[period]
+		batch := store.byRange[preset.Key]
 		if batch != nil {
-			sameQuery := slices.Equal(batch.models, models) && now.Before(batch.expires) &&
-				((period != "today" && period != "yesterday") || batch.data.From == span.From)
 			select {
 			case <-batch.done:
-				if sameQuery {
+				if now.Before(batch.expires) && slices.Equal(batch.models, models) && (!preset.Calendar() || batch.data.From == span.From) {
 					store.mu.Unlock()
-					writeJSON(w, http.StatusOK, batch.data)
-					return
+					return batch.data, nil
 				}
 			default:
 				store.mu.Unlock()
@@ -94,35 +82,33 @@ func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
 			models: models, expires: now.Add(modelCacheTTL), done: make(chan struct{}),
 			data: modelCacheData{Span: span, Items: make([]modelCacheRate, len(models))},
 		}
-		store.byRange[period] = batch
+		store.byRange[preset.Key] = batch
 		store.mu.Unlock()
 
-		// A shared batch can finish for other viewers if its first viewer switches ranges.
 		loadCtx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-		a.loadModelCacheRates(loadCtx, span, batch)
+		store.load(loadCtx, batch)
 		stop()
 		close(batch.done)
-		writeJSON(w, http.StatusOK, batch.data)
-		return
+		return batch.data, nil
 	}
-	writeError(w, http.StatusServiceUnavailable, "缓存命中率暂时无法更新。")
+	return modelCacheData{}, ctx.Err()
 }
 
-func (a *app) loadModelCacheRates(ctx context.Context, span usage.Span, batch *modelCacheBatch) {
+func (store *modelCacheStore) load(ctx context.Context, batch *modelCacheBatch) {
 	var group sync.WaitGroup
 	for i, model := range batch.models {
 		batch.data.Items[i].Model = model
 		group.Go(func() {
 			select {
-			case a.modelCache.slots <- struct{}{}:
-				defer func() { <-a.modelCache.slots }()
+			case store.slots <- struct{}{}:
+				defer func() { <-store.slots }()
 			case <-ctx.Done():
 				return
 			}
 			if ctx.Err() != nil {
 				return
 			}
-			summary, err := a.upstream.ModelUsage(ctx, span, model)
+			summary, err := store.read(ctx, batch.data.Span, model)
 			if err == nil {
 				batch.data.Items[i].Rate = summary.CacheHitRate()
 			}

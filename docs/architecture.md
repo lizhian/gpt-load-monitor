@@ -32,8 +32,8 @@
 | 配置 | `state_file.go` 统一文档，三种策略各自持有生效值 | 兼容旧路径。数据校验通过且落盘成功才可见，缺省和零值有不同语义。 |
 | 管理接口 | `internal/gptload.Client`，全实例共享客户端和 8 个请求槽 | 禁止重定向，8 秒超时，管理信封与错误信息不透传。 |
 | 看板 | `dashboard.go` 每次请求组装 dashboardResponse | 各区独立失败。分组名和历史 Key 可降级，日志采样不可用时仍返回用量。 |
-| 用量 | `internal/usage` 的 Span、Report 与 Summary | 北京自然日与滚动时段分开。金额按纳美元字符串传输，未定价、缺失和零值分开。 |
-| 缓存命中率 | `model_cache.go` 每种时段一个批次、2 个独立请求槽 | 时段、模型集、自然日一致才能复用。2 分钟 TTL，3 秒预算，查看者切换时段不取消共享工作。 |
+| 用量 | `internal/period` 的 Preset、Span 和 `internal/usage` 的 Report、Summary | 北京自然日与滚动时段分开。金额按纳美元字符串传输，未定价、缺失和零值分开。 |
+| 缓存命中率 | `model_cache.go` 的 Rates 每种时段一个批次、2 个独立请求槽 | 时段、模型集、自然日一致才能复用。2 分钟 TTL，3 秒预算，查看者切换时段不取消共享工作。 |
 | 订阅账号 | `quota.go` 读取数据，`internal/subscription` 的 Aggregate 在单次快照内关联账号 | 计价可包含停用凭据，展示与写入只使用启用成员。按渠道和邮箱去重，缺邮箱用凭据 ID。 |
 | 调权与 Fast | `Snapshot.WeightUpdates` 规划写入，`weights.go` 记录巡检时间和两类错误，`fastmode.go` 决定覆盖规则 | 按分组计算权重，Fast 按目标分组跨组去重。未知金额和已耗尽分别处理。 |
 | 用卡 | `reset_credits.go` 每实例一个串行扫描，账号级重试表只在内存 | 只对启用且就绪的 Codex/Claude 订阅生效。不确定结果沿用原凭据、分组和幂等键。 |

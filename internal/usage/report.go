@@ -5,17 +5,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-)
 
-type Span struct {
-	From int64 `json:"from_ms"`
-	To   int64 `json:"to_ms"`
-}
+	"gpt-load-monitor/internal/period"
+)
 
 type Dashboard struct {
 	Range       string `json:"range"`
 	Granularity string `json:"granularity"`
-	Span
+	period.Span
 	ObservedAt int64 `json:"observed_at_ms"`
 	Summary    struct {
 		Summary
@@ -175,9 +172,9 @@ func (d *Dashboard) ApplySamples(rows []Sample) {
 	}
 }
 
-func (r Report) Dashboard(period string, span Span, names map[int64]string) Dashboard {
+func (r Report) Dashboard(rangeKey string, span period.Span, names map[int64]string) Dashboard {
 	result := Dashboard{
-		Range: period, Granularity: r.Granularity, Span: span,
+		Range: rangeKey, Granularity: r.Granularity, Span: span,
 		ObservedAt: r.ObservedAt,
 	}
 	result.Summary.Summary = r.Summary
@@ -197,7 +194,7 @@ func (r Report) Dashboard(period string, span Span, names map[int64]string) Dash
 	return result
 }
 
-func (r Report) fillBuckets(span Span) []ReportBucket {
+func (r Report) fillBuckets(span period.Span) []ReportBucket {
 	width := r.BucketWidth
 	if width <= 0 || span.To <= span.From {
 		return r.Series

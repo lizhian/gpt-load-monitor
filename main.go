@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gpt-load-monitor/internal/gptload"
+	"gpt-load-monitor/internal/period"
 )
 
 //go:embed web/*.html web/assets/*
@@ -50,7 +51,7 @@ func main() {
 type app struct {
 	monthlyPrices     map[string]float64
 	upstream          *gptload.Client
-	modelCache        modelCacheStore
+	modelCache        *modelCacheStore
 	adjuster          *weightAdjuster
 	fastMode          *fastModeStore
 	resetCredits      *resetCreditRunner
@@ -67,7 +68,13 @@ func newApp(cfg config, now func() time.Time) (*app, error) {
 	}
 	var indexPage bytes.Buffer
 	indexTemplate := template.Must(template.ParseFS(web, "web/index.html"))
-	if err := indexTemplate.ExecuteTemplate(&indexPage, "index.html", struct{ MainSiteURL string }{cfg.baseURL}); err != nil {
+	defaultRange, _ := period.Parse("")
+	page := struct {
+		MainSiteURL       string
+		Ranges            []period.Preset
+		DefaultRangeLabel string
+	}{cfg.baseURL, period.Presets(), defaultRange.Label}
+	if err := indexTemplate.ExecuteTemplate(&indexPage, "index.html", page); err != nil {
 		return nil, err
 	}
 	up := gptload.New(cfg.baseURL, cfg.upstreamKey, nil)
@@ -76,7 +83,7 @@ func newApp(cfg config, now func() time.Time) (*app, error) {
 		monthlyPrices:     cfg.monthlyPrices,
 		now:               now,
 		upstream:          up,
-		modelCache:        modelCacheStore{byRange: make(map[string]*modelCacheBatch), slots: make(chan struct{}, 2)},
+		modelCache:        newModelCache(now, up.ModelUsage),
 		adjuster:          adjuster,
 		fastMode:          stores.fastMode,
 		resetCredits:      newResetCreditRunner(up, stores.resetCredits, now),

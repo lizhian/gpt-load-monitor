@@ -105,7 +105,7 @@ func (o *Observation) minQuota(amount func(Window) (float64, bool)) (float64, bo
 
 // Enrich calculates each safety line and requests prices only for account
 // windows with a usable interval. A nil summary marks a failed credential.
-func (a *Account) Enrich(now time.Time, load func(usage.Span, []int64) []*usage.Summary) {
+func (a *Account) Enrich(now time.Time, load func(period.Span, []int64) []*usage.Summary) {
 	obs := a.Credential.Observation
 	if obs == nil || obs.Snapshot == nil || len(obs.Snapshot.Windows) == 0 {
 		return
@@ -119,7 +119,7 @@ func (a *Account) Enrich(now time.Time, load func(usage.Span, []int64) []*usage.
 		start := reset.Add(-time.Duration(window.Seconds) * time.Second)
 		safeLevel := quotaSafeLevel(start, reset, now, window.Seconds == WeekSeconds)
 		window.SafeLevel = &safeLevel
-		span := usage.Span{From: start.UnixMilli(), To: min(*window.ResetAt, obs.ObservedAt)}
+		span := period.Span{From: start.UnixMilli(), To: min(*window.ResetAt, obs.ObservedAt)}
 		if window.isAccountPercent() && span.To > span.From {
 			window.applyUsage(load(span, a.credentialIDs))
 		}

@@ -6,16 +6,17 @@ import (
 	"strconv"
 	"time"
 
+	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/usage"
 )
 
-func timeFilter(span usage.Span) url.Values {
+func timeFilter(span period.Span) url.Values {
 	return url.Values{"from_ms": {strconv.FormatInt(span.From, 10)}, "to_ms": {strconv.FormatInt(span.To, 10)}}
 }
 
 // Usage reads the full distribution for a period, optionally scoped to one
 // AccessKey. The instant of midnight is a valid empty "today" window.
-func (c *Client) Usage(ctx context.Context, span usage.Span, accessKeyID int64) (usage.Report, error) {
+func (c *Client) Usage(ctx context.Context, span period.Span, accessKeyID int64) (usage.Report, error) {
 	if span.To <= span.From {
 		return usage.Report{Granularity: "hour", Summary: emptySummary()}, nil
 	}
@@ -28,15 +29,15 @@ func (c *Client) Usage(ctx context.Context, span usage.Span, accessKeyID int64) 
 
 func emptySummary() usage.Summary { return usage.Summary{Totals: usage.Totals{Cost: "0"}} }
 
-func (c *Client) CredentialUsage(ctx context.Context, span usage.Span, id int64) (usage.Summary, error) {
+func (c *Client) CredentialUsage(ctx context.Context, span period.Span, id int64) (usage.Summary, error) {
 	return c.summary(ctx, span, "credential_id", strconv.FormatInt(id, 10))
 }
 
-func (c *Client) ModelUsage(ctx context.Context, span usage.Span, model string) (usage.Summary, error) {
+func (c *Client) ModelUsage(ctx context.Context, span period.Span, model string) (usage.Summary, error) {
 	return c.summary(ctx, span, "upstream_model", model)
 }
 
-func (c *Client) summary(ctx context.Context, span usage.Span, field, value string) (usage.Summary, error) {
+func (c *Client) summary(ctx context.Context, span period.Span, field, value string) (usage.Summary, error) {
 	if span.To <= span.From {
 		return emptySummary(), nil
 	}
@@ -49,7 +50,7 @@ func (c *Client) summary(ctx context.Context, span usage.Span, field, value stri
 }
 
 // Routes and average speeds share the newest 200 successful complete logs.
-func (c *Client) ModelSamples(ctx context.Context, span usage.Span) ([]usage.Sample, error) {
+func (c *Client) ModelSamples(ctx context.Context, span period.Span) ([]usage.Sample, error) {
 	if span.To <= span.From {
 		return nil, nil
 	}

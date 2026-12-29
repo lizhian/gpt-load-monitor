@@ -21,65 +21,21 @@
 
       <div class="topbar-controls">
         <div class="range-group" role="group" aria-label="统计时间范围">
+          {{range .Ranges}}
           <button
             type="button"
             class="btn btn--segment"
-            id="range-6h"
-            data-range="6h"
-            aria-pressed="false"
-          >近 6 小时</button>
-          <button
-            type="button"
-            class="btn btn--segment"
-            id="range-12h"
-            data-range="12h"
-            aria-pressed="false"
-          >近 12 小时</button>
-          <button
-            type="button"
-            class="btn btn--segment"
-            id="range-24h"
-            data-range="24h"
-            aria-pressed="true"
-          >近 24 小时</button>
-          <button
-            type="button"
-            class="btn btn--segment"
-            id="range-today"
-            data-range="today"
-            aria-pressed="false"
-          >今天</button>
-          <button
-            type="button"
-            class="btn btn--segment"
-            id="range-yesterday"
-            data-range="yesterday"
-            aria-pressed="false"
-          >昨天</button>
-          <button
-            type="button"
-            class="btn btn--segment"
-            id="range-7d"
-            data-range="7d"
-            aria-pressed="false"
-          >近 7 天</button>
-          <button
-            type="button"
-            class="btn btn--segment"
-            id="range-30d"
-            data-range="30d"
-            aria-pressed="false"
-          >近 30 天</button>
+            id="range-{{.Key}}"
+            data-range="{{.Key}}"
+            aria-pressed="{{.Default}}"
+          >{{.Label}}</button>
+          {{end}}
         </div>
         <div class="topbar-range-field">
           <select id="topbar-range-select" class="btn topbar-range-select" aria-label="统计时间范围">
-            <option value="6h">近 6 小时</option>
-            <option value="12h">近 12 小时</option>
-            <option value="24h" selected>近 24 小时</option>
-            <option value="today">今天</option>
-            <option value="yesterday">昨天</option>
-            <option value="7d">近 7 天</option>
-            <option value="30d">近 30 天</option>
+            {{range .Ranges}}
+            <option value="{{.Key}}"{{if .Default}} selected{{end}}>{{.Label}}</option>
+            {{end}}
           </select>
         </div>
 
@@ -289,7 +245,7 @@
       <div class="section-header">
         <div class="section-heading-group">
           <h2 id="heading-access-keys" class="section-title">AccessKey 统计</h2>
-          <span class="badge badge--accent" id="access-keys-range-badge">近 24 小时</span>
+          <span class="badge badge--accent" id="access-keys-range-badge">{{.DefaultRangeLabel}}</span>
           <span class="badge badge--neutral measured" id="access-keys-count-badge">0 项</span>
           <label class="relative-cost-toggle"><input type="checkbox" role="switch" data-relative-cost>展示相对费用</label>
           <label class="relative-cost-toggle"><input type="checkbox" role="switch" data-use-cny>使用人民币</label>
@@ -618,7 +574,7 @@
       <div class="section-header">
         <div class="section-heading-group">
           <h2 id="heading-usage" class="section-title">用量统计</h2>
-          <span class="badge badge--accent" id="usage-range-badge">近 24 小时</span>
+          <span class="badge badge--accent" id="usage-range-badge">{{.DefaultRangeLabel}}</span>
         </div>
         <div class="section-meta" id="usage-meta">等待数据</div>
       </div>
@@ -789,7 +745,7 @@
       <div class="section-header">
         <div class="section-heading-group">
           <h2 id="heading-routes" class="section-title">模型路由</h2>
-          <span class="badge badge--accent" id="routes-range-badge">近 24 小时</span>
+          <span class="badge badge--accent" id="routes-range-badge">{{.DefaultRangeLabel}}</span>
         </div>
         <div class="section-meta" id="routes-meta"></div>
       </div>

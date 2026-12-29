@@ -7,9 +7,14 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gpt-load-monitor/internal/gptload"
+	"gpt-load-monitor/internal/period"
 )
 
 func (a *app) handler() http.Handler {
@@ -96,13 +101,13 @@ func policyHandler[Input, Output any](update func(context.Context, Input) (Outpu
 const dashboardTimeout = 13 * time.Second
 
 func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
-	rangeValue := usageRange(r.URL.Query().Get("range"))
-	if rangeValue == "" {
+	preset, ok := period.Parse(r.URL.Query().Get("range"))
+	if !ok {
 		writeError(w, http.StatusBadRequest, "请选择有效的统计时间范围。")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, a.dashboardData(r.Context(), rangeValue))
+	writeJSON(w, http.StatusOK, a.dashboardData(r.Context(), preset))
 }
 
 type fastModeResponse struct {
@@ -200,4 +205,27 @@ func (a *app) runModelDetect(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, modelDetectResponse{status})
+}
+
+func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	preset, ok := period.Parse(query.Get("range"))
+	models := query["model"]
+	if err != nil || !ok || len(query["range"]) != 1 || len(models) == 0 || len(models) > 10 {
+		writeError(w, http.StatusBadRequest, "请选择有效的统计时间范围和模型。")
+		return
+	}
+	for _, model := range models {
+		if model == "" || len(model) > 255 || !utf8.ValidString(model) || strings.TrimSpace(model) != model ||
+			strings.ContainsFunc(model, unicode.IsControl) {
+			writeError(w, http.StatusBadRequest, "请选择有效的模型。")
+			return
+		}
+	}
+	data, err := a.modelCache.Rates(r.Context(), preset, models)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "缓存命中率暂时无法更新。")
+		return
+	}
+	writeJSON(w, http.StatusOK, data)
 }

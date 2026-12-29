@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"gpt-load-monitor/internal/period"
 	"gpt-load-monitor/internal/subscription"
 	"gpt-load-monitor/internal/usage"
 )
@@ -45,9 +46,9 @@ func TestMembershipAndBillingUseDifferentEligibility(t *testing.T) {
 	}
 	now := time.UnixMilli(9000000)
 	var calls int
-	snap.Items[0].Enrich(now, func(span usage.Span, ids []int64) []*usage.Summary {
+	snap.Items[0].Enrich(now, func(span period.Span, ids []int64) []*usage.Summary {
 		calls++
-		if span != (usage.Span{From: 0, To: 9000000}) || !slices.Equal(ids, []int64{1, 2, 3}) {
+		if span != (period.Span{From: 0, To: 9000000}) || !slices.Equal(ids, []int64{1, 2, 3}) {
 			t.Fatalf("billing span=%+v ids=%v", span, ids)
 		}
 		return []*usage.Summary{{Totals: usage.Totals{Cost: "1000000000"}}, {Totals: usage.Totals{Cost: "2000000000"}}, {Totals: usage.Totals{Cost: "0"}}}
