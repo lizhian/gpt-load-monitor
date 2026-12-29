@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -31,30 +32,54 @@ func (e *apiError) Error() string {
 
 var errInvalidResponse = errors.New("invalid management API response")
 
-// ParseMediaType combines RFC 2231 segments and can silently discard
-// undecodable extensions. Count logical charset declarations, ignoring
-// values inside quotes, and let mime handle the actual decoding.
-var quotedParameter = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
+// ParseMediaType has already checked the syntax, but may silently drop
+// bad RFC 2231 segments. Split on semicolons outside quoted values so we
+// can verify that it used one complete charset declaration.
+var mediaPart = regexp.MustCompile(`(?:[^";]|"(?:[^"\\]|\\.)*")+`)
 
 func unambiguousCharset(header string, declared bool) bool {
 	if !strings.Contains(header, "*") {
 		return true
 	}
-	count := 0
-	for part := range strings.SplitSeq(quotedParameter.ReplaceAllString(header, ""), ";") {
-		name, _, ok := strings.Cut(part, "=")
+	singles := 0
+	segments := make(map[string]bool)
+	for _, part := range mediaPart.FindAllString(header, -1) {
+		name, value, _ := strings.Cut(part, "=")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "charset" || name == "charset*" {
+			singles++
+			continue
+		}
+		suffix, ok := strings.CutPrefix(name, "charset*")
 		if !ok {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "charset", "charset*", "charset*0", "charset*0*":
-			count++
+		index, encoded := strings.CutSuffix(suffix, "*")
+		if segments[index] {
+			return false
+		}
+		segments[index] = true
+		if encoded {
+			if index == "0" {
+				// Only the first encoded part carries a charset and language.
+				_, params, err := mime.ParseMediaType("x; charset*=" + value)
+				if _, ok := params["charset"]; err != nil || !ok {
+					return false
+				}
+			} else if _, err := url.PathUnescape(value); err != nil {
+				return false
+			}
 		}
 	}
-	if declared {
-		return count == 1
+	if len(segments) == 0 {
+		return singles == 0 && !declared || singles == 1 && declared
 	}
-	return count == 0
+	for i := range len(segments) {
+		if !segments[strconv.Itoa(i)] {
+			return false
+		}
+	}
+	return declared && singles == 0
 }
 
 // Only absent and plain text declarations permit an HTTP-only proxy

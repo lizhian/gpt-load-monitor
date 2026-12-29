@@ -77,6 +77,9 @@ func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
 		{"text/plain", `"trace":NaN, "code":0`, CreditUncertain},
 		{"text/plain", `"code":NaN,"error_code":"reset_credit_outcome_unknown"}`, CreditUncertain},
 		{"text/plain; charset*0=UTF-; charset*1=8", "too many requests", CreditRejected},
+		{"text/plain; charset*1*=%31; charset*0*=utf-8''ISO-8859-", "too many requests", CreditRejected},
+		{`text/plain; note="ignore; charset*1=oops"; charset*1="8"; charset*0="UTF-"`, "too many requests", CreditRejected},
+		{"text/plain; charset*1=UTF-16", "too many requests", CreditUncertain},
 		{"application/json; charset=utf-16;\u00a0charset*=UTF-8''utf-8", `{"error_code":"reset_credit_rejected"}`, CreditUncertain},
 		{"text/plain", `429 "/reset-credits/consume" has exceeded the rate limit`, CreditRejected},
 		{"text/plain", `429: "Too many requests"`, CreditRejected},
@@ -139,6 +142,12 @@ func TestAmbiguousReceiptCannotAuthorizeAnotherPurchase(t *testing.T) {
 			{`application/json; charset=""`},
 			{"application/json; charset=utf-16; charset*=UTF-8''utf-8"},
 			{"application/json; charset*=INVALID''utf-16"},
+			{"application/json; charset*1=UTF-16"},
+			{"application/json; charset*0=UTF-8; charset*2=UTF-16"},
+			{"application/json; charset*0=UTF-; charset*1=8; charset*1*=16"},
+			{"application/json; charset*0=UTF-8; charset*1*=%XX"},
+			{"application/json; charset*0*=bogus''ignored; charset*1=UTF-8"},
+			{"application/json; charset*0=UTF-8; charset*=UTF-8''utf-8"},
 		} {
 			res := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": types}, Body: io.NopCloser(strings.NewReader(rejected))}
 			_, err := decodeResponse[any](res, http.MethodPost)
