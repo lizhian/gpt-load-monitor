@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gpt-load-monitor/internal/usage"
 )
 
 type upstream struct {
@@ -28,14 +30,14 @@ type section[T any] struct {
 }
 
 type dashboardResponse struct {
-	Health            section[healthData]      `json:"health"`
-	Concurrency       section[concurrencyData] `json:"concurrency"`
-	Quota             section[quotaData]       `json:"quota"`
-	Usage             section[usageData]       `json:"usage"`
-	AccessKeys        section[accessKeyData]   `json:"access_keys"`
-	WeightAdjust      *weightAdjustStatus      `json:"weight_adjust,omitempty"`
-	ResetCreditPolicy *resetCreditPolicyStatus `json:"reset_credit_policy,omitempty"`
-	ModelDetect       *modelDetectStatus       `json:"model_detect,omitempty"`
+	Health            section[healthData]          `json:"health"`
+	Concurrency       section[concurrencyData]     `json:"concurrency"`
+	Quota             section[quotaData]           `json:"quota"`
+	Usage             section[usage.Dashboard]     `json:"usage"`
+	AccessKeys        section[usage.AccessKeyData] `json:"access_keys"`
+	WeightAdjust      *weightAdjustStatus          `json:"weight_adjust,omitempty"`
+	ResetCreditPolicy *resetCreditPolicyStatus     `json:"reset_credit_policy,omitempty"`
+	ModelDetect       *modelDetectStatus           `json:"model_detect,omitempty"`
 }
 
 func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +55,7 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 	span := selectedUsageSpan(rangeValue, now)
 	healthReady := make(chan struct{})
 	usageReady := make(chan struct{})
-	var report *usageReport
+	var report *usage.Report
 	group.Go(func() {
 		defer close(healthReady)
 		response.Health = loadSection(ctx, a.upstream, "/api/health", "服务健康暂时无法更新。", identity[healthData])
@@ -88,14 +90,21 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		<-healthReady
-		usage := data.dashboardUsage(rangeValue, span, response.Health.Data)
-		if err := a.upstream.loadModelSamples(ctx, span, &usage); err != nil && ctx.Err() == nil {
+		var names map[int64]string
+		if health := response.Health.Data; health != nil {
+			names = make(map[int64]string, len(health.Groups))
+			for _, group := range health.Groups {
+				names[group.ID] = group.Name
+			}
+		}
+		projection := data.Dashboard(rangeValue, span, names)
+		if err := a.upstream.loadModelSamples(ctx, span, &projection); err != nil && ctx.Err() == nil {
 			log.Printf("GPT-Load model samples: %v", err)
 		}
-		response.Usage = section[usageData]{Data: &usage, UpdatedAt: time.Now().UnixMilli()}
+		response.Usage = section[usage.Dashboard]{Data: &projection, UpdatedAt: time.Now().UnixMilli()}
 	})
 	group.Go(func() {
-		keys, err := fetchUpstream[[]accessKey](ctx, a.upstream, "/api/access-keys/options")
+		keys, err := fetchUpstream[[]usage.AccessKey](ctx, a.upstream, "/api/access-keys/options")
 		if err != nil {
 			log.Printf("GPT-Load access key options: %v", err)
 			response.AccessKeys.Error = "AccessKey 列表暂时无法更新。"
@@ -103,7 +112,7 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		<-usageReady
 		if report != nil {
-			keys = report.includeHistoricalKeys(keys)
+			keys = report.IncludeHistoricalKeys(keys)
 		}
 		response.AccessKeys = a.upstream.accessKeyUsage(ctx, span, keys)
 	})
@@ -387,35 +396,4 @@ func (o *observation) minQuota(amount func(quotaWindow) (float64, bool)) (float6
 		}
 	}
 	return minimum, found
-}
-
-type usageData struct {
-	Range       string `json:"range"`
-	Granularity string `json:"granularity"`
-	From        int64  `json:"from_ms"`
-	To          int64  `json:"to_ms"`
-	ObservedAt  int64  `json:"observed_at_ms"`
-	Summary     struct {
-		usageSummary
-		InputTokens int64 `json:"input_tokens"`
-	} `json:"summary"`
-	Series      []usageBucket `json:"series"`
-	ModelRoutes []modelRoute  `json:"model_routes"`
-	Rankings    struct {
-		Models []modelRanking `json:"models"`
-		Groups []groupRanking `json:"groups"`
-	} `json:"rankings"`
-}
-
-type usageBucket struct {
-	Start    int64 `json:"bucket_start_ms"`
-	End      int64 `json:"bucket_end_ms"`
-	Requests int64 `json:"request_count"`
-	Failures int64 `json:"failure_count"`
-}
-
-type rankingTotals struct {
-	Requests int64  `json:"request_count"`
-	Tokens   int64  `json:"total_tokens"`
-	Cost     string `json:"estimated_cost_nano_usd"`
 }

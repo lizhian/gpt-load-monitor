@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gpt-load-monitor/internal/usage"
 )
 
 func TestModelCacheRates(t *testing.T) {
@@ -74,14 +76,14 @@ func TestModelCacheRates(t *testing.T) {
 
 	const complete = "range=today&model=model%2Ba&model=model-b&model=empty&model=broken"
 	const reordered = "range=today&model=broken&model=empty&model=model-b&model=model%2Ba&model=model-b"
-	check := func(w *httptest.ResponseRecorder, span usageSpan) {
+	check := func(w *httptest.ResponseRecorder, span usage.Span) {
 		t.Helper()
 		var data modelCacheData
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &data) != nil {
 			t.Errorf("invalid response: %d %s", w.Code, w.Body.String())
 			return
 		}
-		if data.From != span.from || data.To != span.to || len(data.Items) != 4 {
+		if data.From != span.From || data.To != span.To || len(data.Items) != 4 {
 			t.Errorf("unexpected batch: %+v", data)
 		}
 		hit, miss := 0.6, 0.0

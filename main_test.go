@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gpt-load-monitor/internal/usage"
 )
 
 func TestDashboardAccessAndPartialFailure(t *testing.T) {
@@ -227,7 +229,11 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 					t.Errorf("range %q produced speed when logs were unavailable: %+v", tc.period, models[0])
 				}
 			} else {
-				want := []modelRoute{{"alias", "model-a", 1}, {"alias", "model-c", 2}, {"model-c", "model-c", 1}}
+				want := []usage.ModelRoute{
+					{Client: "alias", Upstream: "model-a", Requests: 1},
+					{Client: "alias", Upstream: "model-c", Requests: 2},
+					{Client: "model-c", Upstream: "model-c", Requests: 1},
+				}
 				if !slices.Equal(data.ModelRoutes, want) {
 					t.Errorf("range %q routes: %+v, want %+v", tc.period, data.ModelRoutes, want)
 				}
@@ -285,29 +291,6 @@ func TestRelativeCostRatio(t *testing.T) {
 	items = append(items, account("Pro 5x", partial), account("Team", weekly, weekly), account("Pro", weekly))
 	if got, want := relativeCostRatio(items, prices), (90.+30+200)*12/(300*52); got != want {
 		t.Errorf("ratio = %v, want %v", got, want)
-	}
-}
-
-func TestFillBucketsClipsAndAlignsUnorderedSamples(t *testing.T) {
-	report := usageReport{BucketWidth: 10}
-	for _, start := range []int64{30, 0, 11, 40, 15} {
-		report.Series = append(report.Series, usageReportBucket{
-			usageBucket: usageBucket{Start: start, Requests: start},
-		})
-	}
-	got := report.fillBuckets(usageSpan{from: 12, to: 36})
-	want := []usageBucket{
-		{Start: 12, End: 20, Requests: 15},
-		{Start: 20, End: 30},
-		{Start: 30, End: 36, Requests: 30},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("got %d buckets, want %d", len(got), len(want))
-	}
-	for i, bucket := range want {
-		if got[i].usageBucket != bucket {
-			t.Errorf("bucket %d: got %+v, want %+v", i, got[i].usageBucket, bucket)
-		}
 	}
 }
 

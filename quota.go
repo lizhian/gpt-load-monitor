@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"gpt-load-monitor/internal/usage"
 )
 
 const (
@@ -486,20 +488,20 @@ func (u upstream) enrichObservationWindows(ctx context.Context, obs *observation
 		start := reset.Add(-time.Duration(window.Seconds) * time.Second)
 		safeLevel := quotaSafeLevel(start, reset, now, window.Seconds == weekSeconds)
 		window.SafeLevel = &safeLevel
-		span := usageSpan{start.UnixMilli(), min(*window.ResetAt, obs.ObservedAt)}
-		if window.isAccountPercent() && span.to > span.from {
+		span := usage.Span{From: start.UnixMilli(), To: min(*window.ResetAt, obs.ObservedAt)}
+		if window.isAccountPercent() && span.To > span.From {
 			u.loadQuotaAmounts(ctx, window, ids, span)
 		}
 	}
 }
 
-func (u upstream) loadQuotaAmounts(ctx context.Context, window *quotaWindow, ids []int64, span usageSpan) {
+func (u upstream) loadQuotaAmounts(ctx context.Context, window *quotaWindow, ids []int64, span usage.Span) {
 	if len(ids) == 0 {
 		window.Incomplete = true
 		window.usageFetchFailed = true
 		return
 	}
-	results := make([]*usageSummary, len(ids))
+	results := make([]*usage.Summary, len(ids))
 	var group sync.WaitGroup
 	for i, id := range ids {
 		group.Go(func() {
@@ -518,15 +520,15 @@ func (u upstream) loadQuotaAmounts(ctx context.Context, window *quotaWindow, ids
 			window.usageFetchFailed = true
 			continue
 		}
-		window.Incomplete = window.Incomplete || result.incomplete()
+		window.Incomplete = window.Incomplete || result.Incomplete()
 		hasUsage = hasUsage || result.Requests > 0
-		cost, err := strconv.ParseInt(result.Cost, 10, 64)
-		if err != nil || cost < 0 {
+		cost, valid := result.CostNano()
+		if !valid {
 			window.Incomplete = true
 			window.usageFetchFailed = true
 			continue
 		}
-		hasPrice = hasPrice || cost > 0 || (result.Requests > 0 && !result.incomplete())
+		hasPrice = hasPrice || cost > 0 || (result.Requests > 0 && !result.Incomplete())
 		totalUSD += float64(cost) / 1e9
 	}
 	utilization := window.Utilization

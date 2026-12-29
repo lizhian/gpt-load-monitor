@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"gpt-load-monitor/internal/usage"
 )
 
 const (
@@ -32,8 +34,7 @@ type modelCacheBatch struct {
 }
 
 type modelCacheData struct {
-	From  int64            `json:"from_ms"`
-	To    int64            `json:"to_ms"`
+	usage.Span
 	Items []modelCacheRate `json:"items"`
 }
 
@@ -72,7 +73,7 @@ func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
 		batch := store.byRange[period]
 		if batch != nil {
 			sameQuery := slices.Equal(batch.models, models) && now.Before(batch.expires) &&
-				((period != "today" && period != "yesterday") || batch.data.From == span.from)
+				((period != "today" && period != "yesterday") || batch.data.From == span.From)
 			select {
 			case <-batch.done:
 				if sameQuery {
@@ -91,7 +92,7 @@ func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
 		}
 		batch = &modelCacheBatch{
 			models: models, expires: now.Add(modelCacheTTL), done: make(chan struct{}),
-			data: modelCacheData{From: span.from, To: span.to, Items: make([]modelCacheRate, len(models))},
+			data: modelCacheData{Span: span, Items: make([]modelCacheRate, len(models))},
 		}
 		store.byRange[period] = batch
 		store.mu.Unlock()
@@ -107,7 +108,7 @@ func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusServiceUnavailable, "缓存命中率暂时无法更新。")
 }
 
-func (a *app) loadModelCacheRates(ctx context.Context, span usageSpan, batch *modelCacheBatch) {
+func (a *app) loadModelCacheRates(ctx context.Context, span usage.Span, batch *modelCacheBatch) {
 	var group sync.WaitGroup
 	for i, model := range batch.models {
 		batch.data.Items[i].Model = model
@@ -123,7 +124,7 @@ func (a *app) loadModelCacheRates(ctx context.Context, span usageSpan, batch *mo
 			}
 			summary, err := a.upstream.readUsageSummary(ctx, span, url.Values{"upstream_model": {model}})
 			if err == nil {
-				batch.data.Items[i].Rate = summary.cacheHitRate()
+				batch.data.Items[i].Rate = summary.CacheHitRate()
 			}
 		})
 	}
