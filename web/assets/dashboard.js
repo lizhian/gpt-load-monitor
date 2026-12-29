@@ -1,4 +1,5 @@
 import * as api from "./api.js";
+import { DashboardData } from "./dashboard-data.js";
 import { byId, clearChildren, createEl, setAlert } from "./dom.js";
 import {
   formatAccessKeyTokens, formatAmount, formatCompactInt, formatInt, formatPercent, formatRawUnitValue,
@@ -6,9 +7,9 @@ import {
   toFiniteNum,
 } from "./format.js";
 import {
-  calendarUsageStart, formatBucketAxisLabel, formatBucketSpan, formatBucketWidthLabel,
-  formatDurationSeconds, formatGranularityLabel, formatLocalDateTime, formatLocalShortTime,
-  formatResetCountdown, formatWindowDuration, isDayGranularity,
+  formatBucketAxisLabel, formatBucketSpan, formatBucketWidthLabel, formatDurationSeconds,
+  formatGranularityLabel, formatLocalDateTime, formatLocalShortTime, formatResetCountdown,
+  formatWindowDuration, isDayGranularity,
 } from "./time.js";
 
 const rangeOptions = [...document.querySelectorAll("#topbar-range-select option")];
@@ -25,14 +26,7 @@ const ACCESS_KEY_TREND_METRICS = {
   cost: { label: "估算费用", read: (point) => parseNanoUsd(point.estimated_cost_nano_usd), format: formatAccessKeyTrendCost },
 };
 
-function createRangeCache() {
-  const cache = {};
-  for (const key of RANGE_LABELS.keys()) {
-    cache[key] = { data: null, updatedAtMs: null, error: null };
-  }
-  return cache;
-}
-
+const dashboard = new DashboardData();
 const state = {
   range: DEFAULT_RANGE,
   accessKeySort: { column: 1, direction: "descending" },
@@ -42,23 +36,8 @@ const state = {
     models: false,
     groups: false,
   },
-  isLoading: false,
-  requestSeq: 0,
-  abortController: null,
   refreshTimerId: null,
   countdownTimerId: null,
-  lastSyncMs: null,
-  globalError: null,
-  sections: {
-    health: { data: null, updatedAtMs: null, error: null },
-    concurrency: { data: null, updatedAtMs: null, error: null },
-    quota: { data: null, updatedAtMs: null, error: null },
-  },
-  weightAdjust: null,
-  resetCreditPolicy: null,
-  resetCreditPolicyVersion: 0,
-  modelDetect: null,
-  modelDetectVersion: 0,
   modelDetectPollTimerId: null,
   fastModeForm: {
     mode: "auto",
@@ -89,8 +68,6 @@ const state = {
     triggering: false,
     syncError: null,
   },
-  usageByRange: createRangeCache(),
-  accessKeysByRange: createRangeCache(),
   modelCache: { request: null, result: null },
   chart: {
     series: [],
@@ -129,7 +106,7 @@ function costCell(usd, sortValue, fallback = "暂无") {
     dataset: { value: sortValue },
   });
   if (amount !== null) {
-    const ratio = state.sections.quota.data?.relative_cost_ratio;
+    const ratio = dashboard.quota.data?.relative_cost_ratio;
     const relativeUsd = ratio > 0 ? amount * ratio : null;
     const relative = state.useCny && relativeUsd !== null
       ? formatAmount(relativeUsd * CNY_PER_USD, "—", "¥")
@@ -211,40 +188,39 @@ function renderTopStatus() {
   const globalErrEl = byId("global-error-banner");
 
   if (refreshBtn) {
-    refreshBtn.disabled = state.isLoading;
-    refreshBtn.setAttribute("aria-busy", String(state.isLoading));
+    refreshBtn.disabled = dashboard.isLoading;
+    refreshBtn.setAttribute("aria-busy", String(dashboard.isLoading));
   }
 
-  setAlert(globalErrEl, state.globalError);
+  setAlert(globalErrEl, dashboard.globalError);
 
   if (!statusEl) return;
-  if (state.isLoading) {
-    statusEl.textContent = state.lastSyncMs
-      ? `正在刷新（上次同步 ${formatLocalDateTime(state.lastSyncMs)}）`
+  if (dashboard.isLoading) {
+    statusEl.textContent = dashboard.lastSyncMs
+      ? `正在刷新（上次同步 ${formatLocalDateTime(dashboard.lastSyncMs)}）`
       : "正在加载监控数据…";
     return;
   }
 
-  const activeUsage = state.usageByRange[state.range];
-  const activeAccessKeys = state.accessKeysByRange[state.range];
+  const { usage: activeUsage, accessKeys: activeAccessKeys } = dashboard.period(state.range);
   const hasAnyError = Boolean(
-    state.globalError ||
-    state.sections.health.error ||
-    state.sections.concurrency.error ||
-    state.sections.quota.error ||
-    (state.sections.quota.data && state.sections.quota.data.fast_mode && state.sections.quota.data.fast_mode.error) ||
-    (state.weightAdjust && (state.weightAdjust.error || state.weightAdjust.fast_mode_error)) ||
-    state.fastModeForm.syncError ||
-    (state.resetCreditPolicy && state.resetCreditPolicy.error) ||
-    state.resetCreditForm.syncError ||
+    dashboard.globalError ||
+    dashboard.health.error ||
+    dashboard.concurrency.error ||
+    dashboard.quota.error ||
+    (dashboard.quota.data && dashboard.quota.data.fast_mode && dashboard.quota.data.fast_mode.error) ||
+    (dashboard.weightAdjust && (dashboard.weightAdjust.error || dashboard.weightAdjust.fast_mode_error)) ||
+    state.fastModeForm.syncError || dashboard.fastSyncError ||
+    (dashboard.resetCreditPolicy && dashboard.resetCreditPolicy.error) ||
+    state.resetCreditForm.syncError || dashboard.resetSyncError ||
     activeUsage.error ||
     activeAccessKeys.error
   );
 
-  if (state.lastSyncMs) {
+  if (dashboard.lastSyncMs) {
     statusEl.textContent = hasAnyError
-      ? `最近同步 ${formatLocalDateTime(state.lastSyncMs)}，部分模块拉取失败`
-      : `最近同步 ${formatLocalDateTime(state.lastSyncMs)}，每 60 秒自动刷新`;
+      ? `最近同步 ${formatLocalDateTime(dashboard.lastSyncMs)}，部分模块拉取失败`
+      : `最近同步 ${formatLocalDateTime(dashboard.lastSyncMs)}，每 60 秒自动刷新`;
   } else if (hasAnyError) {
     statusEl.textContent = "数据加载失败";
   } else {
@@ -254,8 +230,7 @@ function renderTopStatus() {
 
 function renderAccessKeysSection() {
   const activeRange = state.range;
-  expireCalendarCache(activeRange);
-  const akState = state.accessKeysByRange[activeRange];
+  const akState = dashboard.period(activeRange).accessKeys;
   const sectionEl = byId("section-access-keys");
   const countBadgeEl = byId("access-keys-count-badge");
   const metaEl = byId("access-keys-meta");
@@ -264,7 +239,7 @@ function renderAccessKeysSection() {
   const bodyEl = byId("access-keys-body");
 
   if (sectionEl) {
-    sectionEl.setAttribute("aria-busy", String(state.isLoading && !akState.data));
+    sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !akState.data));
   }
 
   updateRangeControls();
@@ -277,7 +252,7 @@ function renderAccessKeysSection() {
     if (akState.data && toFiniteNum(akState.data.observed_at_ms)) {
       parts.push(`上游观测 ${formatLocalDateTime(akState.data.observed_at_ms)}`);
     }
-    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (state.isLoading ? "加载中…" : "暂无更新时间");
+    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (dashboard.isLoading ? "加载中…" : "暂无更新时间");
   }
 
   setAlert(
@@ -423,11 +398,11 @@ function setAccessKeySort(button) {
 
 function renderHealthSection() {
   const sectionEl = byId("section-health");
-  const healthState = state.sections.health;
-  const concState = state.sections.concurrency;
+  const healthState = dashboard.health;
+  const concState = dashboard.concurrency;
 
   if (sectionEl) {
-    sectionEl.setAttribute("aria-busy", String(state.isLoading && !healthState.data && !concState.data));
+    sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !healthState.data && !concState.data));
   }
 
   // Reachability badge
@@ -439,7 +414,7 @@ function renderHealthSection() {
     } else if (healthState.data) {
       badgeEl.textContent = "服务可达";
       badgeEl.className = "badge badge--ok";
-    } else if (state.isLoading) {
+    } else if (dashboard.isLoading) {
       badgeEl.textContent = "检查中";
       badgeEl.className = "badge badge--neutral";
     } else {
@@ -461,7 +436,7 @@ function renderHealthSection() {
     if (concState.updatedAtMs && concState.updatedAtMs !== healthState.updatedAtMs) {
       parts.push(`并发更新 ${formatLocalDateTime(concState.updatedAtMs)}`);
     }
-    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (state.isLoading ? "加载中…" : "暂无更新时间");
+    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (dashboard.isLoading ? "加载中…" : "暂无更新时间");
   }
 
   // Errors (preserve last successful data visible underneath)
@@ -613,13 +588,12 @@ function renderHealthSection() {
 }
 
 function renderUsageSection() {
-  expireCalendarCache(state.range);
   const activeRange = state.range;
-  const usageState = state.usageByRange[activeRange];
+  const usageState = dashboard.period(activeRange).usage;
   const sectionEl = byId("section-usage");
 
   if (sectionEl) {
-    sectionEl.setAttribute("aria-busy", String(state.isLoading && !usageState.data));
+    sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !usageState.data));
   }
 
   updateRangeControls();
@@ -633,7 +607,7 @@ function renderUsageSection() {
     if (usageState.data && toFiniteNum(usageState.data.observed_at_ms)) {
       parts.push(`上游观测 ${formatLocalDateTime(usageState.data.observed_at_ms)}`);
     }
-    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (state.isLoading ? "加载中…" : "暂无更新时间");
+    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (dashboard.isLoading ? "加载中…" : "暂无更新时间");
   }
 
   setAlert(
@@ -728,7 +702,7 @@ function renderModelRoutes({ data, error }) {
   byId("model-routes").hidden = !routes?.length;
   empty.hidden = Boolean(routes?.length);
   if (!routes?.length) {
-    if (!data && state.isLoading && !error) empty.textContent = "正在加载模型路由…";
+    if (!data && dashboard.isLoading && !error) empty.textContent = "正在加载模型路由…";
     else empty.textContent = routes ? "所选时段暂无有效路由样本" : "模型路由暂时无法获取";
     return;
   }
@@ -1180,7 +1154,7 @@ function renderResetCreditControls(policy) {
 }
 
 function renderQuotaSection() {
-  const quotaState = state.sections.quota;
+  const quotaState = dashboard.quota;
   const sectionEl = byId("section-quota");
   const countBadgeEl = byId("quota-count-badge");
   const metaEl = byId("quota-meta");
@@ -1188,7 +1162,7 @@ function renderQuotaSection() {
   const listEl = byId("quota-list");
 
   if (sectionEl) {
-    sectionEl.setAttribute("aria-busy", String(state.isLoading && !quotaState.data));
+    sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !quotaState.data));
   }
 
   setAlert(
@@ -1199,7 +1173,7 @@ function renderQuotaSection() {
         : `订阅额度获取失败：${quotaState.error}`
       : null
   );
-  const wa = state.weightAdjust;
+  const wa = dashboard.weightAdjust;
   setAlert(
     byId("quota-weight-error"),
     wa && wa.error ? `自动调权异常：${wa.error}` : null
@@ -1207,7 +1181,7 @@ function renderQuotaSection() {
 
   const data = quotaState.data;
   const fm = data && data.fast_mode && typeof data.fast_mode === "object" ? data.fast_mode : null;
-  const rc = state.resetCreditPolicy && typeof state.resetCreditPolicy === "object" ? state.resetCreditPolicy : null;
+  const rc = dashboard.resetCreditPolicy && typeof dashboard.resetCreditPolicy === "object" ? dashboard.resetCreditPolicy : null;
   renderFastModeBadge(fm);
   renderFastModeControls(fm);
   renderResetCreditControls(rc);
@@ -1216,7 +1190,7 @@ function renderQuotaSection() {
   if (fm && fm.error) {
     fmErrors.push(String(fm.error));
   }
-  const syncErr = state.fastModeForm.syncError;
+  const syncErr = state.fastModeForm.syncError || dashboard.fastSyncError;
   if (syncErr) {
     fmErrors.push(syncErr);
   }
@@ -1231,7 +1205,7 @@ function renderQuotaSection() {
     fmErrors.length > 0 ? fmErrors.join("；") : null
   );
   const rcErrors = [];
-  const rcSyncErr = state.resetCreditForm.syncError;
+  const rcSyncErr = state.resetCreditForm.syncError || dashboard.resetSyncError;
   if (rcSyncErr) {
     rcErrors.push(rcSyncErr);
   }
@@ -1263,7 +1237,7 @@ function renderQuotaSection() {
         parts.push("自动调权已启用");
       }
     }
-    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (state.isLoading ? "加载中…" : "暂无更新时间");
+    metaEl.textContent = parts.length > 0 ? parts.join("  |  ") : (dashboard.isLoading ? "加载中…" : "暂无更新时间");
   }
 
   clearChildren(listEl);
@@ -1619,9 +1593,9 @@ function renderTrendChart() {
   if (!series || series.length === 0) {
     canvas.hidden = true;
     if (emptyEl) {
-      const usageState = state.usageByRange[state.range];
-      const hasErr = Boolean(usageState.error || state.globalError);
-      emptyEl.textContent = state.isLoading && !usageState.data
+      const usageState = dashboard.period(state.range).usage;
+      const hasErr = Boolean(usageState.error || dashboard.globalError);
+      emptyEl.textContent = dashboard.isLoading && !usageState.data
         ? `正在加载${rangeLabel(state.range)}请求趋势…`
         : (hasErr && !usageState.data ? "请求趋势加载失败" : "该时间范围内暂无请求趋势数据");
       emptyEl.hidden = false;
@@ -2112,8 +2086,8 @@ function updateAccessKeyTrendInspect(visibleSeries, announceLive) {
   clearChildren(inspectEl);
 
   if (chart.series.length === 0 || chart.buckets.length === 0) {
-    const akState = state.accessKeysByRange[state.range];
-    const msg = state.isLoading && !(akState && akState.data)
+    const akState = dashboard.period(state.range).accessKeys;
+    const msg = dashboard.isLoading && !(akState && akState.data)
       ? `正在加载${rangeLabel(state.range)}${label}分桶数据…`
       : `该时间范围内暂无${label}分桶数据。`;
     inspectEl.textContent = msg;
@@ -2183,9 +2157,9 @@ function renderAccessKeyTrendChart(announceLive) {
   if (chart.series.length === 0 || chart.buckets.length === 0) {
     canvas.hidden = true;
     if (emptyEl) {
-      const akState = state.accessKeysByRange[state.range];
-      const hasErr = Boolean((akState && akState.error) || state.globalError);
-      emptyEl.textContent = state.isLoading && !(akState && akState.data)
+      const akState = dashboard.period(state.range).accessKeys;
+      const hasErr = Boolean((akState && akState.error) || dashboard.globalError);
+      emptyEl.textContent = dashboard.isLoading && !(akState && akState.data)
         ? `正在加载${rangeLabel(state.range)}${metric.label}趋势…`
         : (hasErr && !(akState && akState.data) ? `${metric.label}趋势加载失败` : `该时间范围内暂无${metric.label}趋势数据`);
       emptyEl.hidden = false;
@@ -2466,41 +2440,12 @@ function findAccessKeyChartIndexAtClientX(canvas, clientX) {
    API Fetching & State Application (Stale-Proof + Independent Resilience)
    ------------------------------------------------------------------------ */
 
-function applySectionPayload(targetState, payload, fallbackNowMs) {
-  if (!payload || typeof payload !== "object") {
-    targetState.error = "返回结构缺失";
-    return;
-  }
-  if (payload.error) {
-    targetState.error = String(payload.error);
-    return;
-  }
-  if (payload.data !== undefined && payload.data !== null) {
-    targetState.data = payload.data;
-    targetState.updatedAtMs = toFiniteNum(payload.updated_at_ms) || fallbackNowMs;
-    targetState.error = null;
-    return;
-  }
-  targetState.error = "未返回有效数据";
-}
-
-function expireCalendarCache(range) {
-  const start = calendarUsageStart(range);
-  if (start === null) return;
-  for (const cache of [state.usageByRange, state.accessKeysByRange]) {
-    const bucket = cache[range];
-    if (bucket.data && bucket.data.from_ms !== start) {
-      bucket.data = null;
-      bucket.updatedAtMs = null;
-    }
-  }
-}
-
 function modelCacheQuery() {
   const range = state.range;
-  const usage = state.usageByRange[range].data;
+  const period = dashboard.period(range);
+  const usage = period.usage.data;
   const models = usage?.rankings?.models;
-  const calendarStart = calendarUsageStart(range);
+  const calendarStart = period.start;
   if (!Array.isArray(models) || (calendarStart !== null && usage.from_ms !== calendarStart)) return null;
   const names = [...new Set(models.map((row) => row?.model).filter((name) => typeof name === "string" && name))].sort();
   if (names.length === 0) return null;
@@ -2534,7 +2479,7 @@ function cancelModelCacheRequest() {
 }
 
 async function fetchModelCacheRates() {
-  if (document.hidden || state.activeRankTab !== "models" || state.isLoading) return;
+  if (document.hidden || state.activeRankTab !== "models" || dashboard.isLoading) return;
   const scope = modelCacheQuery();
   if (!scope || state.modelCache.request?.key === scope.key) return;
   cancelModelCacheRequest();
@@ -2559,91 +2504,15 @@ async function fetchModelCacheRates() {
   }
 }
 
-function applyAccessKeyPayload(targetState, payload, nowMs) {
-  const rows = payload?.data?.items;
-  if (Array.isArray(rows) && rows.some(row => row?.error)) {
-    const previous = new Map((targetState.data?.items || []).map(row => [row.id, row]));
-    payload = {
-      ...payload,
-      data: {
-        ...payload.data,
-        items: rows.map(row => {
-          const cached = row?.error && previous.get(row.id);
-          return cached?.request_count != null ? { ...cached, error: row.error, stale: true } : row;
-        }),
-      },
-    };
-  }
-  applySectionPayload(targetState, payload, nowMs);
-}
-
-async function fetchDashboard(options) {
-  const opts = options || {};
-  const requestedRange = opts.range || state.range;
-  if (state.modelCache.request?.range !== requestedRange) cancelModelCacheRequest();
-
-  if (state.abortController) {
-    state.abortController.abort();
-  }
-
-  const controller = new AbortController();
-  state.abortController = controller;
-  const seq = ++state.requestSeq;
-  const policyVersionAtStart = state.resetCreditPolicyVersion;
-  const modelDetectVersionAtStart = state.modelDetectVersion;
-  let refreshModelCache = false;
-
-  state.isLoading = true;
-  state.globalError = null;
+async function fetchDashboard() {
+  if (state.modelCache.request?.range !== state.range) cancelModelCacheRequest();
+  const pending = dashboard.refresh(state.range);
   renderTopStatus();
+  if (!await pending) return;
 
-  try {
-    const body = await api.dashboard(requestedRange, controller.signal);
-    if (seq !== state.requestSeq) return;
-    const nowMs = Date.now();
-    applySectionPayload(state.sections.health, body.health, nowMs);
-    applySectionPayload(state.sections.concurrency, body.concurrency, nowMs);
-    applySectionPayload(state.sections.quota, body.quota, nowMs);
-    state.weightAdjust = body.weight_adjust && typeof body.weight_adjust === "object" ? body.weight_adjust : null;
-    if (policyVersionAtStart === state.resetCreditPolicyVersion) {
-      state.resetCreditPolicy = body.reset_credit_policy && typeof body.reset_credit_policy === "object" ? body.reset_credit_policy : null;
-      state.resetCreditForm.syncError = null;
-    }
-    if (modelDetectVersionAtStart === state.modelDetectVersion) {
-      state.modelDetect = body.model_detect && typeof body.model_detect === "object" ? body.model_detect : null;
-      state.modelDetectForm.syncError = null;
-    }
-    state.fastModeForm.syncError = null;
-
-    expireCalendarCache(requestedRange);
-    const usageBucket = state.usageByRange[requestedRange];
-    if (usageBucket) {
-      applySectionPayload(usageBucket, body.usage, nowMs);
-      refreshModelCache = Boolean(usageBucket.data && !usageBucket.error);
-    }
-    const accessKeysBucket = state.accessKeysByRange[requestedRange];
-    if (accessKeysBucket) {
-      applyAccessKeyPayload(accessKeysBucket, body.access_keys, nowMs);
-    }
-
-    state.lastSyncMs = nowMs;
-    state.globalError = null;
-  } catch (err) {
-    if (err && err.name === "AbortError") {
-      return;
-    }
-    if (seq !== state.requestSeq) return;
-    state.globalError = err && err.message
-      ? `拉取监控数据失败：${err.message}`
-      : "拉取监控数据失败，请稍后重试。";
-  } finally {
-    if (seq === state.requestSeq) {
-      state.isLoading = false;
-      state.abortController = null;
-      renderAll();
-      if (refreshModelCache) void fetchModelCacheRates();
-    }
-  }
+  renderAll();
+  const { usage } = dashboard.period(state.range);
+  if (!dashboard.globalError && usage.data && !usage.error) void fetchModelCacheRates();
 }
 
 function renderAll() {
@@ -2703,7 +2572,7 @@ function stopModelDetectPoll() {
 
 function scheduleModelDetectPoll() {
   stopModelDetectPoll();
-  const md = state.modelDetect;
+  const md = dashboard.modelDetect;
   if (!md || !md.running || document.hidden) return;
   state.modelDetectPollTimerId = window.setTimeout(function () {
     state.modelDetectPollTimerId = null;
@@ -2713,13 +2582,8 @@ function scheduleModelDetectPoll() {
 
 async function pollModelDetectStatus() {
   if (document.hidden) return;
-  const versionAtStart = state.modelDetectVersion;
   try {
-    const body = await api.modelDetect();
-    if (versionAtStart === state.modelDetectVersion) {
-      state.modelDetect = body;
-      renderModelDetectSection();
-    }
+    if (await dashboard.pollDetection()) renderModelDetectSection();
   } catch (_err) {
     // Next poll or regular dashboard refresh will retry.
   } finally {
@@ -2749,9 +2613,9 @@ function renderModelDetectSection() {
   const historyTbodyEl = byId("model-detect-history-tbody");
   const bankMetaEl = byId("model-detect-bank-meta");
 
-  const md = state.modelDetect;
+  const md = dashboard.modelDetect;
   if (sectionEl) {
-    sectionEl.setAttribute("aria-busy", String(state.isLoading && !md));
+    sectionEl.setAttribute("aria-busy", String(dashboard.isLoading && !md));
   }
 
   if (!md) {
@@ -2765,7 +2629,7 @@ function renderModelDetectSection() {
     if (latestEl) latestEl.hidden = true;
     if (historyPanelEl) historyPanelEl.hidden = true;
     if (emptyEl) {
-      emptyEl.textContent = state.isLoading ? "正在加载模型检测状态…" : "暂无可用检测状态";
+      emptyEl.textContent = dashboard.isLoading ? "正在加载模型检测状态…" : "暂无可用检测状态";
       emptyEl.hidden = false;
     }
     stopModelDetectPoll();
@@ -2784,7 +2648,7 @@ function renderModelDetectSection() {
   const running = Boolean(md.running);
   const saving = state.modelDetectForm.saving;
   const triggering = state.modelDetectForm.triggering;
-  const inputsDisabled = !writable || saving;
+  const inputsDisabled = !writable || saving || triggering;
   const latest = md.latest && typeof md.latest === "object" ? md.latest : null;
   const history = Array.isArray(md.history) ? md.history : [];
 
@@ -2855,7 +2719,7 @@ function renderModelDetectSection() {
   }
   if (runBtnEl) {
     const hasSavedModel = Boolean(typeof cfg.model_id === "string" && cfg.model_id.trim());
-    runBtnEl.disabled = !writable || running || triggering || !hasSavedModel;
+    runBtnEl.disabled = inputsDisabled || running || !hasSavedModel;
     runBtnEl.textContent = running ? "检测中…" : triggering ? "启动中…" : "立即检测";
     runBtnEl.title = !writable
       ? "只读模式下不可触发"
@@ -2988,7 +2852,7 @@ function renderModelDetectSection() {
 }
 
 async function submitModelDetectConfig() {
-  if (state.modelDetectForm.saving) return;
+  if (state.modelDetectForm.saving || state.modelDetectForm.triggering) return;
   const enabled = state.modelDetectForm.enabled;
   const modelId = String(state.modelDetectForm.modelId || "").trim();
   const rawInterval = String(state.modelDetectForm.intervalMinutes || "").trim();
@@ -3009,15 +2873,13 @@ async function submitModelDetectConfig() {
   renderModelDetectSection();
 
   try {
-    const body = await api.saveDetection({
+    await dashboard.saveDetection({
       enabled,
       model_id: modelId,
       interval_minutes: interval,
       protocol: state.modelDetectForm.protocol,
     });
     state.modelDetectForm.dirty = false;
-    state.modelDetectVersion += 1;
-    state.modelDetect = body.model_detect;
   } catch (err) {
     state.modelDetectForm.syncError = err && err.message ? err.message : "保存模型检测配置失败。";
   } finally {
@@ -3027,15 +2889,13 @@ async function submitModelDetectConfig() {
 }
 
 async function triggerModelDetectRun() {
-  if (state.modelDetectForm.triggering) return;
+  if (state.modelDetectForm.triggering || state.modelDetectForm.saving) return;
   state.modelDetectForm.triggering = true;
   state.modelDetectForm.syncError = null;
   renderModelDetectSection();
 
   try {
-    const body = await api.runDetection();
-    state.modelDetectVersion += 1;
-    state.modelDetect = body.model_detect;
+    await dashboard.runDetection();
   } catch (err) {
     state.modelDetectForm.syncError = err && err.message ? err.message : "触发模型检测失败。";
   } finally {
@@ -3075,24 +2935,8 @@ async function submitFastModeConfig() {
   renderQuotaSection();
 
   try {
-    const body = await api.saveFastMode(payload);
+    await dashboard.saveFastMode(payload);
     state.fastModeForm.dirty = false;
-    state.fastModeForm.syncError = body.sync_error ? String(body.sync_error) : null;
-    if (state.weightAdjust && typeof state.weightAdjust === "object") {
-      state.weightAdjust.fast_mode_error = state.fastModeForm.syncError || "";
-    }
-    if (body.fast_mode && state.sections.quota.data) {
-      const nextFastMode = { ...body.fast_mode };
-      if (mode === "always_on" || mode === "always_off") {
-        const previous = state.sections.quota.data.fast_mode;
-        nextFastMode.total_safe_usd = previous?.total_safe_usd;
-        nextFastMode.total_reset_credits = previous?.total_reset_credits;
-      }
-      state.sections.quota.data = {
-        ...state.sections.quota.data,
-        fast_mode: nextFastMode,
-      };
-    }
   } catch (err) {
     state.fastModeForm.syncError = err && err.message ? err.message : "保存 Fast 模式配置失败。";
   } finally {
@@ -3148,11 +2992,8 @@ async function submitResetCreditPolicy() {
   renderQuotaSection();
 
   try {
-    const body = await api.saveResetPolicy(payload);
+    await dashboard.saveResetPolicy(payload);
     state.resetCreditForm.dirty = false;
-    state.resetCreditPolicyVersion += 1;
-    state.resetCreditForm.syncError = body.sync_error ? String(body.sync_error) : null;
-    state.resetCreditPolicy = body.reset_credit_policy;
   } catch (err) {
     state.resetCreditForm.syncError = err && err.message ? err.message : "保存重置卡使用策略失败。";
   } finally {
@@ -3168,7 +3009,7 @@ function scheduleAutoRefresh() {
   }
   state.refreshTimerId = window.setInterval(function () {
     if (!document.hidden) {
-      fetchDashboard({ range: state.range });
+      fetchDashboard();
     }
   }, REFRESH_INTERVAL_MS);
 }
@@ -3189,7 +3030,7 @@ function selectRange(nextRange, pushHistory) {
     renderUsageSection();
   }
   scheduleAutoRefresh();
-  fetchDashboard({ range: nextRange });
+  fetchDashboard();
 }
 
 function selectRankTab(tabKey) {
@@ -3266,7 +3107,7 @@ function wireEvents() {
   });
   wireCostToggle("[data-use-cny]", "useCny", enabled => {
     state.useCny = enabled;
-    if (state.sections.quota.data) {
+    if (dashboard.quota.data) {
       renderAccessKeysSection();
       renderUsageSection();
     }
@@ -3332,7 +3173,7 @@ function wireEvents() {
         state.fastModeForm[field] = input.value;
         state.fastModeForm.dirty = true;
         state.fastModeForm.syncError = null;
-        const writable = !(state.sections.quota.data && state.sections.quota.data.fast_mode && state.sections.quota.data.fast_mode.writable === false);
+        const writable = !(dashboard.quota.data && dashboard.quota.data.fast_mode && dashboard.quota.data.fast_mode.writable === false);
         updateFastModePresetStates(!writable || state.fastModeForm.saving || state.fastModeForm.mode !== "auto");
         setControlHint(byId("fast-mode-control-hint"), writable, true);
       });
@@ -3392,7 +3233,7 @@ function wireEvents() {
         state.resetCreditForm[field] = input.value;
         state.resetCreditForm.dirty = true;
         state.resetCreditForm.syncError = null;
-        const writable = !(state.resetCreditPolicy && state.resetCreditPolicy.writable === false);
+        const writable = !(dashboard.resetCreditPolicy && dashboard.resetCreditPolicy.writable === false);
         setControlHint(byId("reset-credit-control-hint"), writable, true);
       });
     }
@@ -3440,7 +3281,7 @@ function wireEvents() {
         state.modelDetectForm[field] = input.value;
         state.modelDetectForm.dirty = true;
         state.modelDetectForm.syncError = null;
-        const writable = !(state.modelDetect && state.modelDetect.writable === false);
+        const writable = !(dashboard.modelDetect && dashboard.modelDetect.writable === false);
         setControlHint(byId("model-detect-control-hint"), writable, true);
       });
     }
@@ -3462,7 +3303,7 @@ function wireEvents() {
   if (refreshBtn) {
     refreshBtn.addEventListener("click", function () {
       scheduleAutoRefresh();
-      fetchDashboard({ range: state.range });
+      fetchDashboard();
     });
   }
 
@@ -3481,7 +3322,7 @@ function wireEvents() {
       const key = btn.dataset.rankExpand;
       if (!key) return;
       state.expandedRankTabs[key] = !state.expandedRankTabs[key];
-      const activeUsage = state.usageByRange[state.range];
+      const activeUsage = dashboard.period(state.range).usage;
       const rankings = activeUsage.data && activeUsage.data.rankings ? activeUsage.data.rankings : null;
       renderRankings(rankings, Boolean(activeUsage.data), Boolean(activeUsage.error));
     });
@@ -3544,7 +3385,7 @@ function wireEvents() {
         byId("access-keys-trend-details-summary").textContent = `查看${label}分桶明细`;
         byId("access-keys-trend-table-caption").textContent = `AccessKey ${label}分桶明细`;
         setAccessKeyTrendLiveText("");
-        renderAccessKeyTrendSection(state.range, state.accessKeysByRange[state.range]);
+        renderAccessKeyTrendSection(state.range, dashboard.period(state.range).accessKeys);
       });
     }
   }
@@ -3652,7 +3493,7 @@ function wireEvents() {
       updateRangeControls();
       renderAccessKeysSection();
       renderUsageSection();
-      fetchDashboard({ range: urlRange });
+      fetchDashboard();
     }
   });
 
@@ -3663,8 +3504,8 @@ function wireEvents() {
       stopModelDetectPoll();
     } else {
       scheduleModelDetectPoll();
-      if (state.lastSyncMs && (Date.now() - state.lastSyncMs) >= REFRESH_INTERVAL_MS) {
-        fetchDashboard({ range: state.range });
+      if (dashboard.lastSyncMs && (Date.now() - dashboard.lastSyncMs) >= REFRESH_INTERVAL_MS) {
+        fetchDashboard();
       } else {
         void fetchModelCacheRates();
       }
@@ -3696,7 +3537,7 @@ function init() {
 
   state.countdownTimerId = window.setInterval(tickCountdowns, 1000);
   scheduleAutoRefresh();
-  fetchDashboard({ range: state.range });
+  fetchDashboard();
 }
 
 init();

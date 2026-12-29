@@ -40,7 +40,7 @@
 | 用卡 | `subscription.CreditPolicy` 判断触发条件，`resetCreditRunner` 独占扫描、报告和内存重试表 | 只对启用且就绪的 Codex/Claude 订阅生效。不确定结果沿用原凭据、分组和幂等键。 |
 | 检测 | `internal/detection` 负责配置、窗口与历史，`model_detect.go` 持有执行权，`detectionKey` 独占启停，`internal/fingerprint` 对接 SDK | 按北京时间排程。明文只用于本次探测，文件仅含配置、ID 和最近 30 条记录。 |
 | 页面 | `web/index.html`、`web/login.html`、`web/assets/` 随 Go 二进制嵌入 | `api.js` 统一处理七个同源接口。`dom.js` 创建文本节点，`format.js` 管理数值和金额，`time.js` 管理北京日期和分桶。模块受同源 CSP 保护，动态文本用 DOM 文本节点。保留键盘、读屏、触控、缩减动画和时段切换。 |
-| 浏览器状态 | 每个标签页保存看板、按时段缓存、编辑草稿与图表交互 | 仅费用偏好进 localStorage。URL 保存时段，分区失败保留旧数据并提示。 |
+| 浏览器状态 | 每个标签页的 `DashboardData` 管理服务器状态和按时段缓存。草稿和图表交互留在页面内 | 仅费用偏好进 localStorage。URL 保存时段，分区失败保留旧数据并提示。 |
 
 ## 技术选择
 
