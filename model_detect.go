@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	modelDetectAccessKeyName          = "模型检测"
 	defaultModelDetectIntervalMinutes = 30
 	minModelDetectIntervalMinutes     = 1
 	maxModelDetectIntervalMinutes     = 10080
@@ -31,8 +30,6 @@ const (
 	modelDetectWindowStartHour        = 8
 	modelDetectWindowEndHour          = 21
 	modelDetectWindowText             = "北京时间 08:00–21:00"
-	modelDetectDisableAttempts        = 3
-	modelDetectDefaultRetryDelay      = 250 * time.Millisecond
 )
 
 var (
@@ -265,6 +262,12 @@ func (s *modelDetectStore) SaveConfig(input modelDetectConfigInput) (modelDetect
 	return nextCfg, nil
 }
 
+func (s *modelDetectStore) AccessKeyID() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.AccessKeyID
+}
+
 func (s *modelDetectStore) SetAccessKeyID(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -401,34 +404,27 @@ func (l *lmfpdProbeLoader) probe(ctx context.Context, cfg lmfpd.DetectConfig) (*
 }
 
 type modelDetectRunner struct {
-	upstream          *gptload.Client
-	endpointURL       string
-	store             *modelDetectStore
-	probe             modelDetectProbeFunc
-	now               func() time.Time
-	writable          bool
-	disableRetryDelay time.Duration
+	key         *detectionKey
+	endpointURL string
+	store       *modelDetectStore
+	probe       modelDetectProbeFunc
+	now         func() time.Time
+	writable    bool
 
-	mu              sync.Mutex
-	baseCtx         context.Context
-	running         bool
-	nextRunAt       time.Time
-	accessKeyStatus string
-	statusError     string
-	keyError        string
-	bankBuiltAt     string
-	notifyCh        chan struct{}
-	seq             atomic.Int64
+	mu          sync.Mutex
+	baseCtx     context.Context
+	running     bool
+	nextRunAt   time.Time
+	statusError string
+	bankBuiltAt string
+	notifyCh    chan struct{}
+	seq         atomic.Int64
 }
 
 func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStore, now func() time.Time) *modelDetectRunner {
 	configPath := cmp.Or(cfg.modelDetectConfigFile, cfg.configFile)
 	loader := newLMFPDProbeLoader(configPath, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir)
 	snap := store.Snapshot()
-	keyStatus := "uncreated"
-	if snap.AccessKeyID > 0 {
-		keyStatus = "disabled"
-	}
 	var lastErr string
 	if len(snap.History) > 0 {
 		last := snap.History[0]
@@ -437,17 +433,15 @@ func newModelDetectRunner(up *gptload.Client, cfg config, store *modelDetectStor
 		}
 	}
 	return &modelDetectRunner{
-		upstream:          up,
-		endpointURL:       cfg.modelDetectEndpointURL,
-		store:             store,
-		probe:             loader.probe,
-		now:               now,
-		writable:          cfg.autoWeightEnabled,
-		disableRetryDelay: modelDetectDefaultRetryDelay,
-		baseCtx:           context.Background(),
-		accessKeyStatus:   keyStatus,
-		statusError:       lastErr,
-		notifyCh:          make(chan struct{}, 1),
+		key:         newDetectionKey(up, store),
+		endpointURL: cfg.modelDetectEndpointURL,
+		store:       store,
+		probe:       loader.probe,
+		now:         now,
+		writable:    cfg.autoWeightEnabled,
+		baseCtx:     context.Background(),
+		statusError: lastErr,
+		notifyCh:    make(chan struct{}, 1),
 	}
 }
 
@@ -466,24 +460,16 @@ func (r *modelDetectRunner) notify() {
 	}
 }
 
-func (r *modelDetectRunner) Status(writable bool) modelDetectStatus {
+func (r *modelDetectRunner) Status() modelDetectStatus {
 	snap := r.store.Snapshot()
 	r.mu.Lock()
 	running := r.running
 	nextRunAt := r.nextRunAt
-	keyStatus := r.accessKeyStatus
+	keyStatus, keyErr := r.key.status()
 	statusErr := r.statusError
-	keyErr := r.keyError
 	bankBuiltAt := r.bankBuiltAt
 	r.mu.Unlock()
 
-	if keyStatus == "" {
-		if snap.AccessKeyID > 0 {
-			keyStatus = "disabled"
-		} else {
-			keyStatus = "uncreated"
-		}
-	}
 	var nextMS int64
 	if !nextRunAt.IsZero() && snap.Config.Enabled && snap.Config.ModelID != "" {
 		nextMS = nextRunAt.UnixMilli()
@@ -500,7 +486,7 @@ func (r *modelDetectRunner) Status(writable bool) modelDetectStatus {
 	return modelDetectStatus{
 		Config:          snap.Config,
 		EndpointURL:     r.endpointURL,
-		Writable:        writable,
+		Writable:        r.writable,
 		Running:         running,
 		AccessKeyName:   modelDetectAccessKeyName,
 		AccessKeyID:     snap.AccessKeyID,
@@ -520,7 +506,7 @@ func (r *modelDetectRunner) SaveConfig(input modelDetectConfigInput) (modelDetec
 		return modelDetectStatus{}, err
 	}
 	r.notify()
-	return r.Status(r.writable), nil
+	return r.Status(), nil
 }
 
 func (r *modelDetectRunner) StartManualRun() (modelDetectStatus, error) {
@@ -538,12 +524,12 @@ func (r *modelDetectRunner) StartManualRun() (modelDetectStatus, error) {
 	r.mu.Unlock()
 
 	go r.executeRun(baseCtx, "manual", snap.Config)
-	return r.Status(r.writable), nil
+	return r.Status(), nil
 }
 
 func (r *modelDetectRunner) Start(ctx context.Context) {
 	r.SetBaseContext(ctx)
-	r.ensureAccessKeyDisabled(ctx)
+	r.key.ensureDisabled(ctx)
 	for {
 		snap := r.store.Snapshot()
 		if !snap.Config.Enabled || strings.TrimSpace(snap.Config.ModelID) == "" {
@@ -614,115 +600,6 @@ func (r *modelDetectRunner) tryClaimRun() bool {
 	return true
 }
 
-func findManagedAccessKey(keys []gptload.AccessKey, storedID int64) (gptload.AccessKey, bool) {
-	if storedID > 0 {
-		for _, k := range keys {
-			if k.ID == storedID && k.Name == modelDetectAccessKeyName {
-				return k, true
-			}
-		}
-	}
-	for _, k := range keys {
-		if k.Name == modelDetectAccessKeyName {
-			return k, true
-		}
-	}
-	return gptload.AccessKey{}, false
-}
-
-func (r *modelDetectRunner) disableKeyWithRetry(keyID int64) error {
-	var lastErr error
-	for attempt := 1; attempt <= modelDetectDisableAttempts; attempt++ {
-		disableCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := r.upstream.DisableKey(disableCtx, keyID)
-		cancel()
-		if err == nil {
-			r.mu.Lock()
-			r.accessKeyStatus = "disabled"
-			r.keyError = ""
-			r.mu.Unlock()
-			return nil
-		}
-		lastErr = err
-		if attempt < modelDetectDisableAttempts && r.disableRetryDelay > 0 {
-			time.Sleep(r.disableRetryDelay)
-		}
-	}
-	msg := fmt.Sprintf("检测专用 AccessKey 停用失败（已重试 %d 次）：%v，请在 GPT-Load 手动停用 %s。", modelDetectDisableAttempts, lastErr, modelDetectAccessKeyName)
-	log.Printf("GPT-Load model detect: %s", msg)
-	r.mu.Lock()
-	r.accessKeyStatus = "active"
-	r.keyError = msg
-	r.mu.Unlock()
-	return lastErr
-}
-
-func (r *modelDetectRunner) ensureAccessKeyDisabled(ctx context.Context) {
-	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	keys, err := r.upstream.AccessKeys(checkCtx)
-	cancel()
-	if err != nil {
-		log.Printf("GPT-Load model detect startup key check: %v", err)
-		r.mu.Lock()
-		r.accessKeyStatus = "unknown"
-		r.keyError = fmt.Sprintf("启动检查检测专用 AccessKey 失败：%v", err)
-		r.mu.Unlock()
-		return
-	}
-	storedID := r.store.Snapshot().AccessKeyID
-	found, ok := findManagedAccessKey(keys, storedID)
-	if !ok {
-		if storedID != 0 {
-			_ = r.store.SetAccessKeyID(0)
-		}
-		r.mu.Lock()
-		r.accessKeyStatus = "uncreated"
-		r.keyError = ""
-		r.mu.Unlock()
-		return
-	}
-	if found.ID != storedID {
-		if err := r.store.SetAccessKeyID(found.ID); err != nil {
-			log.Printf("GPT-Load model detect save access key id: %v", err)
-		}
-	}
-	if found.Status == "active" {
-		_ = r.disableKeyWithRetry(found.ID)
-		return
-	}
-	r.mu.Lock()
-	r.accessKeyStatus = "disabled"
-	r.keyError = ""
-	r.mu.Unlock()
-}
-
-func (r *modelDetectRunner) resolveOrCreateAccessKey(ctx context.Context, modelID string) (int64, error) {
-	keys, err := r.upstream.AccessKeys(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("查询 AccessKey 列表失败：%w", err)
-	}
-	storedID := r.store.Snapshot().AccessKeyID
-	if found, ok := findManagedAccessKey(keys, storedID); ok {
-		if found.ID != storedID {
-			if err := r.store.SetAccessKeyID(found.ID); err != nil {
-				log.Printf("GPT-Load model detect save access key id: %v", err)
-			}
-		}
-		return found.ID, nil
-	}
-	id, err := r.upstream.CreateDisabledKey(ctx, modelDetectAccessKeyName, modelID)
-	if err != nil {
-		return 0, fmt.Errorf("创建检测专用 AccessKey 失败：%w", err)
-	}
-	if err := r.store.SetAccessKeyID(id); err != nil {
-		log.Printf("GPT-Load model detect save created access key id: %v", err)
-	}
-	r.mu.Lock()
-	r.accessKeyStatus = "disabled"
-	r.mu.Unlock()
-	return id, nil
-}
-
 func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg modelDetectConfig) {
 	started := r.now()
 	api := resolveModelDetectProtocol(cfg.Protocol, cfg.ModelID)
@@ -760,40 +637,46 @@ func (r *modelDetectRunner) executeRun(ctx context.Context, trigger string, cfg 
 		r.notify()
 	}()
 
-	keyID, err := r.resolveOrCreateAccessKey(ctx, cfg.ModelID)
+	err := r.key.withKey(ctx, cfg.ModelID, func(plaintext string) {
+		r.runProbe(ctx, &rec, plaintext, &builtAt)
+		rec.redact(plaintext)
+		builtAt = strings.ReplaceAll(builtAt, plaintext, "[redacted]")
+	})
 	if err != nil {
 		rec.Error = err.Error()
-		return
 	}
-	if err := r.upstream.EnableKeyForModel(ctx, keyID, cfg.ModelID); err != nil {
-		rec.Error = fmt.Sprintf("启用检测专用 AccessKey 失败：%v", err)
-		return
-	}
-	r.mu.Lock()
-	r.accessKeyStatus = "active"
-	r.mu.Unlock()
-	defer func() {
-		_ = r.disableKeyWithRetry(keyID)
-	}()
+}
 
-	plaintext, err := r.upstream.RevealKey(ctx, keyID)
-	if err != nil {
-		rec.Error = fmt.Sprintf("读取检测专用 AccessKey 失败：%v", err)
-		return
+// A probe can return error text or metadata originating from the external
+// service. Never let a reflected credential reach status or history.
+func (rec *modelDetectRecord) redact(secret string) {
+	clean := func(value string) string { return strings.ReplaceAll(value, secret, "[redacted]") }
+	rec.Error = clean(rec.Error)
+	rec.Decision = clean(rec.Decision)
+	rec.Prediction = clean(rec.Prediction)
+	rec.PredictionName = clean(rec.PredictionName)
+	rec.FamilyName = clean(rec.FamilyName)
+	for i := range rec.Candidates {
+		c := &rec.Candidates[i]
+		c.Model = clean(c.Model)
+		c.DisplayName = clean(c.DisplayName)
+		c.FamilyName = clean(c.FamilyName)
 	}
+}
 
+func (r *modelDetectRunner) runProbe(ctx context.Context, rec *modelDetectRecord, plaintext string, builtAt *string) {
 	probeCfg := lmfpd.DetectConfig{
 		BaseURL:     r.endpointURL,
 		APIKey:      plaintext,
-		Model:       cfg.ModelID,
-		API:         api,
+		Model:       rec.ModelID,
+		API:         lmfpd.API(rec.Protocol),
 		ServiceTier: "default",
 		Count:       3,
 		Parallel:    3,
 		Timeout:     120 * time.Second,
 	}
 	res, bankAt, err := r.probe(ctx, probeCfg)
-	builtAt = bankAt
+	*builtAt = bankAt
 	if err != nil {
 		rec.Error = err.Error()
 		return

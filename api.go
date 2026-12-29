@@ -115,7 +115,7 @@ type modelDetectResponse struct {
 }
 
 func (a *app) getModelDetect(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, a.modelDetect.Status(a.autoWeightEnabled))
+	writeJSON(w, http.StatusOK, a.modelDetect.Status())
 }
 
 func (a *app) updateModelDetectConfig(_ context.Context, input modelDetectConfigInput) (modelDetectResponse, error) {

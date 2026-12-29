@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
@@ -160,7 +161,7 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 		t.Fatalf("openStores: %v", err)
 	}
 	runner := newModelDetectRunner(gptload.New(srv.URL, "admin-key", nil), cfg, stores.modelDetect, func() time.Time { return now })
-	runner.disableRetryDelay = 0
+	runner.key.disableRetryDelay = 0
 
 	var seenKey string
 	var seenBaseURL string
@@ -218,36 +219,27 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	if strings.Contains(string(raw), "sk-gl-secret-plaintext") {
 		t.Fatalf("persisted JSON leaked plaintext key: %s", string(raw))
 	}
-	status := runner.Status(true)
+	status := runner.Status()
 	if status.AccessKeyStatus != "disabled" || status.KeyError != "" || status.BankBuiltAt != "2026-12-14" {
 		t.Fatalf("unexpected status after success: %+v", status)
 	}
 
-	// Probe error still disables key via defer using fresh context.
+	// Cancel the actual probe context. Cleanup still needs a live context.
 	fake.actions = nil
+	probeCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	runner.probe = func(ctx context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
-		return nil, "", errors.New("upstream timeout")
+		cancel()
+		return nil, "", ctx.Err()
 	}
-	canceledCtx, cancel := context.WithCancel(context.Background())
-	cancel()
 	if !runner.tryClaimRun() {
 		t.Fatal("failed to claim run")
 	}
-	// Run with active context for enable/reveal, cancel inside probe.
-	var probeCanceled bool
-	runner.probe = func(ctx context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
-		probeCanceled = true
-		return nil, "", context.Canceled
-	}
-	_ = canceledCtx
-	runner.executeRun(context.Background(), "manual", runner.store.Snapshot().Config)
-	if !probeCanceled {
-		t.Fatal("probe was not invoked")
-	}
+	runner.executeRun(probeCtx, "manual", runner.store.Snapshot().Config)
 	if !slices.Equal(fake.actions, []string{"list", "update:active", "reveal", "update:disabled"}) {
 		t.Fatalf("actions after probe error = %v", fake.actions)
 	}
-	if got := runner.Status(true); got.AccessKeyStatus != "disabled" || got.Error == "" {
+	if got := runner.Status(); got.AccessKeyStatus != "disabled" || got.Error == "" {
 		t.Fatalf("expected disabled key and status error after probe error, got %+v", got)
 	}
 
@@ -270,18 +262,18 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	if disableCalls != 3 {
 		t.Fatalf("disable calls = %d, want 3 (actions=%v)", disableCalls, fake.actions)
 	}
-	if got := runner.Status(true); got.AccessKeyStatus != "active" || !strings.Contains(got.KeyError, "重试 3 次") {
+	if got := runner.Status(); got.AccessKeyStatus != "active" || !strings.Contains(got.KeyError, "重试 3 次") {
 		t.Fatalf("expected active key alert after 3 failed disables, got %+v", got)
 	}
 
 	// Startup safeguard disables leftover active key.
 	fake.actions = nil
 	fake.disableFailCount = 0
-	runner.ensureAccessKeyDisabled(context.Background())
+	runner.key.ensureDisabled(context.Background())
 	if !slices.Equal(fake.actions, []string{"list", "update:disabled"}) {
 		t.Fatalf("startup safeguard actions = %v", fake.actions)
 	}
-	if got := runner.Status(true); got.AccessKeyStatus != "disabled" || got.KeyError != "" {
+	if got := runner.Status(); got.AccessKeyStatus != "disabled" || got.KeyError != "" {
 		t.Fatalf("expected clean disabled state after startup safeguard, got %+v", got)
 	}
 }
@@ -336,7 +328,7 @@ func TestModelDetectSchedule(t *testing.T) {
 			t.Fatalf("openStores: %v", err)
 		}
 		runner := newModelDetectRunner(gptload.New(srv.URL, "admin-key", nil), cfg, stores.modelDetect, func() time.Time { return outside })
-		runner.disableRetryDelay = 0
+		runner.key.disableRetryDelay = 0
 
 		started := make(chan struct{})
 		release := make(chan struct{})
@@ -372,11 +364,11 @@ func TestModelDetectSchedule(t *testing.T) {
 		close(release)
 
 		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) && runner.Status(true).Running {
+		for time.Now().Before(deadline) && runner.Status().Running {
 			time.Sleep(10 * time.Millisecond)
 		}
-		if runner.Status(true).Running || runs.Load() != 1 {
-			t.Fatalf("expected 1 completed run, running=%v runs=%d", runner.Status(true).Running, runs.Load())
+		if runner.Status().Running || runs.Load() != 1 {
+			t.Fatalf("expected 1 completed run, running=%v runs=%d", runner.Status().Running, runs.Load())
 		}
 	})
 }
@@ -525,7 +517,7 @@ func TestModelDetectHTTP(t *testing.T) {
 			modelDetectConfigFile:  filepath.Join(t.TempDir(), "model-detect.json"),
 		}
 		a := testApp(t, cfg, time.Now)
-		a.modelDetect.disableRetryDelay = 0
+		a.modelDetect.key.disableRetryDelay = 0
 		a.modelDetect.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
 			return scoredResult("gpt-5", "GPT-5", 0.91), "2026-12-14", nil
 		}
@@ -641,4 +633,133 @@ func TestModelDetectHTTP(t *testing.T) {
 	if !(quotaIdx >= 0 && akIdx > quotaIdx && detectIdx > akIdx && healthIdx > detectIdx) {
 		t.Fatalf("unexpected section order: quota=%d access-keys=%d detect=%d health=%d", quotaIdx, akIdx, detectIdx, healthIdx)
 	}
+}
+
+func TestDetectDisablesKeyAfterAmbiguousActivation(t *testing.T) {
+	active := false
+	client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/access-keys/options":
+			return creditData(`[{"id":4,"name":"模型检测","status":"disabled"}]`)
+		case "/api/access-keys/4":
+			var payload struct{ Status string }
+			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+				return nil, err
+			}
+			active = payload.Status == "active"
+			if active {
+				return nil, errors.New("lost response")
+			}
+			return creditData(`{}`)
+		default:
+			t.Fatalf("unexpected API call: %s", req.URL.Path)
+			return nil, nil
+		}
+	}))
+	loader := testStores(t).modelDetect
+	runner := newModelDetectRunner(client, config{autoWeightEnabled: true}, loader, time.Now)
+	cfg := defaultModelDetectConfig()
+	cfg.ModelID = "test"
+	if !runner.tryClaimRun() {
+		t.Fatal("claim")
+	}
+	runner.executeRun(t.Context(), "manual", cfg)
+	if active || runner.Status().AccessKeyStatus != "disabled" || runner.Status().Error == "" {
+		t.Fatal("uncertain activation must be followed by explicit cleanup and an error report")
+	}
+}
+
+func TestDetectProbeErrorsCannotPersistPlaintext(t *testing.T) {
+	dir := t.TempDir()
+	fake := newFakeAccessKeyUpstream()
+	srv := fake.server(t)
+	cfg := config{baseURL: srv.URL, modelDetectEndpointURL: srv.URL, configFile: filepath.Join(dir, "config.json"), autoWeightEnabled: true}
+	runner := testApp(t, cfg, time.Now).modelDetect
+	if _, err := runner.SaveConfig(modelDetectConfigInput{ModelID: strPtr("model")}); err != nil {
+		t.Fatal(err)
+	}
+	runner.probe = func(_ context.Context, req lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+		return nil, "", fmt.Errorf("failed for Bearer %s", req.APIKey)
+	}
+	if !runner.tryClaimRun() {
+		t.Fatal("claim")
+	}
+	runner.executeRun(t.Context(), "manual", runner.store.Snapshot().Config)
+	if runner.Status().Error == "" {
+		t.Fatal("probe failure not reported")
+	}
+	runner.probe = func(_ context.Context, req lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
+		return scoredResult(req.APIKey, req.APIKey, .9), req.APIKey, nil
+	}
+	if !runner.tryClaimRun() {
+		t.Fatal("claim")
+	}
+	runner.executeRun(t.Context(), "manual", runner.store.Snapshot().Config)
+	raw, err := os.ReadFile(cfg.configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := runner.Status()
+	if len(status.History) != 2 || status.Latest.Decision != "scored" {
+		t.Fatal("both outcomes should be preserved")
+	}
+	public, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{raw, public} {
+		if strings.Contains(string(data), "sk-gl-secret-plaintext") {
+			t.Error("probe leaked the managed AccessKey")
+		}
+	}
+}
+
+func TestDetectStartupCheckDoesNotInterruptProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		var active atomic.Bool
+		var disables atomic.Int32
+		client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Path {
+			case "/api/access-keys/options":
+				status := "disabled"
+				if active.Load() {
+					status = "active"
+				}
+				return creditData(fmt.Sprintf(`[{"id":4,"name":"模型检测","status":"%s"}]`, status))
+			case "/api/access-keys/4":
+				var body struct{ Status string }
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					return nil, err
+				}
+				active.Store(body.Status == "active")
+				if body.Status == "disabled" {
+					disables.Add(1)
+				}
+				return creditData(`{}`)
+			case "/api/access-keys/4/reveal":
+				return creditData(`{"id":4,"key":"fake-only"}`)
+			default:
+				t.Errorf("unexpected path %s", req.URL.Path)
+				return creditResponse(404, "")
+			}
+		}))
+		key := newDetectionKey(client, testStores(t).modelDetect)
+		go func() {
+			if err := key.withKey(t.Context(), "model", func(_ string) { close(started); <-release }); err != nil {
+				t.Error(err)
+			}
+		}()
+		<-started
+		go key.ensureDisabled(t.Context())
+		synctest.Wait()
+		if !active.Load() {
+			t.Error("startup check interrupted a live probe")
+		}
+		close(release)
+		synctest.Wait()
+		if active.Load() || disables.Load() != 1 {
+			t.Errorf("unexpected cleanup: active=%t attempts=%d", active.Load(), disables.Load())
+		}
+	})
 }

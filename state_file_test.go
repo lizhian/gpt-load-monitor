@@ -37,7 +37,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newApp(app1): %v", err)
 	}
-	app1.modelDetect.disableRetryDelay = 0
+	app1.modelDetect.key.disableRetryDelay = 0
 	app1.modelDetect.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
 		return scoredResult("gpt-6.3-astra", "GPT-6.3 Astra", 0.92), "2026-12-14", nil
 	}
@@ -114,7 +114,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	if got := app2.resetCredits.store.Get(); got != wantRC {
 		t.Fatalf("reloaded subscription.CreditPolicy = %+v, want %+v", got, wantRC)
 	}
-	mdStatus := app2.modelDetect.Status(true)
+	mdStatus := app2.modelDetect.Status()
 	if !mdStatus.Config.Enabled || mdStatus.Config.ModelID != "gpt-6.3-astra" || mdStatus.Config.IntervalMinutes != 15 || mdStatus.Config.Protocol != "responses" {
 		t.Fatalf("reloaded modelDetect config = %+v", mdStatus.Config)
 	}
@@ -193,7 +193,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	if got := reloaded.resetCredits.store.Get().Percent; got != 9 {
 		t.Fatalf("resetCredit percent = %v, want 9", got)
 	}
-	if got := len(reloaded.modelDetect.Status(true).History); got != 10 {
+	if got := len(reloaded.modelDetect.Status().History); got != 10 {
 		t.Fatalf("modelDetect history len = %d, want 10", got)
 	}
 }
@@ -332,7 +332,7 @@ func TestStateSectionCompatibility(t *testing.T) {
 						t.Fatalf("policy: %+v", got)
 					}
 				case "model_detect":
-					if got := app.modelDetect.Status(true); got.AccessKeyID != 17 || got.Config.IntervalMinutes != 1 {
+					if got := app.modelDetect.Status(); got.AccessKeyID != 17 || got.Config.IntervalMinutes != 1 {
 						t.Fatalf("detection: %+v", got)
 					}
 				}

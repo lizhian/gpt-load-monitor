@@ -105,7 +105,7 @@ func (a *app) dashboardData(ctx context.Context, preset period.Preset) dashboard
 	response.WeightAdjust = &weights
 	policy := a.resetCredits.Status()
 	response.ResetCreditPolicy = &policy
-	models := a.modelDetect.Status(a.autoWeightEnabled)
+	models := a.modelDetect.Status()
 	response.ModelDetect = &models
 	return response
 }
