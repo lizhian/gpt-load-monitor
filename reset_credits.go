@@ -115,9 +115,9 @@ func (r *resetCreditRunner) save(input resetCreditPolicyInput) (policyVersion[su
 		r.cancelScan()
 		r.cancelScan = nil
 	}
-	if saved.Value.Mode == "manual" {
-		r.lastError = ""
-	}
+	// A new commit has no report until its own scan finishes.
+	r.lastRunAt = 0
+	r.lastError = ""
 	return saved, nil
 }
 

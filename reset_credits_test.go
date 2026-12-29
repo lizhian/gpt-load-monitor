@@ -971,3 +971,46 @@ func TestMergedAccountsConfirmOnlyOnePendingCreditPerScan(t *testing.T) {
 		}
 	}
 }
+
+func TestCreditReportBelongsToTheCommittedPolicy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		started, release := make(chan struct{}), make(chan struct{})
+		r := testCreditRunner(t, time.Now, "quota", func(*http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return upstreamResponse(503, "private")
+			}
+			close(started)
+			<-release
+			return upstreamData(`{"items":[]}`)
+		})
+		if err := r.RunOnce(t.Context()); err == nil {
+			t.Fatal("expected a failed first scan")
+		}
+		failed := r.Status()
+		if failed.LastRunAt == 0 || failed.Error == "" {
+			t.Fatal("initial failure missing")
+		}
+		if _, err := r.save(resetCreditPolicyInput{Mode: ptr("bad")}); err == nil || r.Status() != failed {
+			t.Fatal("invalid save disturbed the last report")
+		}
+		done := make(chan error, 1)
+		go func() { _, err := r.Update(t.Context(), resetCreditPolicyInput{Mode: ptr("expiry")}); done <- err }()
+		<-started
+		loading := r.Status()
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if loading.Mode != "expiry" || loading.LastRunAt != 0 || loading.Error != "" {
+			t.Errorf("new policy inherited an earlier scan: %+v", loading)
+		}
+		if got := r.Status(); got.Mode != "expiry" || got.LastRunAt == 0 || got.Error != "" {
+			t.Errorf("missing new scan report: %+v", got)
+		}
+		if _, err := r.save(resetCreditPolicyInput{Mode: ptr("manual")}); err != nil || r.Status().LastRunAt != 0 {
+			t.Errorf("manual policy retained automatic status: %+v, %v", r.Status(), err)
+		}
+	})
+}
