@@ -27,6 +27,15 @@ func TestPagePolicyInputs(t *testing.T) {
 		}
 	}
 	check("fast-mode-threshold-input", "value", fast.ThresholdUSD)
+	presets := regexp.MustCompile(`class="[^"]* fast-mode-preset" value="([^"]+)" aria-pressed="(true|false)">([^<]+)</button>`).FindAllStringSubmatch(page, -1)
+	if len(presets) != 4 {
+		t.Fatalf("expected 4 quick thresholds, got %d", len(presets))
+	}
+	for _, match := range presets {
+		if match[3] != "$"+match[1] || (match[2] == "true") != (match[1] == fmt.Sprint(fast.ThresholdUSD)) {
+			t.Errorf("quick threshold and default disagree: %v", match)
+		}
+	}
 	check("fast-mode-threshold-input", "max", int64(fastmode.MaxThresholdUSD))
 	check("fast-mode-credit-input", "value", fast.ResetCreditThreshold)
 	check("reset-credit-percent-input", "max", subscription.MaxCreditPercent)

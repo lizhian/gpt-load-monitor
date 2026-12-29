@@ -25,6 +25,7 @@ func renderIndex(mainSiteURL string) ([]byte, error) {
 		Ranges                                 []period.Preset
 		Fast                                   fastmode.Config
 		FastFamilies                           string
+		FastPresets                            []float64
 		MaxThresholdUSD                        int64
 		Credits                                subscription.CreditPolicy
 		MaxCreditPercent, MaxCreditMinutes     int
@@ -38,6 +39,7 @@ func renderIndex(mainSiteURL string) ([]byte, error) {
 		DefaultRangeLabel:  defaultRange.Label,
 		Ranges:             period.Presets(),
 		Fast:               fastmode.DefaultConfig(),
+		FastPresets:        []float64{50, 100, 150, 200},
 		FastFamilies:       strings.Join(fastmode.ModelFamilies(), "/"),
 		MaxThresholdUSD:    fastmode.MaxThresholdUSD,
 		Credits:            subscription.DefaultCreditPolicy(),

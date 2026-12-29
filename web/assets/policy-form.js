@@ -2,11 +2,17 @@
 
 // The controls themselves hold the draft. Refreshes hydrate only clean forms,
 // and a failed submission leaves both the draft and its error available.
+/** @param {HTMLFormElement} form @param {() => Promise<void>} save @param {() => void} render */
 export function bindPolicyForm(form, save, render) {
+  /** @type {HTMLButtonElement | null} */
   const apply = form.querySelector('button[type="submit"]');
+  /** @type {HTMLElement | null} */
   const hint = form.querySelector("[data-form-hint]");
+  if (!apply || !hint) throw new Error(`Missing controls for #${form.id}`);
+  const controls = [...form.querySelectorAll("input"), ...form.querySelectorAll("button")];
   let dirty = false;
   let saving = false;
+  /** @type {string | null} */
   let error = null;
 
   function edit() {
@@ -28,16 +34,17 @@ export function bindPolicyForm(form, save, render) {
       await pending;
       dirty = false;
     } catch (err) {
-      error = err.message;
+      error = err instanceof Error ? err.message : "保存配置失败，请稍后重试。";
     } finally {
       saving = false;
       render();
     }
   });
 
-  function update(writable, busy = false) {
+  /** @param {boolean | undefined} writable */
+  const update = (writable, busy = false) => {
     const disabled = !writable || saving || busy;
-    for (const control of form.querySelectorAll("input, button")) control.disabled = disabled;
+    for (const control of controls) control.disabled = disabled;
     apply.textContent = saving ? "应用中…" : "应用";
     hint.hidden = writable == null || (writable && !dirty);
     if (writable === false) {
@@ -51,7 +58,7 @@ export function bindPolicyForm(form, save, render) {
       delete hint.dataset.state;
     }
     return disabled;
-  }
+  };
 
   return {
     edit, update,
@@ -60,6 +67,7 @@ export function bindPolicyForm(form, save, render) {
   };
 }
 
+/** @param {HTMLInputElement} input @param {string} label */
 function wholeNumber(input, label, unit = "") {
   const text = input.value.trim();
   const n = Number(text);
@@ -71,7 +79,7 @@ function wholeNumber(input, label, unit = "") {
   return n;
 }
 
-/** @returns {Wire.FastModeInput} */
+/** @param {string} mode @param {HTMLInputElement} threshold @param {HTMLInputElement} credits @returns {Wire.FastModeInput} */
 export function fastModeInput(mode, threshold, credits) {
   if (mode === "auto") {
     const raw = threshold.value.trim();
@@ -87,6 +95,9 @@ export function fastModeInput(mode, threshold, credits) {
   return { mode };
 }
 
+/**
+ * @param {{quota:boolean, expiry:boolean, window:string, percent:HTMLInputElement, guard:HTMLInputElement, minutes:HTMLInputElement}} fields
+ */
 export function resetPolicyInput({ quota, expiry, window, percent, guard, minutes }) {
   const mode = quota && expiry ? "either" : quota ? "quota" : expiry ? "expiry" : "manual";
   /** @type {Wire.ResetCreditPolicyInput} */
@@ -100,7 +111,13 @@ export function resetPolicyInput({ quota, expiry, window, percent, guard, minute
   return patch;
 }
 
-/** @returns {Wire.ModelDetectConfigInput} */
+/**
+ * @param {boolean} enabled
+ * @param {string} modelID
+ * @param {HTMLInputElement} interval
+ * @param {string} protocol
+ * @returns {Wire.ModelDetectConfigInput}
+ */
 export function detectionInput(enabled, modelID, interval, protocol) {
   const model = modelID.trim();
   if (enabled && !model) throw new Error("启用模型检测前请先输入需要检测的模型 ID。");

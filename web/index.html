@@ -104,11 +104,10 @@
                   aria-describedby="fast-mode-threshold-unit"
                 >
               </div>
-              <div class="fast-mode-presets" role="group" aria-label="快捷临界值">
-                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="50" aria-pressed="false">$50</button>
-                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="100" aria-pressed="true">$100</button>
-                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="150" aria-pressed="false">$150</button>
-                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" data-fast-threshold="200" aria-pressed="false">$200</button>
+              <div class="fast-mode-presets" id="fast-mode-presets" role="group" aria-label="快捷临界值">
+                {{range .FastPresets}}
+                <button type="button" class="btn btn--outline btn--sm fast-mode-preset" value="{{.}}" aria-pressed="{{eq . $.Fast.ThresholdUSD}}">${{.}}</button>
+                {{end}}
               </div>
             </div>
             <div class="strategy-group" id="fast-mode-credit-group" hidden>

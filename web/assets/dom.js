@@ -6,10 +6,18 @@
  */
 export function byId(id, tag) {
   const element = document.getElementById(id);
-  if (tag && element?.localName !== tag) throw new Error(`Expected <${tag}> for #${id}`);
+  if (!element) throw new Error(`Missing template element #${id}`);
+  if (tag && element.localName !== tag) throw new Error(`Expected <${tag}> for #${id}`);
   return /** @type {HTMLElementTagNameMap[Tag]} */ (element);
 }
 
+/** @typedef {Record<string, string | number | boolean | null | undefined>} Attributes */
+/**
+ * @template {keyof HTMLElementTagNameMap} Tag
+ * @param {Tag} tag
+ * @param {{className?: string, text?: string | number | null, attrs?: Attributes, dataset?: Attributes} | null} [options]
+ * @param {Array<Node | null>} [children]
+ */
 export function createEl(tag, options, children) {
   const el = document.createElement(tag);
   if (options) {
@@ -30,8 +38,8 @@ export function createEl(tag, options, children) {
   return el;
 }
 
+/** @param {HTMLElement} el @param {string | null | undefined} message */
 export function setAlert(el, message) {
-  if (!el) return;
   el.replaceChildren();
   if (!message) {
     el.hidden = true;
@@ -41,9 +49,16 @@ export function setAlert(el, message) {
   el.hidden = false;
 }
 
+/** @param {HTMLElement} group @param {string} key @param {() => void} edit */
 export function bindChoice(group, key, edit) {
-  const buttons = [...group.querySelectorAll("button")];
-  const choices = new Map(buttons.map(button => [button.dataset[key], button]));
+  /** @type {Map<string, HTMLButtonElement>} */
+  const choices = new Map();
+  for (const button of group.querySelectorAll("button")) {
+    const value = button.dataset[key];
+    if (!value || choices.has(value)) throw new Error(`Invalid ${key} choice in #${group.id}`);
+    choices.set(value, button);
+  }
+  /** @param {string} value */
   function select(value) {
     for (const [name, button] of choices) button.setAttribute("aria-pressed", String(name === value));
   }
@@ -56,7 +71,13 @@ export function bindChoice(group, key, edit) {
   }
   return {
     select,
+    /** @param {string} value */
     label: value => choices.get(value)?.textContent,
-    get value() { return buttons.find(button => button.getAttribute("aria-pressed") === "true").dataset[key]; },
+    get value() {
+      for (const [value, button] of choices) {
+        if (button.getAttribute("aria-pressed") === "true") return value;
+      }
+      throw new Error(`No ${key} choice selected in #${group.id}`);
+    },
   };
 }

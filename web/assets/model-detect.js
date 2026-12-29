@@ -3,7 +3,13 @@ import { formatPercent, toFiniteNum } from "./format.js";
 import { formatLocalDateTime, formatLocalShortTime } from "./time.js";
 import { bindPolicyForm, detectionInput } from "./policy-form.js";
 
+/** @import * as Wire from "../contract" */
+/** @import { DashboardData } from "./dashboard-data.js" */
+/** @typedef {(protocol: string) => string} ProtocolLabel */
+
+/** @param {string} decision */
 function formatModelDetectDecision(decision) {
+  /** @type {Record<string, {label:string, tone:string}>} */
   const map = {
     scored: { label: "已完成", tone: "ok" },
     partial: { label: "部分样本", tone: "warn" },
@@ -14,7 +20,9 @@ function formatModelDetectDecision(decision) {
   return map[decision] || { label: decision || "未知", tone: "neutral" };
 }
 
+/** @param {string} status */
 function formatModelDetectKeyStatus(status) {
+  /** @type {Record<string, string>} */
   const map = {
     uncreated: "未创建",
     disabled: "已停用",
@@ -24,6 +32,7 @@ function formatModelDetectKeyStatus(status) {
   return map[status] || status || "未知";
 }
 
+/** @param {number} ms */
 function formatModelDetectDuration(ms) {
   const n = toFiniteNum(ms);
   if (n === null || n < 0) return "—";
@@ -31,11 +40,13 @@ function formatModelDetectDuration(ms) {
   return `${(n / 1000).toFixed(1)} s`;
 }
 
+/** @param {Wire.Record} record */
 function sampleText(record) {
   const duration = formatModelDetectDuration(record.duration_ms);
   return record.total_samples > 0 ? `${record.usable_samples ?? 0}/${record.total_samples} · ${duration}` : duration;
 }
 
+/** @param {Wire.Record} record */
 function confidence(record) {
   const prob = toFiniteNum(record.probability);
   const previous = record.previous_prediction_name || record.previous_prediction;
@@ -50,6 +61,7 @@ function confidence(record) {
   return record.error || "—";
 }
 
+/** @param {Wire.Candidate[]} [candidates] */
 function renderCandidates(candidates = []) {
   const list = byId("model-detect-latest-candidates");
   list.replaceChildren();
@@ -67,6 +79,7 @@ function renderCandidates(candidates = []) {
   });
 }
 
+/** @param {Wire.ModelDetectStatus} md @param {ProtocolLabel} protocolLabel */
 function renderLatest(md, protocolLabel) {
   const { latest, config } = md;
   const empty = byId("model-detect-empty");
@@ -95,6 +108,7 @@ function renderLatest(md, protocolLabel) {
   byId("model-detect-latest-samples").textContent = sampleText(latest);
 }
 
+/** @param {Wire.ModelDetectStatus} md */
 function scheduleStatus(md) {
   if (md.running) return { label: "检测中…", tone: "cool", text: "本轮检测运行中…" };
   if (md.next_run_at_ms) {
@@ -106,6 +120,7 @@ function scheduleStatus(md) {
   return { label: "未启用", tone: "neutral", text: "定时检测未开启" };
 }
 
+/** @param {Wire.ModelDetectStatus} md @param {ProtocolLabel} protocolLabel */
 function renderHistory(md, protocolLabel) {
   const history = md.history ?? [];
   const body = byId("model-detect-history-tbody", "tbody");
@@ -128,7 +143,7 @@ function renderHistory(md, protocolLabel) {
       createEl("td", { text: protocolLabel(rec.protocol) }),
       createEl("td", {
         text: rec.prediction_name || rec.prediction || (rec.error ? rec.error : "—"),
-        attrs: rec.error ? { title: rec.error } : null,
+        attrs: { title: rec.error || undefined },
       }),
       createEl("td", { className: "num", text: formatPercent(rec.probability) }),
       createEl("td", null, [createEl("div", { className: "model-detect-status-cell" }, statusChildren)]),
@@ -138,6 +153,7 @@ function renderHistory(md, protocolLabel) {
   }
 }
 
+/** @param {Wire.ModelDetectStatus | null} md @param {boolean} loading */
 function renderStatus(md, loading) {
   const badge = byId("model-detect-status-badge");
   byId("section-model-detect").setAttribute("aria-busy", String(loading && !md));
@@ -167,6 +183,7 @@ function renderStatus(md, loading) {
     `端点 ${md.endpoint_url || "未配置"}  ·  密钥 ${md.access_key_name}（${keyState}）  ·  ${md.window_text}`;
 }
 
+/** @param {DashboardData} dashboard */
 export function createDetection(dashboard) {
   const enabled = byId("model-detect-enabled-toggle", "input");
   const model = byId("model-detect-model-input", "input");
@@ -176,10 +193,14 @@ export function createDetection(dashboard) {
     return dashboard.saveDetection(detectionInput(enabled.checked, model.value, interval, protocol.value));
   }, render);
   const protocol = bindChoice(byId("model-detect-protocol-group"), "detectProtocol", form.edit);
+  /** @type {ProtocolLabel} */
   const protocolLabel = value => protocol.label(value) || value || "—";
   let triggering = false;
+  /** @type {string | null} */
   let runError = null;
+  /** @type {Wire.ModelDetectStatus | null} */
   let lastRendered = null;
+  /** @type {number | null} */
   let timer = null;
   let polling = false;
 
@@ -191,7 +212,7 @@ export function createDetection(dashboard) {
     try {
       await dashboard.runDetection();
     } catch (err) {
-      runError = err.message;
+      runError = err instanceof Error ? err.message : "启动模型检测失败，请稍后重试。";
     } finally {
       triggering = false;
       render();
@@ -230,7 +251,7 @@ export function createDetection(dashboard) {
 
   function schedulePoll() {
     if (document.hidden || !dashboard.modelDetect?.running) {
-      window.clearTimeout(timer);
+      if (timer !== null) window.clearTimeout(timer);
       timer = null;
     } else if (timer === null && !polling) {
       timer = window.setTimeout(poll, 2000);

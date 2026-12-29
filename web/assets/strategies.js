@@ -2,6 +2,11 @@ import { bindChoice, byId, setAlert } from "./dom.js";
 import { formatUsdFixed2, toFiniteNum } from "./format.js";
 import { bindPolicyForm, fastModeInput, resetPolicyInput } from "./policy-form.js";
 
+/** @import * as Wire from "../contract" */
+/** @import { DashboardData } from "./dashboard-data.js" */
+/** @typedef {ReturnType<typeof describeFastPolicy> | undefined} FastDescription */
+
+/** @param {Wire.FastModeStatus} fastMode @param {(mode: string) => string | undefined} label */
 function describeFastPolicy(fastMode, label) {
   const name = label(fastMode.mode);
   if (fastMode.mode === "auto") {
@@ -15,15 +20,16 @@ function describeFastPolicy(fastMode, label) {
   return { brief: name, detail: name };
 }
 
+/** @param {Wire.FastModeStatus | undefined} fastMode @param {FastDescription} policy */
 function renderFastModeBadge(fastMode, policy) {
   const badgeEl = byId("quota-fast-mode-badge");
-  if (!badgeEl) return;
-  if (!fastMode || typeof fastMode !== "object") {
+  if (!fastMode || !policy) {
     badgeEl.hidden = true;
     badgeEl.textContent = "";
     badgeEl.removeAttribute("title");
     return;
   }
+  /** @type {Record<string, {label:string, tone:string}>} */
   const stateMap = {
     on: { label: "Fast 模式：已开启", tone: "ok" },
     off: { label: "Fast 模式：已关闭", tone: "neutral" },
@@ -42,12 +48,14 @@ function renderFastModeBadge(fastMode, policy) {
   badgeEl.hidden = false;
 }
 
+/** @param {string} windowValue */
 function formatResetCreditWindowLabel(windowValue) {
   if (windowValue === "five_hour") return "5 小时额度";
   if (windowValue === "both") return "任一额度";
   return "周额度";
 }
 
+/** @param {Wire.ResetCreditPolicyStatus | null} policy */
 function formatResetCreditBrief(policy) {
   if (!policy) return "";
   const conditions = [];
@@ -62,6 +70,7 @@ function formatResetCreditBrief(policy) {
   return `重置卡：自动（${conditions.join(" / ")}）${paused}`;
 }
 
+/** @param {FastDescription} fastPolicy @param {Wire.ResetCreditPolicyStatus | null} resetPolicy */
 function renderStrategyAccordionSummary(fastPolicy, resetPolicy) {
   const accordionEl = byId("quota-strategy-accordion", "details");
   const summaryEl = byId("quota-strategy-summary");
@@ -70,6 +79,7 @@ function renderStrategyAccordionSummary(fastPolicy, resetPolicy) {
   summaryEl.textContent = parts.filter(Boolean).join(" · ") || "等待配置";
 }
 
+/** @param {string | null} error @param {string | undefined} background @param {string} prefix */
 function strategyError(error, background, prefix) {
   const messages = error ? [error] : [];
   if (background && error !== background && error !== prefix + background) {
@@ -78,6 +88,7 @@ function strategyError(error, background, prefix) {
   return messages;
 }
 
+/** @param {DashboardData} dashboard @param {() => void} updateTopStatus */
 export function createStrategies(dashboard, updateTopStatus) {
   const fastForm = byId("quota-fast-mode-controls", "form");
   const threshold = byId("fast-mode-threshold-input", "input");
@@ -86,10 +97,10 @@ export function createStrategies(dashboard, updateTopStatus) {
     return dashboard.saveFastMode(fastModeInput(mode.value, threshold, credits));
   }, changed);
   const mode = bindChoice(byId("fast-mode-policy-group"), "fastMode", fast.edit);
-  const presets = fastForm.querySelector(".fast-mode-presets").querySelectorAll("button");
+  const presets = byId("fast-mode-presets").querySelectorAll("button");
   for (const button of presets) {
     button.addEventListener("click", () => {
-      threshold.value = button.dataset.fastThreshold;
+      threshold.value = button.value;
       fast.edit();
     });
   }
@@ -112,6 +123,7 @@ export function createStrategies(dashboard, updateTopStatus) {
     updateTopStatus();
   }
 
+  /** @param {Wire.FastModeStatus | undefined} status */
   function renderFast(status) {
     fastForm.hidden = !status;
     const disabled = fast.update(status?.writable);
@@ -129,11 +141,12 @@ export function createStrategies(dashboard, updateTopStatus) {
     credits.disabled = disabled || !useCredits;
     const rounded = Math.round(threshold.valueAsNumber * 100) / 100;
     for (const button of presets) {
-      button.setAttribute("aria-pressed", String(rounded === Number(button.dataset.fastThreshold)));
+      button.setAttribute("aria-pressed", String(rounded === Number(button.value)));
       button.disabled = threshold.disabled;
     }
   }
 
+  /** @param {Wire.ResetCreditPolicyStatus | null} policy */
   function renderReset(policy) {
     resetForm.hidden = !policy;
     const disabled = reset.update(policy?.writable);

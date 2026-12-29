@@ -142,6 +142,11 @@ test("forms retain edits, accept saves ahead of older reads and publish a comple
   const page = await openDashboard(t, true);
   await page.locator("#quota-strategy-accordion summary").click();
   const threshold = page.locator("#fast-mode-threshold-input");
+  const presets = page.locator("#fast-mode-presets");
+  assert.equal(await presets.locator("[aria-pressed=true]").getAttribute("value"), await threshold.inputValue());
+  await presets.getByRole("button", { name: "$150" }).click();
+  assert.equal(await threshold.inputValue(), "150");
+  assert.equal(await presets.locator("[aria-pressed=true]").textContent(), "$150");
   await threshold.fill("3.1415");
   await page.locator("#fast-mode-apply-btn").click();
   assert.match(await page.locator("#quota-fast-mode-error").innerText(), /两位小数/);
