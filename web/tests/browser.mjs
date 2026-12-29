@@ -341,3 +341,29 @@ test("unqueryable model names stay in the ranking without breaking valid cache r
   assert.deepEqual(await page.locator("[data-model-cache-rate]").allTextContents(),
     ["暂无", "暂无", "暂无", "暂无", "50.0%", "50.0%", "50.0%"]);
 });
+
+test("model IDs use Unicode code points and never silently truncate the draft", async t => {
+  const page = await openDashboard(t, true);
+  const input = page.locator("#model-detect-model-input");
+  const save = page.locator("#model-detect-save-btn");
+  const model = "𠀀".repeat(200);
+  await input.fill(model);
+  assert.equal(await input.inputValue(), model);
+  const saved = page.waitForResponse("**/api/model-detect/config");
+  await save.click();
+  const response = await saved;
+  assert.equal(response.status(), 200);
+  assert.equal(response.request().postDataJSON().model_id, model);
+  await page.waitForFunction(() => document.querySelector("#model-detect-control-hint").hidden);
+  assert.equal(await input.inputValue(), model);
+
+  let extraWrites = 0;
+  page.on("request", req => {
+    if (new URL(req.url()).pathname === "/api/model-detect/config") extraWrites++;
+  });
+  await input.fill(model + "x");
+  await save.click();
+  assert.match(await page.locator("#model-detect-error").innerText(), /200 个字符/);
+  assert.equal(await input.inputValue(), model + "x");
+  assert.equal(extraWrites, 0);
+});

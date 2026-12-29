@@ -45,7 +45,7 @@ func TestPagePolicyInputs(t *testing.T) {
 	for _, id := range []string{"reset-credit-guard-input", "reset-credit-minutes-input"} {
 		check(id, "max", subscription.MaxCreditMinutes)
 	}
-	check("model-detect-model-input", "maxlength", detection.MaxModelIDLen)
+	check("model-detect-model-input", "data-max-code-points", detection.MaxModelIDLen)
 	check("model-detect-interval-input", "value", detect.IntervalMinutes)
 	check("model-detect-interval-input", "min", detection.MinIntervalMinutes)
 	check("model-detect-interval-input", "max", detection.MaxIntervalMinutes)

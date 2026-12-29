@@ -125,13 +125,17 @@ export function resetPolicyInput({ quota, expiry, window, percent, guard, minute
 
 /**
  * @param {boolean} enabled
- * @param {string} modelID
+ * @param {HTMLInputElement} modelID
  * @param {HTMLInputElement} interval
  * @param {string} protocol
  * @returns {Wire.ModelDetectConfigInput}
  */
 export function detectionInput(enabled, modelID, interval, protocol) {
-  const model = modelID.trim();
+  // Match Go's TrimSpace and RuneCountInString. HTML maxlength counts
+  // UTF-16 units and can silently shorten valid non-BMP model names.
+  const model = modelID.value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const limit = Number(modelID.dataset.maxCodePoints);
+  if ([...model].length > limit) throw new Error(`模型 ID 长度不能超过 ${limit} 个字符。`);
   if (enabled && !model) throw new Error("启用模型检测前请先输入需要检测的模型 ID。");
   return {
     enabled, model_id: model, protocol,

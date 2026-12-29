@@ -33,12 +33,16 @@ test("manual, quota, expiry and either produce independent patches with explicit
 });
 
 test("detection requires a model only when enabled and follows the rendered interval bounds", () => {
-  assert.deepEqual(detectionInput(false, "  ", field(2, 2, 6), "auto"),
+  const model = value => ({ value, dataset: { maxCodePoints: "5" } });
+  assert.deepEqual(detectionInput(false, model("  "), field(2, 2, 6), "auto"),
     { enabled: false, model_id: "", interval_minutes: 2, protocol: "auto" });
-  assert.equal(detectionInput(true, "  model ", field(6, 2, 6), "messages").model_id, "model");
-  assert.throws(() => detectionInput(true, " ", field(2, 2, 6), "auto"), /模型 ID/);
+  assert.equal(detectionInput(true, model("  model "), field(6, 2, 6), "messages").model_id, "model");
+  assert.throws(() => detectionInput(true, model(" "), field(2, 2, 6), "auto"), /模型 ID/);
+  const full = "𠀀".repeat(5);
+  assert.equal(detectionInput(true, model("  " + full + "\u0085"), field(6, 2, 6), "auto").model_id, full);
+  assert.throws(() => detectionInput(false, model(full + "x"), field(6, 2, 6), "auto"), /5 个字符/);
   for (const value of [1, 7, "3.0", "", "5e-1"]) {
-    assert.throws(() => detectionInput(false, "x", field(value, 2, 6), "auto"), /2 到 6/);
+    assert.throws(() => detectionInput(false, model("x"), field(value, 2, 6), "auto"), /2 到 6/);
   }
 });
 

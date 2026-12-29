@@ -190,7 +190,7 @@ export function createDetection(dashboard) {
   const interval = byId("model-detect-interval-input", "input");
   const runButton = byId("model-detect-run-btn", "button");
   const form = bindPolicyForm(byId("model-detect-form", "form"), () => {
-    return dashboard.saveDetection(detectionInput(enabled.checked, model.value, interval, protocol.value));
+    return dashboard.saveDetection(detectionInput(enabled.checked, model, interval, protocol.value));
   }, render);
   const protocol = bindChoice(byId("model-detect-protocol-group"), "detectProtocol", form.edit);
   /** @type {ProtocolLabel} */
