@@ -69,7 +69,7 @@ function formatResetCreditBrief(policy) {
 }
 
 function renderStrategyAccordionSummary(fastMode, resetPolicy) {
-  const accordionEl = byId("quota-strategy-accordion");
+  const accordionEl = byId("quota-strategy-accordion", "details");
   const summaryEl = byId("quota-strategy-summary");
   accordionEl.hidden = !fastMode && !resetPolicy;
   const parts = [formatFastStrategyBrief(fastMode), formatResetCreditBrief(resetPolicy)];
@@ -85,14 +85,14 @@ function strategyError(error, background, prefix) {
 }
 
 export function createStrategies(dashboard, updateTopStatus) {
-  const fastForm = byId("quota-fast-mode-controls");
-  const threshold = byId("fast-mode-threshold-input");
-  const credits = byId("fast-mode-credit-input");
+  const fastForm = byId("quota-fast-mode-controls", "form");
+  const threshold = byId("fast-mode-threshold-input", "input");
+  const credits = byId("fast-mode-credit-input", "input");
   const fast = bindPolicyForm(fastForm, () => {
     return dashboard.saveFastMode(fastModeInput(mode.value, threshold, credits));
   }, changed);
   const mode = bindChoice(byId("fast-mode-policy-group"), "fastMode", fast.edit);
-  const presets = fastForm.querySelectorAll("[data-fast-threshold]");
+  const presets = fastForm.querySelector(".fast-mode-presets").querySelectorAll("button");
   for (const button of presets) {
     button.addEventListener("click", () => {
       threshold.value = button.dataset.fastThreshold;
@@ -100,12 +100,12 @@ export function createStrategies(dashboard, updateTopStatus) {
     });
   }
 
-  const resetForm = byId("quota-reset-credit-controls");
-  const quota = byId("reset-credit-quota-toggle");
-  const expiry = byId("reset-credit-expiry-toggle");
-  const percent = byId("reset-credit-percent-input");
-  const guard = byId("reset-credit-guard-input");
-  const minutes = byId("reset-credit-minutes-input");
+  const resetForm = byId("quota-reset-credit-controls", "form");
+  const quota = byId("reset-credit-quota-toggle", "input");
+  const expiry = byId("reset-credit-expiry-toggle", "input");
+  const percent = byId("reset-credit-percent-input", "input");
+  const guard = byId("reset-credit-guard-input", "input");
+  const minutes = byId("reset-credit-minutes-input", "input");
   const reset = bindPolicyForm(resetForm, () => {
     return dashboard.saveResetPolicy(resetPolicyInput({
       quota: quota.checked, expiry: expiry.checked, window: resetWindow.value, percent, guard, minutes,
@@ -154,12 +154,12 @@ export function createStrategies(dashboard, updateTopStatus) {
     }
     const auto = quota.checked || expiry.checked;
     for (const item of resetForm.querySelectorAll("[data-reset-mode-indicator]")) {
-      item.dataset.active = String((item.dataset.resetModeIndicator === "auto") === auto);
+      item.setAttribute("data-active", String((item.getAttribute("data-reset-mode-indicator") === "auto") === auto));
     }
     byId("reset-credit-mode-status").textContent = auto ? "当前模式：自动" : "当前模式：手动";
     byId("reset-credit-quota-fields").hidden = !quota.checked;
     byId("reset-credit-expiry-fields").hidden = !expiry.checked;
-    for (const button of resetForm.querySelectorAll("[data-reset-window]")) {
+    for (const button of byId("reset-credit-window-group").querySelectorAll("button")) {
       button.disabled = disabled || !quota.checked;
     }
     percent.disabled = disabled || !quota.checked;

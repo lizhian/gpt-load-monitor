@@ -65,7 +65,7 @@ export function requestTrend(data, range) {
 }
 
 function renderBuckets(series) {
-  const body = byId("usage-buckets-body");
+  const body = byId("usage-buckets-body", "tbody");
   body.replaceChildren();
   if (!series.length) {
     body.append(createEl("tr", null, [createEl("td", { attrs: { colspan: "4" }, text: "暂无分桶数据" })]));
@@ -154,7 +154,7 @@ function drawBars(plot, trend, activeIdx) {
 }
 
 export function createUsageTrend() {
-  const canvas = byId("usage-trend-canvas");
+  const canvas = byId("usage-trend-canvas", "canvas");
   const empty = byId("usage-chart-empty");
   const chart = { hoveredIndex: -1, focusedIndex: -1, bars: [] };
   let trend;
@@ -173,6 +173,7 @@ export function createUsageTrend() {
 
   function render({ range, label, section, loading, globalError }) {
     trend = requestTrend(section.data, range);
+    renderBuckets(trend.series);
     chart.hoveredIndex = chart.focusedIndex = -1;
     chart.bars = [];
     canvas.hidden = !trend.series.length;

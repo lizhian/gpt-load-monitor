@@ -61,7 +61,7 @@ function renderConcurrency({ data, error }) {
 
 function renderGroups({ data, error }) {
   const groups = data?.groups ?? [];
-  const body = byId("health-groups-body");
+  const body = byId("health-groups-body", "tbody");
   const empty = byId("health-groups-empty");
   byId("health-groups-count").textContent = `${groups.length} 个分组`;
   byId("health-groups-scroll").hidden = !groups.length;

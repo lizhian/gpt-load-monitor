@@ -97,7 +97,7 @@ function renderLatest(md, protocolLabel) {
 
 function renderHistory(md, protocolLabel) {
   const history = md.history ?? [];
-  const body = byId("model-detect-history-tbody");
+  const body = byId("model-detect-history-tbody", "tbody");
   body.replaceChildren();
   byId("model-detect-history-panel").hidden = history.length === 0;
   byId("model-detect-history-count").textContent = `${history.length} 条`;
@@ -156,11 +156,11 @@ function renderStatus(md, loading) {
 }
 
 export function createDetection(dashboard) {
-  const enabled = byId("model-detect-enabled-toggle");
-  const model = byId("model-detect-model-input");
-  const interval = byId("model-detect-interval-input");
-  const runButton = byId("model-detect-run-btn");
-  const form = bindPolicyForm(byId("model-detect-form"), () => {
+  const enabled = byId("model-detect-enabled-toggle", "input");
+  const model = byId("model-detect-model-input", "input");
+  const interval = byId("model-detect-interval-input", "input");
+  const runButton = byId("model-detect-run-btn", "button");
+  const form = bindPolicyForm(byId("model-detect-form", "form"), () => {
     return dashboard.saveDetection(detectionInput(enabled.checked, model.value, interval, protocol.value));
   }, render);
   const protocol = bindChoice(byId("model-detect-protocol-group"), "detectProtocol", form.edit);

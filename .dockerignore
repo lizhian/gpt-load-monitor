@@ -5,4 +5,6 @@
 !internal/
 !internal/**
 !web/
-!web/**
+!web/*.html
+!web/assets/
+!web/assets/**

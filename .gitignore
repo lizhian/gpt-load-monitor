@@ -2,3 +2,5 @@
 /.env.*
 !/.env.example
 /gpt-load-monitor
+
+/web/node_modules/

@@ -27,7 +27,7 @@ export function modelCacheQuery(range, usage, limit, nowMs = Date.now()) {
 export function createRankings(costCell, isLoading) {
   const limit = Number(byId("panel-models").dataset.cacheLimit);
   const expandedTabs = new Set();
-  const tabs = [...document.querySelectorAll("[data-rank-tab]")];
+  const tabs = [...document.querySelector('[role="tablist"]').querySelectorAll("button")];
   let active = "models";
   let usage;
   let range;
@@ -137,7 +137,7 @@ export function createRankings(costCell, isLoading) {
     const data = scope && result?.key === scope.key ? result.data : null;
     const rates = new Map(data?.items.map(item => [item.model, item.cache_hit_rate]));
     for (const cell of document.querySelectorAll("#rank-models-body [data-model-cache-rate]")) {
-      const model = cell.dataset.modelCacheRate;
+      const model = cell.getAttribute("data-model-cache-rate");
       const pending = request && !data && scope?.selected.includes(model);
       cell.textContent = formatPercent(rates.get(model), pending ? "加载中…" : "暂无");
     }
@@ -208,7 +208,7 @@ export function createRankings(costCell, isLoading) {
   });
   for (const button of document.querySelectorAll("[data-rank-expand]")) {
     button.addEventListener("click", () => {
-      const key = button.dataset.rankExpand;
+      const key = button.getAttribute("data-rank-expand");
       if (expandedTabs.has(key)) expandedTabs.delete(key);
       else expandedTabs.add(key);
       draw();

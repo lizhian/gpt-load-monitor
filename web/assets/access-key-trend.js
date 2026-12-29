@@ -172,7 +172,7 @@ export function createAccessKeyTrend() {
     if (nextSignature === chart.legendSignature) {
       const buttons = legendEl.querySelectorAll("button[data-trend-key-id]");
       for (const btn of buttons) {
-        const isVisible = !chart.hiddenKeyIds.has(btn.dataset.trendKeyId);
+        const isVisible = !chart.hiddenKeyIds.has(btn.getAttribute("data-trend-key-id"));
         btn.setAttribute("aria-pressed", String(isVisible));
       }
       return;
@@ -287,7 +287,7 @@ export function createAccessKeyTrend() {
   }
 
   function draw(announceLive) {
-    const canvas = byId("access-keys-trend-canvas");
+    const canvas = byId("access-keys-trend-canvas", "canvas");
     const emptyEl = byId("access-keys-trend-empty");
     if (!canvas) return;
 
@@ -408,9 +408,9 @@ export function createAccessKeyTrend() {
   }
 
   function renderTable() {
-    const detailsEl = byId("access-keys-trend-details");
+    const detailsEl = byId("access-keys-trend-details", "details");
     const thead = byId("access-keys-trend-table-head");
-    const tbody = byId("access-keys-trend-table-body");
+    const tbody = byId("access-keys-trend-table-body", "tbody");
     if (!detailsEl || !thead || !tbody) return;
 
     if (chart.series.length === 0 || chart.buckets.length === 0) {
@@ -518,10 +518,10 @@ export function createAccessKeyTrend() {
     renderTable();
   });
 
-  const akDetails = byId("access-keys-trend-details");
+  const akDetails = byId("access-keys-trend-details", "details");
   akDetails.addEventListener("toggle", renderTable);
 
-  const akCanvas = byId("access-keys-trend-canvas");
+  const akCanvas = byId("access-keys-trend-canvas", "canvas");
   akCanvas.addEventListener("pointermove", function (ev) {
     if (ev.pointerType === "touch") return;
     const idx = bucketAt(akCanvas, ev.clientX);

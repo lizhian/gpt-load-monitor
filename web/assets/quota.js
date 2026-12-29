@@ -254,7 +254,7 @@ export function tickCountdowns() {
   if (nodes.length === 0) return;
   const nowMs = Date.now();
   for (const node of nodes) {
-    const target = toFiniteNum(node.dataset.resetAtMs);
+    const target = toFiniteNum(node.getAttribute("data-reset-at-ms"));
     if (target !== null) {
       node.textContent = formatResetCountdown(target, nowMs);
     }

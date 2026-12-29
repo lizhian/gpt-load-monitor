@@ -13,11 +13,11 @@ import { createAccessKeys } from "./access-keys.js";
 import { bindCostDisplay } from "./cost.js";
 
 const REFRESH_SECONDS = 60;
-const rangeSelect = byId("topbar-range-select");
+const rangeSelect = byId("topbar-range-select", "select");
 const rangeButtons = document.querySelectorAll("[data-range]");
 const ranges = new Map([...rangeSelect.options].map(option => [option.value, option.textContent]));
 const defaultRange = [...rangeSelect.options].find(option => option.defaultSelected).value;
-const refreshButton = byId("refresh-btn");
+const refreshButton = byId("refresh-btn", "button");
 
 const dashboard = new DashboardData();
 const costCell = bindCostDisplay(() => dashboard.quota.data?.relative_cost_ratio);
@@ -38,7 +38,7 @@ function rangeFromURL() {
 function displayRange(push) {
   rangeSelect.value = range;
   for (const button of rangeButtons) {
-    button.setAttribute("aria-pressed", String(button.dataset.range === range));
+    button.setAttribute("aria-pressed", String(button.getAttribute("data-range") === range));
   }
   const label = ranges.get(range);
   byId("usage-range-badge").textContent = label;
@@ -128,14 +128,14 @@ function selectRange(next, push) {
 }
 
 function init() {
-  const topbar = document.querySelector(".topbar");
+  const topbar = document.querySelector("header");
   function updateTopbarHeight() {
     document.documentElement.style.setProperty("--topbar-height", `${topbar.offsetHeight}px`);
   }
   updateTopbarHeight();
   observeSize(topbar, updateTopbarHeight);
   for (const button of rangeButtons) {
-    button.addEventListener("click", () => selectRange(button.dataset.range, true));
+    button.addEventListener("click", () => selectRange(button.getAttribute("data-range"), true));
   }
   rangeSelect.addEventListener("change", () => selectRange(rangeSelect.value, true));
   refreshButton.addEventListener("click", () => {

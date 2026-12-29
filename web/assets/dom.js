@@ -1,5 +1,13 @@
-export function byId(id) {
-  return document.getElementById(id);
+/**
+ * @template {keyof HTMLElementTagNameMap} Tag
+ * @param {string} id
+ * @param {Tag} [tag]
+ * @returns {HTMLElementTagNameMap[Tag]}
+ */
+export function byId(id, tag) {
+  const element = document.getElementById(id);
+  if (tag && element?.localName !== tag) throw new Error(`Expected <${tag}> for #${id}`);
+  return /** @type {HTMLElementTagNameMap[Tag]} */ (element);
 }
 
 export function createEl(tag, options, children) {

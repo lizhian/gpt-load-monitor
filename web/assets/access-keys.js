@@ -8,8 +8,8 @@ import { createAccessKeyTrend } from "./access-key-trend.js";
 
 export function createAccessKeys(costCell) {
   const trend = createAccessKeyTrend();
-  const accessKeyTable = byId("access-keys-table");
-  const body = byId("access-keys-body");
+  const accessKeyTable = byId("access-keys-table", "table");
+  const body = byId("access-keys-body", "tbody");
   const empty = byId("access-keys-empty");
 
   function render(view) {
@@ -93,7 +93,7 @@ export function createAccessKeys(costCell) {
   }
 
   function sortRows() {
-    const header = accessKeyTable.tHead.querySelector("[aria-sort]");
+    const header = Array.from(accessKeyTable.tHead.rows[0].cells).find(cell => cell.hasAttribute("aria-sort"));
     const column = header.cellIndex;
     const direction = header.getAttribute("aria-sort");
     const factor = direction === "ascending" ? 1 : -1;
@@ -125,13 +125,14 @@ export function createAccessKeys(costCell) {
   }
 
   accessKeyTable.tHead.addEventListener("focusin", event => {
+    if (!(event.target instanceof Element)) return;
     const stickyRight = accessKeyTable.tHead.rows[0].cells[0].getBoundingClientRect().right;
     const overlap = stickyRight - event.target.getBoundingClientRect().left;
     if (overlap > 0) byId("access-keys-scroll").scrollLeft -= overlap;
   });
   if ("commandForElement" in HTMLButtonElement.prototype) {
     accessKeyTable.addEventListener("command", event => {
-      if (event.command === "--sort") setAccessKeySort(event.source);
+      if (event instanceof CommandEvent && event.command === "--sort") setAccessKeySort(event.source);
     });
   } else {
     for (const button of accessKeyTable.tHead.querySelectorAll('button[command="--sort"]')) {
