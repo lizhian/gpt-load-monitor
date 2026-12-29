@@ -257,3 +257,30 @@ func TestModelCacheViewerCancellationAndReplacement(t *testing.T) {
 		}
 	})
 }
+
+func TestModelCacheResultsAreIsolated(t *testing.T) {
+	calls := 0
+	store := newModelCache(time.Now, func(context.Context, period.Span, string) (usage.Summary, error) {
+		calls++
+		return usage.Summary{CacheTokens: usage.CacheTokens{UncachedInput: 1, CacheRead: 1}}, nil
+	})
+	preset, _ := period.Parse("24h")
+	rates := func() modelCacheData {
+		t.Helper()
+		response, err := store.Rates(t.Context(), preset, []string{"model"})
+		if err != nil || len(response.Items) != 1 || response.Items[0].Rate == nil {
+			t.Fatalf("missing result: %+v, %v", response, err)
+		}
+		return response
+	}
+	first := rates()
+	first.Items[0].Model = "changed"
+	*first.Items[0].Rate = 0
+	second := rates()
+	id := second.Items[0].Model
+	*second.Items[0].Rate = .9
+	third := rates()
+	if id != "model" || *third.Items[0].Rate != .5 || calls != 1 {
+		t.Fatalf("callers changed shared cache: model=%s rate=%v calls=%d", id, *third.Items[0].Rate, calls)
+	}
+}

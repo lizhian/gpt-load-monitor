@@ -47,7 +47,21 @@ func newModelCache(now func() time.Time, read modelUsageReader) *modelCacheStore
 	return &modelCacheStore{now: now, read: read, byRange: make(map[string]*modelCacheBatch), slots: make(chan struct{}, 2)}
 }
 
-// Rates returns a read-only batch. One viewer owns the load; waiters can
+// snapshot is called only after the batch has finished. The small result
+// contains optional rates, so copying just the slice is not enough.
+func (b *modelCacheBatch) snapshot() modelCacheData {
+	out := b.data
+	out.Items = slices.Clone(b.data.Items)
+	for i := range out.Items {
+		if rate := out.Items[i].Rate; rate != nil {
+			value := *rate
+			out.Items[i].Rate = &value
+		}
+	}
+	return out
+}
+
+// Rates returns a private snapshot. One viewer owns the load; waiters can
 // leave independently. A changed model set waits for the current batch to
 // finish before replacing it, keeping one batch per preset.
 func (store *modelCacheStore) Rates(parent context.Context, preset period.Preset, models []string) (modelCacheData, error) {
@@ -67,7 +81,7 @@ func (store *modelCacheStore) Rates(parent context.Context, preset period.Preset
 			case <-batch.done:
 				if now.Before(batch.expires) && slices.Equal(batch.models, models) && (!preset.Calendar() || batch.data.From == span.From) {
 					store.mu.Unlock()
-					return batch.data, nil
+					return batch.snapshot(), nil
 				}
 			default:
 				store.mu.Unlock()
@@ -89,7 +103,7 @@ func (store *modelCacheStore) Rates(parent context.Context, preset period.Preset
 		store.load(loadCtx, batch)
 		stop()
 		close(batch.done)
-		return batch.data, nil
+		return batch.snapshot(), nil
 	}
 	return modelCacheData{}, ctx.Err()
 }
