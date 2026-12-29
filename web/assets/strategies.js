@@ -2,7 +2,20 @@ import { bindChoice, byId, setAlert } from "./dom.js";
 import { formatUsdFixed2, toFiniteNum } from "./format.js";
 import { bindPolicyForm, fastModeInput, resetPolicyInput } from "./policy-form.js";
 
-function renderFastModeBadge(fastMode) {
+function describeFastPolicy(fastMode, label) {
+  const name = label(fastMode.mode);
+  if (fastMode.mode === "auto") {
+    const threshold = formatUsdFixed2(fastMode.threshold_usd);
+    return { brief: `${name}（${threshold}）`, detail: `${name}（阈值 ${threshold}）` };
+  }
+  if (fastMode.mode === "reset_credits") {
+    const count = `${fastMode.reset_credit_threshold} 张`;
+    return { brief: `${name}（≥ ${count}）`, detail: `${name}（至少 ${count}）` };
+  }
+  return { brief: name, detail: name };
+}
+
+function renderFastModeBadge(fastMode, policy) {
   const badgeEl = byId("quota-fast-mode-badge");
   if (!badgeEl) return;
   if (!fastMode || typeof fastMode !== "object") {
@@ -18,23 +31,14 @@ function renderFastModeBadge(fastMode) {
   };
   const meta = stateMap[fastMode.state] || { label: "Fast 模式：状态未知", tone: "warn" };
   const totalSafe = toFiniteNum(fastMode.total_safe_usd);
-  const thresholdText = formatUsdFixed2(fastMode.threshold_usd);
   const credits = toFiniteNum(fastMode.total_reset_credits);
-  let policyNote = `策略：安全额度自动（阈值 ${thresholdText}）`;
-  if (fastMode.mode === "reset_credits") {
-    policyNote = `策略：重置卡自动（至少 ${fastMode.reset_credit_threshold} 张）`;
-  } else if (fastMode.mode === "always_on") {
-    policyNote = "策略：始终开启";
-  } else if (fastMode.mode === "always_off") {
-    policyNote = "策略：始终关闭";
-  }
   badgeEl.className = `badge badge--${meta.tone} measured`;
   const safeText = totalSafe !== null ? formatUsdFixed2(totalSafe) : "";
   const safeNote = safeText ? ` · 总安全额度 ${safeText}` : "";
   const creditNote = credits === null ? "未知" : `${credits} 张`;
   badgeEl.textContent = `${meta.label}${safeNote} · 可用重置卡 ${creditNote}`;
   const quotaNote = safeText ? `（总剩余安全额度 ${safeText}）` : "";
-  badgeEl.title = `${badgeEl.dataset.modelFamilies} 系列 · ${policyNote}${quotaNote} · 关闭时删除请求中的 service_tier`;
+  badgeEl.title = `${badgeEl.dataset.modelFamilies} 系列 · 策略：${policy.detail}${quotaNote} · 关闭时删除请求中的 service_tier`;
   badgeEl.hidden = false;
 }
 
@@ -42,16 +46,6 @@ function formatResetCreditWindowLabel(windowValue) {
   if (windowValue === "five_hour") return "5 小时额度";
   if (windowValue === "both") return "任一额度";
   return "周额度";
-}
-
-function formatFastStrategyBrief(fastMode) {
-  if (!fastMode || typeof fastMode !== "object") return "";
-  if (fastMode.mode === "reset_credits") {
-    return `Fast：重置卡自动（≥ ${fastMode.reset_credit_threshold} 张）`;
-  }
-  if (fastMode.mode === "always_on") return "Fast：始终开启";
-  if (fastMode.mode === "always_off") return "Fast：始终关闭";
-  return `Fast：安全额度自动（${formatUsdFixed2(fastMode.threshold_usd)}）`;
 }
 
 function formatResetCreditBrief(policy) {
@@ -68,11 +62,11 @@ function formatResetCreditBrief(policy) {
   return `重置卡：自动（${conditions.join(" / ")}）${paused}`;
 }
 
-function renderStrategyAccordionSummary(fastMode, resetPolicy) {
+function renderStrategyAccordionSummary(fastPolicy, resetPolicy) {
   const accordionEl = byId("quota-strategy-accordion", "details");
   const summaryEl = byId("quota-strategy-summary");
-  accordionEl.hidden = !fastMode && !resetPolicy;
-  const parts = [formatFastStrategyBrief(fastMode), formatResetCreditBrief(resetPolicy)];
+  accordionEl.hidden = !fastPolicy && !resetPolicy;
+  const parts = [fastPolicy && `Fast：${fastPolicy.brief}`, formatResetCreditBrief(resetPolicy)];
   summaryEl.textContent = parts.filter(Boolean).join(" · ") || "等待配置";
 }
 
@@ -170,10 +164,11 @@ export function createStrategies(dashboard, updateTopStatus) {
   function render() {
     const fm = dashboard.quota.data?.fast_mode;
     const policy = dashboard.resetCreditPolicy;
-    renderFastModeBadge(fm);
+    const fastPolicy = fm && describeFastPolicy(fm, mode.label);
+    renderFastModeBadge(fm, fastPolicy);
     renderFast(fm);
     renderReset(policy);
-    renderStrategyAccordionSummary(fm, policy);
+    renderStrategyAccordionSummary(fastPolicy, policy);
     const fastErrors = strategyError(fast.error || dashboard.fastSyncError,
       dashboard.weightAdjust?.fast_mode_error, "自动切换 Fast 模式异常：");
     if (fm?.error) fastErrors.unshift(fm.error);

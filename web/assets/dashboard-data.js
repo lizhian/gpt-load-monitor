@@ -117,8 +117,10 @@ export class DashboardData {
     this.#fastSaved = ++this.#revision;
     this.fastSyncError = sync_error || null;
     if (this.weightAdjust) this.weightAdjust = { ...this.weightAdjust, fast_mode_error: "" };
-    if (!status || !this.quota.data) return;
-    if (status.mode === "always_on" || status.mode === "always_off") {
+    if (!this.quota.data) return;
+    // An omitted status means the last target disappeared. Clear the old
+    // controls just as the next successful dashboard refresh would.
+    if (status?.mode === "always_on" || status?.mode === "always_off") {
       // Forced modes read only groups, so this response has no new quota totals.
       const previous = this.quota.data.fast_mode;
       status.total_safe_usd = previous?.total_safe_usd;

@@ -147,6 +147,8 @@ test("forms retain edits, accept saves ahead of older reads and publish a comple
   }
   await page.waitForFunction(() => !document.querySelector("#refresh-btn").disabled);
   assert.equal(await threshold.inputValue(), "18.25");
+  assert.match(await page.locator("#quota-fast-mode-badge").getAttribute("title"), /安全额度自动（阈值 \$18\.25）/);
+  assert.match(await page.locator("#quota-strategy-summary").innerText(), /Fast：安全额度自动（\$18\.25）/);
   assert.equal(await model.inputValue(), "  alias-x  ");
   await page.locator("#reset-credit-quota-toggle").check();
   await page.locator("#reset-credit-guard-input").fill("0");
@@ -162,4 +164,21 @@ test("forms retain edits, accept saves ahead of older reads and publish a comple
   assert.equal(await page.locator("#model-detect-latest-prediction").innerText(), "Synthetic");
   assert.equal(await page.locator("#model-detect-history-tbody tr").count(), 1);
   assert.match(await page.locator("#model-detect-endpoint-info").innerText(), /已停用/);
+});
+
+test("a successful Fast save without a target clears the old badge and controls", async t => {
+  const page = await openDashboard(t, true);
+  await page.locator("#quota-strategy-accordion summary").click();
+  await page.route("**/api/fast-mode", route => route.fulfill({ json: {} }), { times: 1 });
+  await page.locator("[data-fast-mode=always_off]").click();
+  await page.locator("#fast-mode-apply-btn").click();
+  await page.waitForFunction(() => document.querySelector("#fast-mode-apply-btn").textContent === "应用");
+  assert.ok(await page.locator("#quota-fast-mode-controls").isHidden());
+  assert.ok(await page.locator("#quota-fast-mode-badge").isHidden());
+  assert.doesNotMatch(await page.locator("#quota-strategy-summary").innerText(), /Fast/);
+  assert.ok(await page.locator("#quota-reset-credit-controls").isVisible());
+  await page.locator("#refresh-btn").click();
+  await page.locator("#quota-fast-mode-controls").waitFor();
+  assert.ok(await page.locator("#quota-fast-mode-badge").isVisible());
+  assert.equal(await page.locator("[data-fast-mode=auto]").getAttribute("aria-pressed"), "true");
 });

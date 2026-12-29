@@ -61,7 +61,7 @@ test("older dashboard reads cannot revert any acknowledged save, including neste
   assert.equal(app.resetSyncError, null);
 });
 
-test("forced Fast saves keep known quota totals and an absent status does not invent a new one", async t => {
+test("forced Fast saves keep totals until the last target disappears, even across a late refresh", async t => {
   const queue = requests(t);
   const app = new DashboardData();
   const first = app.refresh("24h");
@@ -72,10 +72,21 @@ test("forced Fast saves keep known quota totals and an absent status does not in
   await forced;
   const expected = { mode: "always_off", total_safe_usd: 11, total_reset_credits: 0 };
   assert.deepEqual(app.quota.data.fast_mode, expected);
+  const stale = app.refresh("24h");
+  const old = queue.shift();
   const noTarget = app.saveFastMode({ mode: "auto" });
   queue.shift().send({});
   await noTarget;
-  assert.deepEqual(app.quota.data.fast_mode, expected);
+  assert.equal(app.quota.data.fast_mode, undefined);
+  old.send(snapshot(2));
+  await stale;
+  assert.equal(app.quota.data.fast_mode, undefined);
+  assert.deepEqual(app.quota.data.items, [2]);
+
+  const restored = app.refresh("24h");
+  queue.shift().send(snapshot(3));
+  await restored;
+  assert.equal(app.quota.data.fast_mode.mode, "auto");
 });
 
 test("polls, dashboard refreshes and manual detections share one ordering", async t => {
