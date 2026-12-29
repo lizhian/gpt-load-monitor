@@ -41,7 +41,7 @@ func (a *app) handler() http.Handler {
 	api("GET /api/dashboard", a.dashboard)
 	api("GET /api/model-cache-rates", a.modelCacheRates)
 	api("PUT /api/fast-mode", policyHandler(a.subscriptions.UpdateFastMode, errFastModeSave))
-	api("PUT /api/reset-credit-policy", policyHandler(a.updateResetCreditPolicy, errResetCreditSave))
+	api("PUT /api/reset-credit-policy", policyHandler(a.resetCredits.Update, errResetCreditSave))
 	api("GET /api/model-detect", a.getModelDetect)
 	api("PUT /api/model-detect/config", policyHandler(a.updateModelDetectConfig, errModelDetectSave))
 	api("POST /api/model-detect/run", a.runModelDetect)
@@ -107,27 +107,6 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, a.dashboardData(r.Context(), preset))
-}
-
-type resetCreditResponse struct {
-	Policy    resetCreditPolicyStatus `json:"reset_credit_policy"`
-	SyncError string                  `json:"sync_error,omitempty"`
-}
-
-func (a *app) updateResetCreditPolicy(ctx context.Context, input resetCreditPolicyInput) (resetCreditResponse, error) {
-	runner := a.resetCredits
-	if err := runner.Save(input); err != nil {
-		return resetCreditResponse{}, err
-	}
-	var syncError string
-	if input.Mode != "manual" {
-		ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
-		defer cancel()
-		if err := runner.RunOnce(ctx); err != nil {
-			syncError = err.Error()
-		}
-	}
-	return resetCreditResponse{runner.store.Status(a.autoWeightEnabled), syncError}, nil
 }
 
 type modelDetectResponse struct {

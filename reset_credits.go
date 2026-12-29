@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"slices"
 	"sync"
 	"time"
@@ -15,43 +14,8 @@ import (
 	"gpt-load-monitor/internal/subscription"
 )
 
-type resetCreditPolicy struct {
-	Mode                    string `json:"mode"`
-	Percent                 int    `json:"percent"`
-	Window                  string `json:"window"`
-	Minutes                 int    `json:"minutes"`
-	WeeklyResetGuardMinutes int    `json:"weekly_reset_guard_minutes"`
-}
-
-func defaultResetCreditPolicy() resetCreditPolicy {
-	return resetCreditPolicy{Mode: "manual", Percent: 1, Window: "weekly", Minutes: 10, WeeklyResetGuardMinutes: 180}
-}
-
-func (p resetCreditPolicy) validate() error {
-	switch p.Mode {
-	case "manual", "quota", "expiry", "either":
-	default:
-		return errors.New("请选择有效的重置卡使用策略。")
-	}
-	if p.Percent < 0 || p.Percent > 99 {
-		return errors.New("窗口剩余百分比须为 0 到 99 的整数。")
-	}
-	switch p.Window {
-	case "weekly", "five_hour", "both":
-	default:
-		return errors.New("请选择周窗口、5 小时窗口或两者。")
-	}
-	if p.WeeklyResetGuardMinutes < 0 || p.WeeklyResetGuardMinutes > int(math.MaxInt64/time.Minute) {
-		return errors.New("周额度重置前停用时间须为 0 到 153722867 分钟。")
-	}
-	if p.Minutes < 1 || p.Minutes > int(math.MaxInt64/time.Minute) {
-		return errors.New("到期时间须为 1 到 153722867 分钟。")
-	}
-	return nil
-}
-
 type resetCreditPolicyStatus struct {
-	resetCreditPolicy
+	subscription.CreditPolicy
 	Writable  bool   `json:"writable"`
 	LastRunAt int64  `json:"last_run_at_ms,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -59,8 +23,8 @@ type resetCreditPolicyStatus struct {
 
 type resetCreditPolicyStore struct {
 	mu      sync.RWMutex
-	persist func(resetCreditPolicy) error
-	status  resetCreditPolicyStatus
+	persist func(subscription.CreditPolicy) error
+	policy  subscription.CreditPolicy
 }
 
 type resetCreditPolicyInput struct {
@@ -71,7 +35,7 @@ type resetCreditPolicyInput struct {
 	WeeklyResetGuardMinutes *int    `json:"weekly_reset_guard_minutes"`
 }
 
-func (p *resetCreditPolicy) apply(input resetCreditPolicyInput) {
+func (input resetCreditPolicyInput) apply(p subscription.CreditPolicy) (subscription.CreditPolicy, error) {
 	p.Mode = input.Mode
 	if input.Percent != nil {
 		p.Percent = *input.Percent
@@ -85,27 +49,20 @@ func (p *resetCreditPolicy) apply(input resetCreditPolicyInput) {
 	if input.WeeklyResetGuardMinutes != nil {
 		p.WeeklyResetGuardMinutes = *input.WeeklyResetGuardMinutes
 	}
+	return p, p.Validate()
 }
 
-func (input resetCreditPolicyInput) fromFile() (resetCreditPolicy, error) {
+func (input resetCreditPolicyInput) fromFile() (subscription.CreditPolicy, error) {
 	if input.Percent == nil || input.Window == nil || input.Minutes == nil {
-		return resetCreditPolicy{}, errors.New("incomplete reset credit policy")
+		return subscription.CreditPolicy{}, errors.New("incomplete reset credit policy")
 	}
-	p := defaultResetCreditPolicy()
-	p.apply(input)
-	return p, p.validate()
+	return input.apply(subscription.DefaultCreditPolicy())
 }
 
-func (s *resetCreditPolicyStore) Status(writable bool) resetCreditPolicyStatus {
+func (s *resetCreditPolicyStore) Get() subscription.CreditPolicy {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	status := s.status
-	status.Writable = writable
-	return status
-}
-
-func (s *resetCreditPolicyStore) Get() resetCreditPolicy {
-	return s.Status(false).resetCreditPolicy
+	return s.policy
 }
 
 var errResetCreditSave = errors.New("重置卡使用策略保存失败，请检查存储目录权限。")
@@ -113,90 +70,31 @@ var errResetCreditSave = errors.New("重置卡使用策略保存失败，请检�
 func (s *resetCreditPolicyStore) Save(input resetCreditPolicyInput) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p := s.status.resetCreditPolicy
-	p.apply(input)
-	if err := p.validate(); err != nil {
+	p, err := input.apply(s.policy)
+	if err != nil {
 		return err
 	}
 	if err := s.persist(p); err != nil {
 		log.Printf("GPT-Load save reset credit policy: %v", err)
 		return errResetCreditSave
 	}
-	s.status.resetCreditPolicy = p
-	if p.Mode == "manual" {
-		s.status.Error = ""
-	}
+	s.policy = p
 	return nil
 }
 
-func isResetCreditWeeklyWindow(w subscription.Window) bool {
-	return w.Seconds == subscription.WeekSeconds || (w.Seconds == 0 && w.LabelKey == "weekly")
-}
-
-func resetCreditTrigger(p resetCreditPolicy, obs *subscription.CredentialObservation, now time.Time) string {
-	if obs == nil || obs.State != "fresh" || obs.LastErrorCode != "" || obs.Snapshot == nil ||
-		obs.Snapshot.ResetCreditsAvailable == nil || *obs.Snapshot.ResetCreditsAvailable <= 0 {
-		return ""
-	}
-	if p.Mode == "expiry" || p.Mode == "either" {
-		var nearest int64
-		for _, credit := range obs.Snapshot.ResetCredits {
-			if at := credit.ExpiresAtMS; at != nil && *at > now.UnixMilli() && (nearest == 0 || *at < nearest) {
-				nearest = *at
-			}
-		}
-		if nearest != 0 && nearest <= now.Add(time.Duration(p.Minutes)*time.Minute).UnixMilli() {
-			return fmt.Sprintf("expiry:%d", nearest)
-		}
-	}
-	if p.Mode == "quota" || p.Mode == "either" {
-		// Check the weekly reset before a five-hour window can trigger redemption.
-		if p.WeeklyResetGuardMinutes > 0 {
-			cutoff := now.Add(time.Duration(p.WeeklyResetGuardMinutes) * time.Minute).UnixMilli()
-			for _, w := range obs.Snapshot.Windows {
-				if w.Scope == "account" && w.Unit == "percent" && isResetCreditWeeklyWindow(w) &&
-					w.ResetAt != nil && *w.ResetAt > now.UnixMilli() && *w.ResetAt <= cutoff {
-					return ""
-				}
-			}
-		}
-		for _, w := range obs.Snapshot.Windows {
-			if w.Scope != "account" || w.Remaining == nil || w.Unit != "percent" || *w.Remaining > float64(p.Percent) {
-				continue
-			}
-			var period string
-			switch {
-			case isResetCreditWeeklyWindow(w):
-				period = "weekly"
-			case w.Seconds == 5*3600 || (w.Seconds == 0 && w.LabelKey == "session"):
-				period = "five_hour"
-			default:
-				continue
-			}
-			if p.Window != "both" && p.Window != period {
-				continue
-			}
-			var reset int64
-			if w.ResetAt != nil {
-				reset = *w.ResetAt
-				if reset <= now.UnixMilli() {
-					continue
-				}
-			}
-			return fmt.Sprintf("quota:%s:%d", period, reset)
-		}
-	}
-	return ""
-}
-
 type resetCreditRetry struct {
-	trigger             string
-	available           int64
-	attempt             int
-	cooldownUntil       time.Time
-	pendingKey          string
-	pendingGroupID      int64
-	pendingCredentialID int64
+	trigger       string
+	available     int64
+	attempt       int
+	cooldownUntil time.Time
+	pending       *creditOperation
+}
+
+// A pending consume must keep all three fields together even when the
+// account's representative credential changes between scans.
+type creditOperation struct {
+	groupID, credentialID int64
+	key                   string
 }
 
 type creditMember struct {
@@ -205,34 +103,45 @@ type creditMember struct {
 }
 
 type resetCreditRunner struct {
-	upstream   *gptload.Client
-	store      *resetCreditPolicyStore
-	now        func() time.Time
-	runMu      sync.Mutex
-	running    chan struct{}
+	upstream *gptload.Client
+	store    *resetCreditPolicyStore
+	now      func() time.Time
+	slot     chan struct{}
+	retries  map[subscription.AccountKey]resetCreditRetry
+
+	mu         sync.Mutex
 	cancelScan context.CancelFunc
-	retries    map[subscription.AccountKey]resetCreditRetry
+	lastRunAt  int64
+	lastError  string
+	writable   bool
 }
 
-func newResetCreditRunner(u *gptload.Client, store *resetCreditPolicyStore, now func() time.Time) *resetCreditRunner {
-	return &resetCreditRunner{upstream: u, store: store, now: now, retries: make(map[subscription.AccountKey]resetCreditRetry)}
+func newResetCreditRunner(u *gptload.Client, store *resetCreditPolicyStore, writable bool, now func() time.Time) *resetCreditRunner {
+	return &resetCreditRunner{
+		upstream: u, store: store, now: now, writable: writable,
+		slot: make(chan struct{}, 1), retries: make(map[subscription.AccountKey]resetCreditRetry),
+	}
 }
 
 func (r *resetCreditRunner) Save(input resetCreditPolicyInput) error {
-	r.runMu.Lock()
-	defer r.runMu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if err := r.store.Save(input); err != nil {
 		return err
 	}
 	if r.cancelScan != nil {
 		r.cancelScan()
+		r.cancelScan = nil
+	}
+	if input.Mode == "manual" {
+		r.lastError = ""
 	}
 	return nil
 }
 
 func (r *resetCreditRunner) Start(ctx context.Context) {
 	run := func() {
-		runCtx, cancel := context.WithTimeout(ctx, weightAdjustTimeout)
+		runCtx, cancel := context.WithTimeout(ctx, backgroundTimeout)
 		defer cancel()
 		_ = r.RunOnce(runCtx)
 	}
@@ -248,44 +157,43 @@ func (r *resetCreditRunner) Start(ctx context.Context) {
 	}
 }
 
-func (r *resetCreditRunner) RunOnce(ctx context.Context) error {
-	// Waiting for a background scan also counts against the PUT deadline.
-	r.runMu.Lock()
-	for r.running != nil {
-		done := r.running
-		r.runMu.Unlock()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-done:
-		}
-		r.runMu.Lock()
-	}
-	r.running = make(chan struct{})
-	ctx, cancel := context.WithCancel(ctx)
-	r.cancelScan = cancel
-	r.runMu.Unlock()
-	defer func() {
-		cancel()
-		r.runMu.Lock()
-		r.cancelScan = nil
-		close(r.running)
-		r.running = nil
-		r.runMu.Unlock()
-	}()
+func (r *resetCreditRunner) Status() resetCreditPolicyStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return resetCreditPolicyStatus{CreditPolicy: r.store.Get(), Writable: r.writable, LastRunAt: r.lastRunAt, Error: r.lastError}
+}
 
+func (r *resetCreditRunner) RunOnce(ctx context.Context) error {
+	// Each scan exclusively owns the retry map. Waiting is part of the
+	// caller's deadline; a policy save never needs to acquire this slot.
+	select {
+	case r.slot <- struct{}{}:
+		defer func() { <-r.slot }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	r.mu.Lock()
 	p := r.store.Get()
 	if p.Mode == "manual" {
+		r.mu.Unlock()
 		return nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r.cancelScan = cancel
+	r.mu.Unlock()
+
 	err := r.scan(ctx, p)
-	r.store.mu.Lock()
-	defer r.store.mu.Unlock()
-	if r.store.status.resetCreditPolicy == p {
-		r.store.status.LastRunAt = r.now().UnixMilli()
-		r.store.status.Error = ""
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Even an identical re-save invalidates this scan. Only its owner can
+	// publish a status while the slot is held.
+	if r.cancelScan != nil {
+		r.cancelScan = nil
+		r.lastRunAt = r.now().UnixMilli()
+		r.lastError = ""
 		if err != nil {
-			r.store.status.Error = err.Error()
+			r.lastError = err.Error()
 		}
 	}
 	return err
@@ -316,7 +224,7 @@ func (r *resetCreditRunner) accounts(ctx context.Context) (map[subscription.Acco
 	return accounts, nil
 }
 
-func (r *resetCreditRunner) scan(ctx context.Context, p resetCreditPolicy) error {
+func (r *resetCreditRunner) scan(ctx context.Context, p subscription.CreditPolicy) error {
 	accounts, err := r.accounts(ctx)
 	if err != nil {
 		log.Printf("GPT-Load reset credit accounts: %v", err)
@@ -345,7 +253,7 @@ func (r *resetCreditRunner) scan(ctx context.Context, p resetCreditPolicy) error
 	return nil
 }
 
-func (r *resetCreditRunner) processAccount(ctx context.Context, p resetCreditPolicy, key subscription.AccountKey, members []creditMember) error {
+func (r *resetCreditRunner) processAccount(ctx context.Context, p subscription.CreditPolicy, key subscription.AccountKey, members []creditMember) error {
 	rep := members[0]
 	now := r.now()
 	retry := r.retries[key]
@@ -354,14 +262,14 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p resetCreditPol
 	}
 	// Only the original operation can resolve an unknown outcome, even if
 	// the latest observation no longer triggers a new redemption.
-	if retry.pendingKey != "" {
+	if retry.pending != nil {
 		return r.consume(ctx, p, key, members, retry)
 	}
 	obs := rep.cred.Observation
 	recent := obs != nil && obs.LastAttemptAt != nil && *obs.LastAttemptAt > now.Add(-10*time.Minute).UnixMilli()
 	anyTriggered := false
 	for _, member := range members {
-		if resetCreditTrigger(p, member.cred.Observation, now) != "" {
+		if p.Trigger(member.cred.Observation, now) != "" {
 			anyTriggered = true
 			break
 		}
@@ -373,7 +281,7 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p resetCreditPol
 	if err != nil {
 		return fmt.Errorf("refresh: %w", err)
 	}
-	trigger := resetCreditTrigger(p, &fresh, r.now())
+	trigger := p.Trigger(&fresh, r.now())
 	if trigger == "" {
 		delete(r.retries, key)
 		return nil
@@ -385,11 +293,11 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p resetCreditPol
 	return r.consume(ctx, p, key, members, retry)
 }
 
-func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, key subscription.AccountKey, members []creditMember, retry resetCreditRetry) error {
-	groupID, credentialID, idempotencyKey := retry.pendingGroupID, retry.pendingCredentialID, retry.pendingKey
-	if idempotencyKey == "" {
-		groupID, credentialID = members[0].groupID, members[0].cred.ID
-		idempotencyKey = gptload.CreditKey(groupID, credentialID, retry.trigger, retry.available, retry.attempt)
+func (r *resetCreditRunner) consume(ctx context.Context, p subscription.CreditPolicy, key subscription.AccountKey, members []creditMember, retry resetCreditRetry) error {
+	op := retry.pending
+	if op == nil {
+		groupID, id := members[0].groupID, members[0].cred.ID
+		op = &creditOperation{groupID: groupID, credentialID: id, key: gptload.CreditKey(groupID, id, retry.trigger, retry.available, retry.attempt)}
 	}
 	if r.store.Get() != p {
 		return nil
@@ -397,14 +305,14 @@ func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, ke
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := r.upstream.ConsumeResetCredit(ctx, groupID, credentialID, idempotencyKey); err != nil {
+	if err := r.upstream.ConsumeResetCredit(ctx, op.groupID, op.credentialID, op.key); err != nil {
 		switch gptload.ClassifyCreditFailure(err) {
 		case gptload.CreditNotSent:
 			return err
 		case gptload.CreditUncertain:
-			retry.pendingGroupID, retry.pendingCredentialID, retry.pendingKey = groupID, credentialID, idempotencyKey
+			retry.pending = op
 		case gptload.CreditRejected:
-			retry.pendingGroupID, retry.pendingCredentialID, retry.pendingKey = 0, 0, ""
+			retry.pending = nil
 			retry.cooldownUntil = r.now().Add(time.Minute)
 			retry.attempt++
 		case gptload.CreditUnauthorized:
@@ -416,7 +324,7 @@ func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, ke
 	}
 	delete(r.retries, key)
 	for _, sibling := range members {
-		if sibling.groupID == groupID && sibling.cred.ID == credentialID {
+		if sibling.groupID == op.groupID && sibling.cred.ID == op.credentialID {
 			continue
 		}
 		if _, err := r.upstream.RefreshObservation(ctx, sibling.groupID, sibling.cred.ID); err != nil {
@@ -424,4 +332,24 @@ func (r *resetCreditRunner) consume(ctx context.Context, p resetCreditPolicy, ke
 		}
 	}
 	return nil
+}
+
+type resetCreditResponse struct {
+	Policy    resetCreditPolicyStatus `json:"reset_credit_policy"`
+	SyncError string                  `json:"sync_error,omitempty"`
+}
+
+func (r *resetCreditRunner) Update(ctx context.Context, input resetCreditPolicyInput) (resetCreditResponse, error) {
+	if err := r.Save(input); err != nil {
+		return resetCreditResponse{}, err
+	}
+	var syncError string
+	if input.Mode != "manual" {
+		ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
+		defer cancel()
+		if err := r.RunOnce(ctx); err != nil {
+			syncError = err.Error()
+		}
+	}
+	return resetCreditResponse{r.Status(), syncError}, nil
 }

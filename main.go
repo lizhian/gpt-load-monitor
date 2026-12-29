@@ -84,7 +84,7 @@ func newApp(cfg config, now func() time.Time) (*app, error) {
 		upstream:          up,
 		modelCache:        newModelCache(now, up.ModelUsage),
 		subscriptions:     manager,
-		resetCredits:      newResetCreditRunner(up, stores.resetCredits, now),
+		resetCredits:      newResetCreditRunner(up, stores.resetCredits, cfg.autoWeightEnabled, now),
 		modelDetect:       newModelDetectRunner(up, cfg, stores.modelDetect, now),
 		autoWeightEnabled: cfg.autoWeightEnabled,
 		viewer:            newViewer(cfg, indexPage.Bytes()),

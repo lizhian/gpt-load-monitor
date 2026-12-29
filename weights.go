@@ -13,7 +13,7 @@ import (
 	"gpt-load-monitor/internal/gptload"
 )
 
-const weightAdjustTimeout = 45 * time.Second
+const backgroundTimeout = 45 * time.Second
 
 type weightAdjustStatus struct {
 	Enabled       bool   `json:"enabled"`
@@ -58,7 +58,7 @@ func (m *subscriptionManager) Start(ctx context.Context) {
 		return
 	}
 	run := func() {
-		runCtx, cancel := context.WithTimeout(ctx, weightAdjustTimeout)
+		runCtx, cancel := context.WithTimeout(ctx, backgroundTimeout)
 		defer cancel()
 		_ = m.RunOnce(runCtx)
 	}

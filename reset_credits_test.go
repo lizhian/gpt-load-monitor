@@ -31,7 +31,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		t.Fatalf("reset credit path = %q, err = %v", cfg.resetCreditPolicyFile, err)
 	}
 	store, err := openStores(config{resetCreditPolicyFile: path})
-	if err != nil || store.resetCredits.Get() != (resetCreditPolicy{"manual", 1, "weekly", 10, 180}) {
+	if err != nil || store.resetCredits.Get() != (subscription.CreditPolicy{Mode: "manual", Percent: 1, Window: "weekly", Minutes: 10, WeeklyResetGuardMinutes: 180}) {
 		t.Fatalf("defaults = %+v, err = %v", store, err)
 	}
 	percent, window, minutes, guard := 0, "both", 153722867, 0
@@ -39,7 +39,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloaded, err := openStores(config{resetCreditPolicyFile: path})
-	if err != nil || reloaded.resetCredits.Get() != (resetCreditPolicy{"either", 0, "both", 153722867, 0}) {
+	if err != nil || reloaded.resetCredits.Get() != (subscription.CreditPolicy{Mode: "either", Percent: 0, Window: "both", Minutes: 153722867, WeeklyResetGuardMinutes: 0}) {
 		t.Fatalf("reloaded = %+v, err = %v", reloaded, err)
 	}
 	const valid = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1}`
@@ -104,13 +104,13 @@ func TestResetCreditTrigger(t *testing.T) {
 			if err := json.Unmarshal([]byte(strings.Replace(creditObservation, tc.old, tc.replacement, 1)), &obs); err != nil {
 				t.Fatal(err)
 			}
-			p := resetCreditPolicy{tc.mode, 1, tc.window, 10, 0}
-			if got := resetCreditTrigger(p, &obs, now); got != tc.want {
+			p := subscription.CreditPolicy{Mode: tc.mode, Percent: 1, Window: tc.window, Minutes: 10, WeeklyResetGuardMinutes: 0}
+			if got := p.Trigger(&obs, now); got != tc.want {
 				t.Errorf("trigger = %q, want %q", got, tc.want)
 			}
 		})
 	}
-	if resetCreditTrigger(resetCreditPolicy{Mode: "quota"}, nil, now) != "" {
+	if (subscription.CreditPolicy{Mode: "quota"}).Trigger(nil, now) != "" {
 		t.Fatal("nil observation triggered")
 	}
 }
@@ -145,8 +145,8 @@ func TestWeeklyResetGuard(t *testing.T) {
 				weekly.Seconds, weekly.LabelKey, weekly.Remaining = 0, "weekly", nil
 			}
 			obs.Snapshot.Windows = []subscription.Window{session, weekly}
-			p := resetCreditPolicy{tc.mode, 1, tc.window, 10, tc.guard}
-			if got := resetCreditTrigger(p, &obs, now); got != tc.want {
+			p := subscription.CreditPolicy{Mode: tc.mode, Percent: 1, Window: tc.window, Minutes: 10, WeeklyResetGuardMinutes: tc.guard}
+			if got := p.Trigger(&obs, now); got != tc.want {
 				t.Errorf("trigger = %q, want %q", got, tc.want)
 			}
 		})
@@ -175,7 +175,7 @@ func testCreditRunner(t *testing.T, now func() time.Time, mode string, transport
 		t.Fatal(err)
 	}
 	u := gptload.New("https://upstream.test", "test-key", transport)
-	return newResetCreditRunner(u, store.resetCredits, now)
+	return newResetCreditRunner(u, store.resetCredits, true, now)
 }
 
 const oneCreditGroup = `{"items":[{"id":1,"connection_type":"subscription","enabled":true,"channel_id":"codex"}]}`
@@ -344,7 +344,7 @@ func TestResetCreditRetries(t *testing.T) {
 				return creditResponse(tc.status, tc.body)
 			}
 			runner := s.runner(t)
-			if err := runner.RunOnce(t.Context()); err == nil || runner.store.Status(true).Error == "" {
+			if err := runner.RunOnce(t.Context()); err == nil || runner.Status().Error == "" {
 				t.Fatal("missing error")
 			}
 			want := initial
@@ -367,7 +367,7 @@ func TestResetCreditRetries(t *testing.T) {
 			if err := runner.RunOnce(t.Context()); err != nil || s.refreshes != wantRefreshes || !slices.Equal(s.keys, []string{initial, want}) {
 				t.Fatalf("retry: err=%v refreshes=%d keys=%v", err, s.refreshes, s.keys)
 			}
-			status := runner.store.Status(true)
+			status := runner.Status()
 			if len(runner.retries) != 0 || status.Error != "" || status.LastRunAt != s.now.UnixMilli() {
 				t.Fatalf("retry state=%v status=%+v", runner.retries, status)
 			}
@@ -674,19 +674,19 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 	} {
 		put(a, invalid, true, 400)
 	}
-	if calls != 0 || a.resetCredits.store.Get() != defaultResetCreditPolicy() {
+	if calls != 0 || a.resetCredits.store.Get() != subscription.DefaultCreditPolicy() {
 		t.Fatal("invalid update had side effects")
 	}
 	got := put(a, body, true, 200)
-	if calls != 1 || got.Error == "" || got.LastRunAt != now.UnixMilli() || got.resetCreditPolicy != (resetCreditPolicy{"quota", 99, "five_hour", 1, 60}) {
+	if calls != 1 || got.Error == "" || got.LastRunAt != now.UnixMilli() || got.CreditPolicy != (subscription.CreditPolicy{Mode: "quota", Percent: 99, Window: "five_hour", Minutes: 1, WeeklyResetGuardMinutes: 60}) {
 		t.Fatalf("sync failure: calls=%d status=%+v", calls, got)
 	}
 	reloaded, err := openStores(config{resetCreditPolicyFile: path})
-	if err != nil || reloaded.resetCredits.Get() != got.resetCreditPolicy {
+	if err != nil || reloaded.resetCredits.Get() != got.CreditPolicy {
 		t.Fatalf("save rolled back: %v %v", reloaded, err)
 	}
 	got = put(a, `{"mode":"manual"}`, true, 200)
-	if got.Error != "" || got.resetCreditPolicy != (resetCreditPolicy{"manual", 99, "five_hour", 1, 60}) || calls != 1 {
+	if got.Error != "" || got.CreditPolicy != (subscription.CreditPolicy{Mode: "manual", Percent: 99, Window: "five_hour", Minutes: 1, WeeklyResetGuardMinutes: 60}) || calls != 1 {
 		t.Fatalf("manual update: calls=%d status=%+v", calls, got)
 	}
 	got = put(a, `{"mode":"either","percent":0}`, true, 200)
@@ -700,7 +700,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(a, body, true, 500)
-	if calls != 2 || a.resetCredits.store.Get() != got.resetCreditPolicy {
+	if calls != 2 || a.resetCredits.store.Get() != got.CreditPolicy {
 		t.Fatal("failed save changed settings or initiated a scan")
 	}
 }
@@ -781,4 +781,29 @@ func TestResetCreditAccordionMarkup(t *testing.T) {
 	if !strings.Contains(html[accordionStart+accordionClose:], `id="quota-reset-credit-error"`) {
 		t.Error("missing quota-reset-credit-error below accordion")
 	}
+}
+
+func TestReplacedCreditScanCannotPublishOldFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		runner := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+			close(started)
+			<-release
+			return creditResponse(503, "private")
+		})
+		done := make(chan error, 1)
+		go func() { done <- runner.RunOnce(t.Context()) }()
+		<-started
+		// The same values can be committed again before the old request exits.
+		for _, mode := range []string{"manual", "quota"} {
+			if err := runner.Save(resetCreditPolicyInput{Mode: mode}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		close(release)
+		<-done
+		if status := runner.Status(); status.Error != "" || status.LastRunAt != 0 {
+			t.Fatalf("replaced scan published a stale result: %+v", status)
+		}
+	})
 }

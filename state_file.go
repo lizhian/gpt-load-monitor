@@ -10,12 +10,13 @@ import (
 	"sync"
 
 	"gpt-load-monitor/internal/fastmode"
+	"gpt-load-monitor/internal/subscription"
 )
 
 type monitorState struct {
-	FastMode          *fastmode.Config      `json:"fast_mode,omitempty"`
-	ResetCreditPolicy *resetCreditPolicy    `json:"reset_credit_policy,omitempty"`
-	ModelDetect       *modelDetectPersisted `json:"model_detect,omitempty"`
+	FastMode          *fastmode.Config           `json:"fast_mode,omitempty"`
+	ResetCreditPolicy *subscription.CreditPolicy `json:"reset_credit_policy,omitempty"`
+	ModelDetect       *modelDetectPersisted      `json:"model_detect,omitempty"`
 }
 
 // Every file and policy request contains exactly one JSON value. Upstream
@@ -79,8 +80,8 @@ func openStores(cfg config) (policyStores, error) {
 	if err != nil {
 		return policyStores{}, fmt.Errorf("fast_mode: %w", err)
 	}
-	reset, saveReset, err := bindSection(doc, cfg.resetCreditPolicyFile, input.ResetCredits, defaultResetCreditPolicy(),
-		func(d *monitorState, v resetCreditPolicy) { d.ResetCreditPolicy = &v })
+	reset, saveReset, err := bindSection(doc, cfg.resetCreditPolicyFile, input.ResetCredits, subscription.DefaultCreditPolicy(),
+		func(d *monitorState, v subscription.CreditPolicy) { d.ResetCreditPolicy = &v })
 	if err != nil {
 		return policyStores{}, fmt.Errorf("reset_credit_policy: %w", err)
 	}
@@ -91,7 +92,7 @@ func openStores(cfg config) (policyStores, error) {
 	}
 	return policyStores{
 		fastMode:     &fastModeStore{cfg: fast, persist: saveFast},
-		resetCredits: &resetCreditPolicyStore{status: resetCreditPolicyStatus{resetCreditPolicy: reset}, persist: saveReset},
+		resetCredits: &resetCreditPolicyStore{policy: reset, persist: saveReset},
 		modelDetect:  &modelDetectStore{data: detect, persist: saveDetect},
 	}, nil
 }

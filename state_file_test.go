@@ -14,6 +14,7 @@ import (
 	lmfpd "github.com/Ikaleio/dubias/sdk/go"
 
 	"gpt-load-monitor/internal/fastmode"
+	"gpt-load-monitor/internal/subscription"
 )
 
 func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
@@ -49,7 +50,7 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	guard := 90
 	window := "both"
 	minutes := 15
-	if err := app1.resetCredits.store.Save(resetCreditPolicyInput{
+	if err := app1.resetCredits.Save(resetCreditPolicyInput{
 		Mode:                    "quota",
 		Percent:                 &percent,
 		Window:                  &window,
@@ -109,9 +110,9 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	if got := app2.subscriptions.fastMode.Get(); got != wantFast {
 		t.Fatalf("reloaded fastMode = %+v, want %+v", got, wantFast)
 	}
-	wantRC := resetCreditPolicy{Mode: "quota", Percent: 5, Window: "both", Minutes: 15, WeeklyResetGuardMinutes: 90}
+	wantRC := subscription.CreditPolicy{Mode: "quota", Percent: 5, Window: "both", Minutes: 15, WeeklyResetGuardMinutes: 90}
 	if got := app2.resetCredits.store.Get(); got != wantRC {
-		t.Fatalf("reloaded resetCreditPolicy = %+v, want %+v", got, wantRC)
+		t.Fatalf("reloaded subscription.CreditPolicy = %+v, want %+v", got, wantRC)
 	}
 	mdStatus := app2.modelDetect.Status(true)
 	if !mdStatus.Config.Enabled || mdStatus.Config.ModelID != "gpt-6.3-astra" || mdStatus.Config.IntervalMinutes != 15 || mdStatus.Config.Protocol != "responses" {
@@ -156,7 +157,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	wg.Go(func() {
 		for i := 0; i < 10; i++ {
 			pct := i
-			if err := a.resetCredits.store.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
+			if err := a.resetCredits.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -220,7 +221,7 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	pct := 2
-	if err := a.resetCredits.store.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
+	if err := a.resetCredits.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
 		t.Fatalf("resetCredits.store.Save: %v", err)
 	}
 	if _, err := os.Stat(fastPath); err != nil {
@@ -403,7 +404,7 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	if _, err := s.modelDetect.AppendRecord(modelDetectRecord{ID: "failed"}); err == nil {
 		t.Fatal("AppendRecord succeeded")
 	}
-	if s.fastMode.Get() != fastmode.DefaultConfig() || s.resetCredits.Get() != defaultResetCreditPolicy() ||
+	if s.fastMode.Get() != fastmode.DefaultConfig() || s.resetCredits.Get() != subscription.DefaultCreditPolicy() ||
 		s.modelDetect.Snapshot().AccessKeyID != 0 || len(s.modelDetect.Snapshot().History) != 0 {
 		t.Fatal("published a failed commit")
 	}

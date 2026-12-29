@@ -174,7 +174,7 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
-			if result.Policy == nil || result.Policy.Writable || result.Policy.resetCreditPolicy != defaultResetCreditPolicy() {
+			if result.Policy == nil || result.Policy.Writable || result.Policy.CreditPolicy != subscription.DefaultCreditPolicy() {
 				t.Fatalf("dashboard reset credit policy = %+v", result.Policy)
 			}
 			if result.Quota.Data == nil || len(result.Quota.Data.Items) != 3 {
