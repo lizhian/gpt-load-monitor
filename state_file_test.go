@@ -103,11 +103,11 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newApp(app2): %v", err)
 	}
-	if got := app2.subscriptions.fastMode.Get(); got != wantFast {
+	if got := app2.subscriptions.fastMode.Snapshot().Value; got != wantFast {
 		t.Fatalf("reloaded fastMode = %+v, want %+v", got, wantFast)
 	}
 	wantRC := subscription.CreditPolicy{Mode: "quota", Percent: 5, Window: "both", Minutes: 15, WeeklyResetGuardMinutes: 90}
-	if got := app2.resetCredits.store.Get(); got != wantRC {
+	if got := app2.resetCredits.store.Snapshot().Value; got != wantRC {
 		t.Fatalf("reloaded subscription.CreditPolicy = %+v, want %+v", got, wantRC)
 	}
 	mdStatus := app2.modelDetect.Status()
@@ -174,13 +174,13 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload after concurrent saves: %v", err)
 	}
-	if got := reloaded.subscriptions.fastMode.Get().ThresholdUSD; got != 59 {
+	if got := reloaded.subscriptions.fastMode.Snapshot().Value.ThresholdUSD; got != 59 {
 		t.Fatalf("fastMode threshold = %v, want 59", got)
 	}
-	if got := reloaded.subscriptions.fastMode.Get().ResetCreditThreshold; got != 10 {
+	if got := reloaded.subscriptions.fastMode.Snapshot().Value.ResetCreditThreshold; got != 10 {
 		t.Fatalf("fastMode credit threshold = %v, want 10", got)
 	}
-	if got := reloaded.resetCredits.store.Get().Percent; got != 9 {
+	if got := reloaded.resetCredits.store.Snapshot().Value.Percent; got != 9 {
 		t.Fatalf("resetCredit percent = %v, want 9", got)
 	}
 	if got := len(reloaded.modelDetect.Status().History); got != 10 {
@@ -314,11 +314,11 @@ func TestStateSectionCompatibility(t *testing.T) {
 				}
 				switch tc.name {
 				case "fast_mode":
-					if got := app.subscriptions.fastMode.Get(); got.ThresholdUSD != 0 || got.ResetCreditThreshold != 1 {
+					if got := app.subscriptions.fastMode.Snapshot().Value; got.ThresholdUSD != 0 || got.ResetCreditThreshold != 1 {
 						t.Fatalf("thresholds: %+v", got)
 					}
 				case "reset_credit_policy":
-					if got := app.resetCredits.store.Get(); got.Percent != 0 || got.WeeklyResetGuardMinutes != 180 {
+					if got := app.resetCredits.store.Snapshot().Value; got.Percent != 0 || got.WeeklyResetGuardMinutes != 180 {
 						t.Fatalf("policy: %+v", got)
 					}
 				case "model_detect":
@@ -347,7 +347,7 @@ func TestOverrideDoesNotReplaceShadowedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.fastMode.Get(); got != fastmode.DefaultConfig() {
+	if got := s.fastMode.Snapshot().Value; got != fastmode.DefaultConfig() {
 		t.Fatalf("missing override inherited shared config: %+v", got)
 	}
 	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != nil {
@@ -360,7 +360,7 @@ func TestOverrideDoesNotReplaceShadowedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.fastMode.Get(); got.Mode != "always_on" || got.ThresholdUSD != 42 {
+	if got := s.fastMode.Snapshot().Value; got.Mode != "always_on" || got.ThresholdUSD != 42 {
 		t.Errorf("shadowed section changed: %+v", got)
 	}
 	if err := os.WriteFile(cfg.configFile, []byte(`{"fast_mode":{}}`), 0600); err != nil {
@@ -394,7 +394,7 @@ func TestStateCommitFailureIsAtomic(t *testing.T) {
 	if _, err := s.modelDetect.AppendRecord(detection.Record{ID: "failed"}); err == nil {
 		t.Fatal("AppendRecord succeeded")
 	}
-	if s.fastMode.Get() != fastmode.DefaultConfig() || s.resetCredits.Get() != subscription.DefaultCreditPolicy() ||
+	if s.fastMode.Snapshot().Value != fastmode.DefaultConfig() || s.resetCredits.Snapshot().Value != subscription.DefaultCreditPolicy() ||
 		s.modelDetect.Snapshot().AccessKeyID != 0 || len(s.modelDetect.Snapshot().History) != 0 {
 		t.Fatal("published a failed commit")
 	}
@@ -522,5 +522,27 @@ func TestBankLocation(t *testing.T) {
 	}
 	if got := (config{}).bankCacheFile(); got != filepath.Join(os.TempDir(), "lmfpd-data.bin") {
 		t.Fatalf("memory-only bank=%q", got)
+	}
+}
+
+func TestPolicyVersionFollowsOnlySuccessfulCommits(t *testing.T) {
+	var failure error = os.ErrPermission
+	store := newPolicyStore(fastmode.DefaultConfig(), func(fastmode.Config) error { return failure }, errFastModeSave)
+	initial := store.Snapshot()
+	patch := fullFastModeInput(initial.Value)
+	if _, err := store.Apply(patch); err != errFastModeSave || initial.superseded() {
+		t.Fatalf("failed persistence replaced a policy: %v", err)
+	}
+	failure = nil
+	if _, err := store.Apply(fastModeInput{}); err == nil || initial.superseded() {
+		t.Fatal("invalid patch replaced a policy")
+	}
+	same, err := store.Apply(patch)
+	if err != nil || !initial.superseded() || same.superseded() || same != store.Snapshot() || same.Value != initial.Value {
+		t.Fatalf("identical successful save must have its own version: %v", err)
+	}
+	next, err := store.Apply(fastModeInput{Mode: strPtr(fastmode.AlwaysOff)})
+	if err != nil || !same.superseded() || next.superseded() || next.Value.Mode != fastmode.AlwaysOff || next != store.Snapshot() {
+		t.Fatalf("next version: %+v %v", next, err)
 	}
 }

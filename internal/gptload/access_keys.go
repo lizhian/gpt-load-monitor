@@ -43,7 +43,7 @@ func (c *Client) CreateDisabledKey(ctx context.Context, name, modelID string) (i
 	payload := accessKeyUpdate{Name: name, Status: "disabled", Filters: restrictTo(modelID)}
 	resp, err := request[struct {
 		ID int64 `json:"id"`
-	}](ctx, c, http.MethodPost, "/api/access-keys", payload, formatIdempotencyKey(key))
+	}](ctx, c, http.MethodPost, "/api/access-keys", writeOptions{body: payload, idempotencyKey: formatIdempotencyKey(key)})
 	if err != nil {
 		return 0, err
 	}
@@ -54,11 +54,11 @@ func (c *Client) CreateDisabledKey(ctx context.Context, name, modelID string) (i
 }
 
 func (c *Client) EnableKeyForModel(ctx context.Context, id int64, modelID string) error {
-	return c.put(ctx, fmt.Sprintf("/api/access-keys/%d", id), accessKeyUpdate{Status: "active", Filters: restrictTo(modelID)})
+	return c.put(ctx, fmt.Sprintf("/api/access-keys/%d", id), writeOptions{body: accessKeyUpdate{Status: "active", Filters: restrictTo(modelID)}})
 }
 
 func (c *Client) DisableKey(ctx context.Context, id int64) error {
-	return c.put(ctx, fmt.Sprintf("/api/access-keys/%d", id), accessKeyUpdate{Status: "disabled"})
+	return c.put(ctx, fmt.Sprintf("/api/access-keys/%d", id), writeOptions{body: accessKeyUpdate{Status: "disabled"}})
 }
 
 func (c *Client) RevealKey(ctx context.Context, id int64) (string, error) {
@@ -66,7 +66,7 @@ func (c *Client) RevealKey(ctx context.Context, id int64) (string, error) {
 	resp, err := request[struct {
 		ID  int64  `json:"id"`
 		Key string `json:"key"`
-	}](ctx, c, http.MethodPost, path, nil, "")
+	}](ctx, c, http.MethodPost, path, writeOptions{})
 	if err != nil {
 		return "", err
 	}

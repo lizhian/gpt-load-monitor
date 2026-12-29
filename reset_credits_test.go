@@ -31,7 +31,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		t.Fatalf("reset credit path = %q, err = %v", cfg.resetCreditPolicyFile, err)
 	}
 	store, err := openStores(config{resetCreditPolicyFile: path})
-	if err != nil || store.resetCredits.Get() != (subscription.CreditPolicy{Mode: "manual", Percent: 1, Window: "weekly", Minutes: 10, WeeklyResetGuardMinutes: 180}) {
+	if err != nil || store.resetCredits.Snapshot().Value != (subscription.CreditPolicy{Mode: "manual", Percent: 1, Window: "weekly", Minutes: 10, WeeklyResetGuardMinutes: 180}) {
 		t.Fatalf("defaults = %+v, err = %v", store, err)
 	}
 	percent, window, minutes, guard := 0, "both", 153722867, 0
@@ -39,7 +39,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloaded, err := openStores(config{resetCreditPolicyFile: path})
-	if err != nil || reloaded.resetCredits.Get() != (subscription.CreditPolicy{Mode: "either", Percent: 0, Window: "both", Minutes: 153722867, WeeklyResetGuardMinutes: 0}) {
+	if err != nil || reloaded.resetCredits.Snapshot().Value != (subscription.CreditPolicy{Mode: "either", Percent: 0, Window: "both", Minutes: 153722867, WeeklyResetGuardMinutes: 0}) {
 		t.Fatalf("reloaded = %+v, err = %v", reloaded, err)
 	}
 	const valid = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1}`
@@ -47,7 +47,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy, err := openStores(config{resetCreditPolicyFile: path})
-	if err != nil || legacy.resetCredits.Get().WeeklyResetGuardMinutes != 180 {
+	if err != nil || legacy.resetCredits.Snapshot().Value.WeeklyResetGuardMinutes != 180 {
 		t.Fatalf("legacy policy = %+v, err = %v", legacy, err)
 	}
 	for _, invalid := range []string{
@@ -458,7 +458,7 @@ func TestResetCreditPendingTarget(t *testing.T) {
 		{groupID: 1, cred: subscription.Credential{ID: 7}},
 		{groupID: 2, cred: subscription.Credential{ID: 11}},
 	}
-	p := runner.store.Get()
+	p := runner.store.Snapshot()
 	if err := runner.processAccount(t.Context(), p, key, members[1:]); err == nil {
 		t.Fatal("expected unknown outcome")
 	}
@@ -674,7 +674,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 	} {
 		put(a, invalid, true, 400)
 	}
-	if calls != 0 || a.resetCredits.store.Get() != subscription.DefaultCreditPolicy() {
+	if calls != 0 || a.resetCredits.store.Snapshot().Value != subscription.DefaultCreditPolicy() {
 		t.Fatal("invalid update had side effects")
 	}
 	got := put(a, body, true, 200)
@@ -682,7 +682,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 		t.Fatalf("sync failure: calls=%d status=%+v", calls, got)
 	}
 	reloaded, err := openStores(config{resetCreditPolicyFile: path})
-	if err != nil || reloaded.resetCredits.Get() != got.CreditPolicy {
+	if err != nil || reloaded.resetCredits.Snapshot().Value != got.CreditPolicy {
 		t.Fatalf("save rolled back: %v %v", reloaded, err)
 	}
 	got = put(a, `{"mode":"manual"}`, true, 200)
@@ -700,7 +700,7 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(a, body, true, 500)
-	if calls != 2 || a.resetCredits.store.Get() != got.CreditPolicy {
+	if calls != 2 || a.resetCredits.store.Snapshot().Value != got.CreditPolicy {
 		t.Fatal("failed save changed settings or initiated a scan")
 	}
 }

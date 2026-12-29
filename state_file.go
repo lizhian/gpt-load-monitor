@@ -100,8 +100,8 @@ func openStores(cfg config) (policyStores, error) {
 		return policyStores{}, fmt.Errorf("model_detect: %w", err)
 	}
 	return policyStores{
-		fastMode:     &policyStore[fastmode.Config]{value: fast, persist: saveFast, failure: errFastModeSave},
-		resetCredits: &policyStore[subscription.CreditPolicy]{value: reset, persist: saveReset, failure: errResetCreditSave},
+		fastMode:     newPolicyStore(fast, saveFast, errFastModeSave),
+		resetCredits: newPolicyStore(reset, saveReset, errResetCreditSave),
 		modelDetect:  &modelDetectStore{data: detect, persist: saveDetect},
 	}, nil
 }

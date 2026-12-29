@@ -375,7 +375,7 @@ func TestFastModeStore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("openStores missing file failed: %v", err)
 		}
-		if got := store.fastMode.Get(); got != fastmode.DefaultConfig() {
+		if got := store.fastMode.Snapshot().Value; got != fastmode.DefaultConfig() {
 			t.Fatalf("default store = %+v, want %+v", got, fastmode.DefaultConfig())
 		}
 
@@ -388,7 +388,7 @@ func TestFastModeStore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reload store failed: %v", err)
 		}
-		if got := reloaded.fastMode.Get(); got != want {
+		if got := reloaded.fastMode.Snapshot().Value; got != want {
 			t.Fatalf("reloaded store = %+v, want %+v", got, want)
 		}
 
@@ -396,7 +396,7 @@ func TestFastModeStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		legacy, err := openStores(config{fastModeConfigFile: cfgPath})
-		if err != nil || legacy.fastMode.Get().ResetCreditThreshold != 1 || legacy.fastMode.Get().ThresholdUSD != 77 {
+		if err != nil || legacy.fastMode.Snapshot().Value.ResetCreditThreshold != 1 || legacy.fastMode.Snapshot().Value.ThresholdUSD != 77 {
 			t.Fatalf("legacy config: %+v, %v", legacy, err)
 		}
 
@@ -426,8 +426,8 @@ func TestFastModeStore(t *testing.T) {
 		if err == nil {
 			if _, err := failingStore.fastMode.Apply(fullFastModeInput(fastmode.Config{ResetCreditThreshold: 1, Mode: fastmode.AlwaysOff, ThresholdUSD: 25})); err == nil {
 				t.Error("expected disk Save failure when parent path is a file")
-			} else if failingStore.fastMode.Get() != fastmode.DefaultConfig() {
-				t.Errorf("in-memory config mutated after failed Save: %+v", failingStore.fastMode.Get())
+			} else if failingStore.fastMode.Snapshot().Value != fastmode.DefaultConfig() {
+				t.Errorf("in-memory config mutated after failed Save: %+v", failingStore.fastMode.Snapshot().Value)
 			}
 		}
 	})
@@ -817,7 +817,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reload store failed: %v", err)
 		}
-		if got := reloaded.fastMode.Get(); got != (fastmode.Config{ResetCreditThreshold: 3, Mode: fastmode.AlwaysOn, ThresholdUSD: 150}) {
+		if got := reloaded.fastMode.Snapshot().Value; got != (fastmode.Config{ResetCreditThreshold: 3, Mode: fastmode.AlwaysOn, ThresholdUSD: 150}) {
 			t.Fatalf("persisted config = %+v, want always_on/$150", got)
 		}
 
@@ -829,7 +829,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		if code != http.StatusOK || resp.SyncError == "" {
 			t.Fatalf("expected 200 with sync_error on upstream failure, got code=%d resp=%+v", code, resp)
 		}
-		if reloaded2, err := openStores(config{fastModeConfigFile: cfgPath}); err != nil || reloaded2.fastMode.Get().Mode != fastmode.AlwaysOff {
+		if reloaded2, err := openStores(config{fastModeConfigFile: cfgPath}); err != nil || reloaded2.fastMode.Snapshot().Value.Mode != fastmode.AlwaysOff {
 			t.Fatalf("expected always_off persisted despite sync failure, err=%v got=%+v", err, reloaded2)
 		}
 
@@ -972,11 +972,84 @@ func TestFastModeWaitDeadlineKeepsSavedPolicyAndError(t *testing.T) {
 		result, err := manager.UpdateFastMode(ctx, fastModeInput{Mode: strPtr("always_off")})
 		close(release)
 		synctest.Wait()
-		if err != nil || result.FastMode == nil || result.FastMode.State != "unknown" || store.Get().Mode != "always_off" || result.SyncError == "" {
+		if err != nil || result.FastMode == nil || result.FastMode.State != "unknown" || store.Snapshot().Value.Mode != "always_off" || result.SyncError == "" {
 			t.Fatalf("commit should survive sync deadline: %+v %v", result, err)
 		}
 		if manager.Status().FastModeError != result.SyncError {
 			t.Fatalf("older result erased latest sync error: %+v", manager.Status())
 		}
 	})
+}
+
+func TestNewPolicyInvalidatesFastWriteAfterSettingsRead(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(fmt.Sprintf("waiting_for_slot=%t", queued), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reading, release := make(chan struct{}), make(chan struct{})
+				block := make(chan struct{})
+				var reads, writes, occupied atomic.Int32
+				client := gptload.New("https://upstream.test", "admin", creditTransport(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case "/api/health":
+						occupied.Add(1)
+						<-block
+						return creditData(`{}`)
+					case "/api/modern/groups":
+						return creditData(`{"items":[{"id":1,"enabled":true,"connection_type":"subscription","model_names":["astra"]}]}`)
+					case "/api/modern/groups/1/credentials":
+						// With no quota information, the new automatic policy must
+						// leave the settings exactly as they were.
+						return creditData(`{"items":[]}`)
+					case "/api/groups/1/settings":
+						if req.Method == http.MethodPut {
+							writes.Add(1)
+						} else if reads.Add(1) == 1 {
+							close(reading)
+							<-release
+						}
+						return creditData(`{"overrides":{}}`)
+					default:
+						t.Errorf("unexpected path %s", req.URL.Path)
+						return creditResponse(404, "")
+					}
+				}))
+				store := testStores(t).fastMode
+				if _, err := store.Apply(fastModeInput{Mode: strPtr("always_on")}); err != nil {
+					t.Fatal(err)
+				}
+				m := newSubscriptionManager(client, store, true, time.Hour, time.Now)
+				go m.RunOnce(t.Context())
+				<-reading
+				if queued {
+					// Seven requests fill the spare slots. The last one takes the
+					// slot released by the settings GET, so the PUT must queue.
+					for range gptload.MaxConcurrentRequests {
+						go func() { _, _ = client.Health(t.Context()) }()
+					}
+					synctest.Wait()
+					close(release)
+					synctest.Wait()
+					if occupied.Load() != gptload.MaxConcurrentRequests {
+						t.Error("transport not saturated")
+					}
+				}
+				go func() {
+					status, err := m.UpdateFastMode(t.Context(), fastModeInput{Mode: strPtr("auto")})
+					if err != nil || status.SyncError != "" || status.FastMode == nil || status.FastMode.Mode != "auto" {
+						t.Errorf("new policy: %+v %v", status, err)
+					}
+				}()
+				synctest.Wait()
+				if queued {
+					close(block)
+				} else {
+					close(release)
+				}
+				synctest.Wait()
+				if writes.Load() != 0 || reads.Load() != 2 {
+					t.Errorf("superseded scan made %d writes, total reads=%d", writes.Load(), reads.Load())
+				}
+			})
+		})
+	}
 }

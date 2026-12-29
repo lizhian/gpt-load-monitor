@@ -92,17 +92,20 @@ func (m *subscriptionManager) fastStatus(ctx context.Context, snap subscriptionS
 	return status
 }
 
-func syncFastMode(ctx context.Context, u *gptload.Client, snap subscriptionSnapshot, cfg fastmode.Config) error {
+func syncFastMode(ctx context.Context, u *gptload.Client, snap subscriptionSnapshot, cfg policyVersion[fastmode.Config]) error {
 	if len(snap.FastTargets) == 0 {
 		return nil
 	}
-	enable, change := cfg.Decide(snap.FastTotals)
+	enable, change := cfg.Value.Decide(snap.FastTotals)
 	if !change {
 		return nil
 	}
 	targets := snap.FastTargets
 	var failed atomic.Int64
 	runRequestBatch(len(targets), func(i int) {
+		if cfg.superseded() {
+			return
+		}
 		target := targets[i]
 		overrides, err := u.GroupOverrides(ctx, target.GroupID)
 		if err != nil {
@@ -119,7 +122,7 @@ func syncFastMode(ctx context.Context, u *gptload.Client, snap subscriptionSnaps
 		if !changed {
 			return
 		}
-		if err := u.UpdateOverrides(ctx, target.GroupID, next); err != nil {
+		if err := u.UpdateOverrides(ctx, target.GroupID, next, cfg.changed); err != nil {
 			failed.Add(1)
 			log.Printf("GPT-Load fast mode update group=%d enable=%t: %v", target.GroupID, enable, err)
 		}
@@ -134,32 +137,30 @@ func syncFastMode(ctx context.Context, u *gptload.Client, snap subscriptionSnaps
 // Save the policy independently of upstream availability. Periodic and
 // manual writers share this gate for the entire read/modify/write cycle,
 // and read the current policy only after they have the turn to apply it.
-func (m *subscriptionManager) withFastSync(ctx context.Context, snapshotVersion *uint64, run func(fastmode.Config) error) error {
-	version := m.manualUpdates.Load()
+func (m *subscriptionManager) withFastSync(ctx context.Context, scheduled <-chan struct{}, run func(policyVersion[fastmode.Config]) error) error {
 	select {
 	case m.fastSync <- struct{}{}:
 		defer func() { <-m.fastSync }()
+	case <-scheduled:
+		return nil
 	case <-ctx.Done():
-		if snapshotVersion == nil {
-			m.recordFastSync(version, errFastModeBusy)
-		}
 		return errFastModeBusy
 	}
-	// A manual save does its own fresh sync. A scheduled snapshot that
-	// predates it must not overwrite that result or clear its error.
-	version = m.manualUpdates.Load()
-	if snapshotVersion != nil && *snapshotVersion != version {
+	// Manual saves reconcile the newest policy. A scheduled run must
+	// still own the observation it fetched before joining the queue.
+	current := m.fastMode.Snapshot()
+	if scheduled != nil && scheduled != current.changed {
 		return nil
 	}
-	err := run(m.fastMode.Get())
-	m.recordFastSync(version, err)
+	err := run(current)
+	m.recordFastSync(current, err)
 	return err
 }
 
-func (m *subscriptionManager) recordFastSync(version uint64, err error) {
+func (m *subscriptionManager) recordFastSync(policy policyVersion[fastmode.Config], err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if version != m.manualUpdates.Load() {
+	if policy.superseded() {
 		return
 	}
 	m.status.FastModeError = ""
@@ -180,11 +181,10 @@ func (m *subscriptionManager) UpdateFastMode(ctx context.Context, input fastMode
 	if err != nil {
 		return fastModeResponse{}, err
 	}
-	m.manualUpdates.Add(1)
 	ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
 	defer cancel()
 	var result fastModeResponse
-	err = m.withFastSync(ctx, nil, func(cfg fastmode.Config) error {
+	err = m.withFastSync(ctx, nil, func(cfg policyVersion[fastmode.Config]) error {
 		status, err := m.syncAndInspect(ctx, cfg)
 		result.FastMode = status
 		return err
@@ -192,7 +192,8 @@ func (m *subscriptionManager) UpdateFastMode(ctx context.Context, input fastMode
 	if err != nil {
 		result.SyncError = err.Error()
 		if errors.Is(err, errFastModeBusy) {
-			result.FastMode = m.unknownFastMode(saved)
+			m.recordFastSync(saved, err)
+			result.FastMode = m.unknownFastMode(saved.Value)
 		}
 	}
 	return result, nil
@@ -202,7 +203,8 @@ func (m *subscriptionManager) unknownFastMode(cfg fastmode.Config) *fastModeStat
 	return &fastModeStatus{Config: cfg, State: fastmode.Unknown, Writable: m.enabled, Error: "Fast 模式状态暂时无法更新。"}
 }
 
-func (m *subscriptionManager) syncAndInspect(ctx context.Context, validated fastmode.Config) (*fastModeStatus, error) {
+func (m *subscriptionManager) syncAndInspect(ctx context.Context, policy policyVersion[fastmode.Config]) (*fastModeStatus, error) {
+	validated := policy.Value
 	var err error
 	var snap subscriptionSnapshot
 	source := "订阅额度"
@@ -221,6 +223,6 @@ func (m *subscriptionManager) syncAndInspect(ctx context.Context, validated fast
 		}
 		return m.unknownFastMode(validated), errors.New(source + "拉取失败，配置已保存，将于下轮定时任务重试。")
 	}
-	err = syncFastMode(ctx, m.upstream, snap, validated)
+	err = syncFastMode(ctx, m.upstream, snap, policy)
 	return m.fastStatus(ctx, snap, validated), err
 }

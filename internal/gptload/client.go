@@ -37,12 +37,22 @@ func New(baseURL, key string, transport http.RoundTripper) *Client {
 	}
 }
 
-func get[T any](ctx context.Context, c *Client, path string) (T, error) {
-	return request[T](ctx, c, http.MethodGet, path, nil, "")
+// A superseded write is dropped only before dispatch. Once sent, even an
+// obsolete write must finish before the next read/modify/write cycle.
+type writeOptions struct {
+	body           any
+	idempotencyKey string
+	superseded     <-chan struct{}
 }
 
-func (c *Client) put(ctx context.Context, path string, payload any) error {
-	_, err := request[json.RawMessage](ctx, c, http.MethodPut, path, payload, "")
+var errSuperseded = errors.New("write superseded before dispatch")
+
+func get[T any](ctx context.Context, c *Client, path string) (T, error) {
+	return request[T](ctx, c, http.MethodGet, path, writeOptions{})
+}
+
+func (c *Client) put(ctx context.Context, path string, write writeOptions) error {
+	_, err := request[json.RawMessage](ctx, c, http.MethodPut, path, write)
 	return err
 }
 
@@ -58,17 +68,19 @@ func (e *apiError) Error() string {
 	return "management API did not return success"
 }
 
-func request[T any](ctx context.Context, c *Client, method, path string, payload any, key string) (T, error) {
+func request[T any](ctx context.Context, c *Client, method, path string, write writeOptions) (T, error) {
 	var zero T
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
 	case <-ctx.Done():
 		return zero, ctx.Err()
+	case <-write.superseded:
+		return zero, errSuperseded
 	}
 	var body io.Reader
-	if payload != nil {
-		encoded, err := json.Marshal(payload)
+	if write.body != nil {
+		encoded, err := json.Marshal(write.body)
 		if err != nil {
 			return zero, err
 		}
@@ -80,16 +92,21 @@ func request[T any](ctx context.Context, c *Client, method, path string, payload
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	req.Header.Set("Accept", "application/json")
-	if payload != nil {
+	if write.body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if key != "" {
-		req.Header.Set("Idempotency-Key", key)
+	if write.idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", write.idempotencyKey)
 	}
 	// A free slot and ctx.Done may become ready together. Return the
 	// context error directly only when the operation has not been sent.
 	if err := ctx.Err(); err != nil {
 		return zero, err
+	}
+	select {
+	case <-write.superseded:
+		return zero, errSuperseded
+	default:
 	}
 	response, err := c.client.Do(req)
 	if err != nil {

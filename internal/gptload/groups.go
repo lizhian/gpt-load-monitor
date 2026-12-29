@@ -76,9 +76,10 @@ func (c *Client) GroupCredentials(ctx context.Context, groupID int64) ([]subscri
 
 func (c *Client) UpdateWeight(ctx context.Context, groupID, credentialID int64, weight int) error {
 	path := fmt.Sprintf("/api/groups/%d/credentials/%d", groupID, credentialID)
-	return c.put(ctx, path, struct {
+	payload := struct {
 		WeightManual int `json:"weight_manual"`
-	}{WeightManual: weight})
+	}{WeightManual: weight}
+	return c.put(ctx, path, writeOptions{body: payload})
 }
 
 type groupSettings struct {
@@ -97,14 +98,20 @@ func (c *Client) GroupOverrides(ctx context.Context, groupID int64) (map[string]
 	return resp.Overrides, nil
 }
 
-func (c *Client) UpdateOverrides(ctx context.Context, groupID int64, overrides map[string]json.RawMessage) error {
+// UpdateOverrides skips the write if the initiating policy is replaced
+// before a transport slot opens.
+func (c *Client) UpdateOverrides(ctx context.Context, groupID int64, overrides map[string]json.RawMessage, superseded <-chan struct{}) error {
 	path := fmt.Sprintf("/api/groups/%d/settings", groupID)
-	return c.put(ctx, path, groupSettings{Overrides: overrides})
+	err := c.put(ctx, path, writeOptions{body: groupSettings{Overrides: overrides}, superseded: superseded})
+	if err == errSuperseded {
+		return nil
+	}
+	return err
 }
 
 func (c *Client) RefreshObservation(ctx context.Context, groupID, credentialID int64) (subscription.CredentialObservation, error) {
 	path := fmt.Sprintf("/api/groups/%d/credentials/%d/observation-refresh", groupID, credentialID)
-	obs, err := request[*subscription.CredentialObservation](ctx, c, http.MethodPost, path, struct{}{}, "")
+	obs, err := request[*subscription.CredentialObservation](ctx, c, http.MethodPost, path, writeOptions{body: struct{}{}})
 	if err != nil {
 		return subscription.CredentialObservation{}, err
 	}
@@ -123,7 +130,7 @@ func CreditKey(groupID, credentialID int64, trigger string, available int64, att
 
 func (c *Client) ConsumeResetCredit(ctx context.Context, groupID, credentialID int64, key string) error {
 	path := fmt.Sprintf("/api/groups/%d/credentials/%d/reset-credits/consume", groupID, credentialID)
-	_, err := request[json.RawMessage](ctx, c, http.MethodPost, path, struct{}{}, key)
+	_, err := request[json.RawMessage](ctx, c, http.MethodPost, path, writeOptions{body: struct{}{}, idempotencyKey: key})
 	return err
 }
 

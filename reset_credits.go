@@ -83,42 +83,38 @@ type resetCreditRunner struct {
 	slot     chan struct{}
 	retries  map[subscription.AccountKey]resetCreditRetry
 
-	mu            sync.Mutex
-	policyChanged chan struct{}
-	cancelScan    context.CancelFunc
-	lastRunAt     int64
-	lastError     string
-	writable      bool
+	mu         sync.Mutex
+	cancelScan context.CancelFunc
+	lastRunAt  int64
+	lastError  string
+	writable   bool
 }
 
 func newResetCreditRunner(u *gptload.Client, store *policyStore[subscription.CreditPolicy], writable bool, now func() time.Time) *resetCreditRunner {
 	return &resetCreditRunner{
 		upstream: u, store: store, now: now, writable: writable,
-		slot: make(chan struct{}, 1), policyChanged: make(chan struct{}),
+		slot:    make(chan struct{}, 1),
 		retries: make(map[subscription.AccountKey]resetCreditRetry),
 	}
 }
 
 // Each successful commit invalidates both active and waiting scans,
 // even if a later save has exactly the same values.
-func (r *resetCreditRunner) save(input resetCreditPolicyInput) (<-chan struct{}, error) {
+func (r *resetCreditRunner) save(input resetCreditPolicyInput) (policyVersion[subscription.CreditPolicy], error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	saved, err := r.store.Apply(input)
 	if err != nil {
-		return nil, err
+		return saved, err
 	}
-	close(r.policyChanged)
-	r.policyChanged = make(chan struct{})
 	if r.cancelScan != nil {
 		r.cancelScan()
 		r.cancelScan = nil
 	}
-	if saved.Mode == "manual" {
+	if saved.Value.Mode == "manual" {
 		r.lastError = ""
-		return nil, nil // No immediate scan for manual policy.
 	}
-	return r.policyChanged, nil
+	return saved, nil
 }
 
 func (r *resetCreditRunner) Start(ctx context.Context) {
@@ -142,31 +138,30 @@ func (r *resetCreditRunner) Start(ctx context.Context) {
 func (r *resetCreditRunner) Status() resetCreditPolicyStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return resetCreditPolicyStatus{CreditPolicy: r.store.Get(), Writable: r.writable, LastRunAt: r.lastRunAt, Error: r.lastError}
+	return resetCreditPolicyStatus{CreditPolicy: r.store.Snapshot().Value, Writable: r.writable, LastRunAt: r.lastRunAt, Error: r.lastError}
 }
 
 func (r *resetCreditRunner) RunOnce(ctx context.Context) error {
-	r.mu.Lock()
-	changed := r.policyChanged
-	r.mu.Unlock()
-	return r.run(ctx, changed)
+	return r.run(ctx, r.store.Snapshot())
 }
 
-func (r *resetCreditRunner) run(ctx context.Context, changed <-chan struct{}) error {
+func (r *resetCreditRunner) run(ctx context.Context, p policyVersion[subscription.CreditPolicy]) error {
+	if p.Value.Mode == "manual" {
+		return nil
+	}
 	// Each scan exclusively owns the retry map. Waiting is part of the
 	// caller's deadline; a policy save never needs to acquire this slot.
 	select {
 	case r.slot <- struct{}{}:
 		defer func() { <-r.slot }()
-	case <-changed:
+	case <-p.changed:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	r.mu.Lock()
 	// A save and a free slot can become ready at the same time.
-	p := r.store.Get()
-	if changed != r.policyChanged || p.Mode == "manual" {
+	if p.superseded() {
 		r.mu.Unlock()
 		return nil
 	}
@@ -178,7 +173,7 @@ func (r *resetCreditRunner) run(ctx context.Context, changed <-chan struct{}) er
 	err := r.scan(ctx, p)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if changed != r.policyChanged {
+	if p.superseded() {
 		return nil
 	}
 	r.cancelScan = nil
@@ -215,7 +210,7 @@ func (r *resetCreditRunner) accounts(ctx context.Context) (map[subscription.Acco
 	return accounts, nil
 }
 
-func (r *resetCreditRunner) scan(ctx context.Context, p subscription.CreditPolicy) error {
+func (r *resetCreditRunner) scan(ctx context.Context, p policyVersion[subscription.CreditPolicy]) error {
 	accounts, err := r.accounts(ctx)
 	if err != nil {
 		log.Printf("GPT-Load reset credit accounts: %v", err)
@@ -223,7 +218,7 @@ func (r *resetCreditRunner) scan(ctx context.Context, p subscription.CreditPolic
 	}
 	failed := 0
 	for key, members := range accounts {
-		if r.store.Get() != p {
+		if p.superseded() {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -244,7 +239,7 @@ func (r *resetCreditRunner) scan(ctx context.Context, p subscription.CreditPolic
 	return nil
 }
 
-func (r *resetCreditRunner) processAccount(ctx context.Context, p subscription.CreditPolicy, key subscription.AccountKey, members []creditMember) error {
+func (r *resetCreditRunner) processAccount(ctx context.Context, p policyVersion[subscription.CreditPolicy], key subscription.AccountKey, members []creditMember) error {
 	rep := members[0]
 	now := r.now()
 	retry := r.retries[key]
@@ -260,7 +255,7 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p subscription.C
 	recent := obs != nil && obs.LastAttemptAt != nil && *obs.LastAttemptAt > now.Add(-10*time.Minute).UnixMilli()
 	anyTriggered := false
 	for _, member := range members {
-		if p.Trigger(member.cred.Observation, now) != "" {
+		if p.Value.Trigger(member.cred.Observation, now) != "" {
 			anyTriggered = true
 			break
 		}
@@ -272,7 +267,7 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p subscription.C
 	if err != nil {
 		return fmt.Errorf("refresh: %w", err)
 	}
-	trigger := p.Trigger(&fresh, r.now())
+	trigger := p.Value.Trigger(&fresh, r.now())
 	if trigger == "" {
 		delete(r.retries, key)
 		return nil
@@ -284,13 +279,13 @@ func (r *resetCreditRunner) processAccount(ctx context.Context, p subscription.C
 	return r.consume(ctx, p, key, members, retry)
 }
 
-func (r *resetCreditRunner) consume(ctx context.Context, p subscription.CreditPolicy, key subscription.AccountKey, members []creditMember, retry resetCreditRetry) error {
+func (r *resetCreditRunner) consume(ctx context.Context, p policyVersion[subscription.CreditPolicy], key subscription.AccountKey, members []creditMember, retry resetCreditRetry) error {
 	op := retry.pending
 	if op == nil {
 		groupID, id := members[0].groupID, members[0].cred.ID
 		op = &creditOperation{groupID: groupID, credentialID: id, key: gptload.CreditKey(groupID, id, retry.trigger, retry.available, retry.attempt)}
 	}
-	if r.store.Get() != p {
+	if p.superseded() {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -331,17 +326,15 @@ type resetCreditResponse struct {
 }
 
 func (r *resetCreditRunner) Update(ctx context.Context, input resetCreditPolicyInput) (resetCreditResponse, error) {
-	changed, err := r.save(input)
+	saved, err := r.save(input)
 	if err != nil {
 		return resetCreditResponse{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
+	defer cancel()
 	var syncError string
-	if changed != nil {
-		ctx, cancel := context.WithTimeout(ctx, dashboardTimeout)
-		defer cancel()
-		if err := r.run(ctx, changed); err != nil {
-			syncError = err.Error()
-		}
+	if err := r.run(ctx, saved); err != nil {
+		syncError = err.Error()
 	}
 	return resetCreditResponse{r.Status(), syncError}, nil
 }

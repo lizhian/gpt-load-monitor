@@ -24,7 +24,7 @@ func (m *subscriptionManager) Quota(ctx context.Context, now time.Time, prices m
 	}
 	return quotaData{
 		Snapshot:          snap.Snapshot,
-		FastMode:          m.fastStatus(ctx, snap, m.fastMode.Get()),
+		FastMode:          m.fastStatus(ctx, snap, m.fastMode.Snapshot().Value),
 		RelativeCostRatio: snap.RelativeCostRatio(prices),
 	}, nil
 }
