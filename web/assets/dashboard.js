@@ -6,7 +6,7 @@ import {
 } from "./format.js";
 import {
   formatBucketAxisLabel, formatBucketSpan, formatBucketWidthLabel, formatGranularityLabel,
-  formatLocalDateTime, formatLocalShortTime, isDayGranularity,
+  formatLocalDateTime, formatLocalShortTime,
 } from "./time.js";
 import { sectionError, sectionMeta } from "./section.js";
 import { createStrategies } from "./strategies.js";
@@ -14,6 +14,8 @@ import { createDetection } from "./model-detect.js";
 import { createRankings } from "./rankings.js";
 import { renderHealth } from "./health.js";
 import { renderQuota, tickCountdowns } from "./quota.js";
+import { drawPlot, moveChartFocus, observeSize } from "./chart.js";
+import { createUsageTrend } from "./usage-trend.js";
 
 const rangeOptions = [...document.querySelectorAll("#topbar-range-select option")];
 const RANGE_LABELS = new Map(rangeOptions.map(option => [option.value, option.textContent]));
@@ -29,6 +31,7 @@ const ACCESS_KEY_TREND_METRICS = {
 };
 
 const dashboard = new DashboardData();
+const usageTrend = createUsageTrend();
 const rankings = createRankings(costCell, () => dashboard.isLoading);
 const detection = createDetection(dashboard);
 const strategies = createStrategies(dashboard, renderTopStatus);
@@ -38,14 +41,6 @@ const state = {
   useCny: false,
   refreshTimerId: null,
   countdownTimerId: null,
-  chart: {
-    series: [],
-    range: DEFAULT_RANGE,
-    granularity: "",
-    hoveredIndex: -1,
-    focusedIndex: -1,
-    bars: [],
-  },
   accessKeyTrend: {
     metric: "cost",
     range: DEFAULT_RANGE,
@@ -399,16 +394,7 @@ function renderUsageSection() {
     }
   }
 
-  // Series chart & bucket alternative table
-  const series = data && Array.isArray(data.series) ? data.series : [];
-  state.chart.series = series;
-  state.chart.range = activeRange;
-  state.chart.granularity = granularity;
-  state.chart.hoveredIndex = -1;
-  state.chart.focusedIndex = -1;
-  renderTrendChart();
-  renderBucketTable(series, activeRange, granularity);
-
+  usageTrend.render(activeRange, rangeLabel(activeRange), usageState, dashboard.isLoading, dashboard.globalError);
   rankings.render(activeRange, usageState);
   renderModelRoutes(usageState);
 }
@@ -472,295 +458,6 @@ function renderModelRoutes({ data, error }) {
   }
 }
 
-function renderBucketTable(series, range, granularity) {
-  const tbody = byId("usage-buckets-body");
-  if (!tbody) return;
-  clearChildren(tbody);
-
-  if (!series || series.length === 0) {
-    tbody.appendChild(
-      createEl("tr", null, [
-        createEl("td", { attrs: { colspan: "4" }, text: "暂无分桶数据" }),
-      ])
-    );
-    return;
-  }
-
-  for (const b of series) {
-    if (!b || typeof b !== "object") continue;
-    const total = toFiniteNum(b.request_count) || 0;
-    const fail = toFiniteNum(b.failure_count) || 0;
-    const rateText = total > 0 ? formatPercent(Math.max(0, total - fail) / total) : "暂无";
-
-    tbody.appendChild(
-      createEl("tr", null, [
-        createEl("th", {
-          attrs: { scope: "row" },
-          className: "col-sticky measured",
-          text: formatBucketSpan(b.bucket_start_ms, b.bucket_end_ms, range, granularity),
-        }),
-        createEl("td", { className: "num", text: formatInt(total) }),
-        createEl("td", { className: "num" + (fail > 0 ? " text-bad" : ""), text: formatInt(fail) }),
-        createEl("td", { className: "num", text: rateText }),
-      ])
-    );
-  }
-}
-
-/* ------------------------------------------------------------------------
-   Canvas Request Trend Chart (Zero Baseline, DPR-aware, Keyboard & Pointer)
-   ------------------------------------------------------------------------ */
-
-function getChartColors() {
-  const styles = getComputedStyle(document.documentElement);
-  return {
-    grid: styles.getPropertyValue("--chart-grid").trim() || "#3a3e47",
-    axisText: styles.getPropertyValue("--chart-axis-text").trim() || "#9ea4b0",
-    total: styles.getPropertyValue("--chart-series-total").trim() || "#7fb2f0",
-    totalHover: styles.getPropertyValue("--chart-series-total-hover").trim() || "#9cc6f8",
-    failure: styles.getPropertyValue("--chart-series-failure").trim() || "#e06c64",
-    highlight: styles.getPropertyValue("--chart-highlight-band").trim() || "#2d323b",
-    monoFont: styles.getPropertyValue("--font-outlier").trim() || "monospace",
-  };
-}
-
-function computeNiceMax(maxVal) {
-  if (!Number.isFinite(maxVal) || maxVal <= 0) return 4;
-  const exp = Math.floor(Math.log10(maxVal));
-  const base = Math.pow(10, exp);
-  const frac = maxVal / base;
-  let niceFrac;
-  if (frac <= 1) niceFrac = 1;
-  else if (frac <= 2) niceFrac = 2;
-  else if (frac <= 4) niceFrac = 4;
-  else if (frac <= 5) niceFrac = 5;
-  else niceFrac = 10;
-  const nice = niceFrac * base;
-  return nice < 4 ? 4 : nice;
-}
-
-function formatAxisTick(val) {
-  if (val >= 1e6) return (val / 1e6).toFixed(val % 1e6 === 0 ? 0 : 1) + "M";
-  if (val >= 1e3) return (val / 1e3).toFixed(val % 1e3 === 0 ? 0 : 1) + "K";
-  return String(Math.round(val));
-}
-
-function updateChartInspectText() {
-  const inspectEl = byId("usage-chart-inspect");
-  if (!inspectEl) return;
-  const series = state.chart.series;
-  if (!series || series.length === 0) {
-    inspectEl.textContent = "该时间范围内暂无请求趋势分桶数据。";
-    return;
-  }
-
-  const activeIdx = state.chart.hoveredIndex >= 0 ? state.chart.hoveredIndex : state.chart.focusedIndex;
-  if (activeIdx >= 0 && activeIdx < series.length) {
-    const b = series[activeIdx];
-    const total = toFiniteNum(b.request_count) || 0;
-    const fail = toFiniteNum(b.failure_count) || 0;
-    const ok = Math.max(0, total - fail);
-    const rate = total > 0 ? formatPercent(ok / total) : "暂无";
-    const span = formatBucketSpan(b.bucket_start_ms, b.bucket_end_ms, state.chart.range, state.chart.granularity);
-    inspectEl.textContent = `${span}  |  总请求 ${formatInt(total)}  |  成功 ${formatInt(ok)}  |  失败 ${formatInt(fail)}  |  成功率 ${rate}`;
-    return;
-  }
-
-  let maxBucketReq = 0;
-  let totalFail = 0;
-  for (const b of series) {
-    const r = toFiniteNum(b && b.request_count) || 0;
-    const f = toFiniteNum(b && b.failure_count) || 0;
-    if (r > maxBucketReq) maxBucketReq = r;
-    totalFail += f;
-  }
-  if (maxBucketReq === 0) {
-    inspectEl.textContent = `共 ${series.length} 个时间分桶，当前范围内请求数均为 0。`;
-  } else {
-    inspectEl.textContent = `共 ${series.length} 个时间分桶，峰值单桶 ${formatInt(maxBucketReq)} 次请求，累计失败 ${formatInt(totalFail)} 次（移动指针或按左右键查看明细）。`;
-  }
-}
-
-function renderTrendChart() {
-  const canvas = byId("usage-trend-canvas");
-  const emptyEl = byId("usage-chart-empty");
-  if (!canvas) return;
-
-  const series = state.chart.series;
-  updateChartInspectText();
-
-  if (!series || series.length === 0) {
-    canvas.hidden = true;
-    if (emptyEl) {
-      const usageState = dashboard.period(state.range).usage;
-      const hasErr = Boolean(usageState.error || dashboard.globalError);
-      emptyEl.textContent = dashboard.isLoading && !usageState.data
-        ? `正在加载${rangeLabel(state.range)}请求趋势…`
-        : (hasErr && !usageState.data ? "请求趋势加载失败" : "该时间范围内暂无请求趋势数据");
-      emptyEl.hidden = false;
-    }
-    state.chart.bars = [];
-    return;
-  }
-
-  canvas.hidden = false;
-  if (emptyEl) emptyEl.hidden = true;
-
-  const rect = canvas.getBoundingClientRect();
-  const cssWidth = Math.max(240, Math.floor(rect.width || 600));
-  const cssHeight = Math.max(180, Math.floor(rect.height || 220));
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-  if (canvas.width !== cssWidth * dpr || canvas.height !== cssHeight * dpr) {
-    canvas.width = cssWidth * dpr;
-    canvas.height = cssHeight * dpr;
-  }
-
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, cssWidth, cssHeight);
-
-  const colors = getChartColors();
-  const padLeft = 46;
-  const padRight = 14;
-  const padTop = 12;
-  const padBottom = 28;
-  const plotW = Math.max(10, cssWidth - padLeft - padRight);
-  const plotH = Math.max(10, cssHeight - padTop - padBottom);
-
-  let maxReq = 0;
-  for (const b of series) {
-    const r = toFiniteNum(b && b.request_count) || 0;
-    const f = toFiniteNum(b && b.failure_count) || 0;
-    if (r > maxReq) maxReq = r;
-    if (f > maxReq) maxReq = f;
-  }
-
-  const yMax = computeNiceMax(maxReq);
-  const tickCount = 4;
-
-  // Horizontal hairline gridlines + Y-axis labels (zero baseline always)
-  ctx.font = `11px ${colors.monoFont}`;
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  ctx.lineWidth = 1;
-
-  for (let i = 0; i <= tickCount; i++) {
-    const ratio = i / tickCount;
-    const val = yMax * (1 - ratio);
-    const y = Math.round(padTop + plotH * ratio) + 0.5;
-
-    ctx.strokeStyle = colors.grid;
-    ctx.beginPath();
-    ctx.moveTo(padLeft, y);
-    ctx.lineTo(cssWidth - padRight, y);
-    ctx.stroke();
-
-    ctx.fillStyle = colors.axisText;
-    ctx.fillText(formatAxisTick(val), padLeft - 8, y);
-  }
-
-  // Bars geometry
-  const count = series.length;
-  const slotW = plotW / count;
-  const gap = count > 40 ? 1 : (slotW > 14 ? 4 : 2);
-  const barW = Math.max(2, Math.min(24, slotW - gap));
-  const activeIdx = state.chart.hoveredIndex >= 0 ? state.chart.hoveredIndex : state.chart.focusedIndex;
-
-  const barRects = [];
-  const baseY = padTop + plotH;
-
-  for (let i = 0; i < count; i++) {
-    const b = series[i] || {};
-    const total = Math.max(0, toFiniteNum(b.request_count) || 0);
-    const fail = Math.max(0, toFiniteNum(b.failure_count) || 0);
-
-    const slotX = padLeft + i * slotW;
-    const x = slotX + (slotW - barW) / 2;
-
-    barRects.push({ index: i, slotX, slotW });
-
-    // Subtle vertical highlight band for hovered/focused bucket
-    if (i === activeIdx) {
-      ctx.fillStyle = colors.highlight;
-      ctx.fillRect(slotX, padTop, slotW, plotH);
-    }
-
-    if (total > 0) {
-      const h = Math.max(2, (total / yMax) * plotH);
-      const y = baseY - h;
-      ctx.fillStyle = i === activeIdx ? colors.totalHover : colors.total;
-      drawTopRoundedRect(ctx, x, y, barW, h, Math.min(2, barW / 2));
-    }
-
-    if (fail > 0) {
-      const fh = Math.max(2, (fail / yMax) * plotH);
-      const fy = baseY - fh;
-      ctx.fillStyle = colors.failure;
-      ctx.fillRect(x, fy, barW, fh);
-    }
-  }
-
-  state.chart.bars = barRects;
-
-  // Space labels evenly between both ends so the last two stay readable on mobile.
-  const isDay = isDayGranularity(state.chart.range, state.chart.granularity);
-  const wideAxisLabel = !isDay && (state.chart.range === "7d" || state.chart.range === "30d");
-  const minLabelSpacing = wideAxisLabel ? 88 : 64;
-  const edgeInset = wideAxisLabel ? 36 : 18;
-  const labelCount = Math.min(count, Math.max(2, 1 + Math.floor((plotW - edgeInset * 2) / minLabelSpacing)));
-  ctx.fillStyle = colors.axisText;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
-
-  for (let labelIndex = 0; labelIndex < labelCount; labelIndex++) {
-    const i = labelCount === 1 ? 0 : Math.round(labelIndex * (count - 1) / (labelCount - 1));
-    const b = series[i];
-    const label = formatBucketAxisLabel(b?.bucket_start_ms, state.chart.range, isDay);
-    if (!label) continue;
-    const cx = padLeft + i * slotW + slotW / 2;
-    const clampedX = Math.max(padLeft + edgeInset, Math.min(cssWidth - padRight - edgeInset, cx));
-    ctx.fillText(label, clampedX, baseY + 8);
-  }
-
-  ctx.restore();
-}
-
-function drawTopRoundedRect(ctx, x, y, w, h, r) {
-  const radius = Math.min(r, h, w / 2);
-  if (radius <= 0.5) {
-    ctx.fillRect(x, y, w, h);
-    return;
-  }
-  ctx.beginPath();
-  ctx.moveTo(x, y + h);
-  ctx.lineTo(x, y + radius);
-  ctx.quadraticCurveTo(x, y, x + radius, y);
-  ctx.lineTo(x + w - radius, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
-  ctx.lineTo(x + w, y + h);
-  ctx.closePath();
-  ctx.fill();
-}
-
-function findChartIndexAtClientX(canvas, clientX) {
-  const rect = canvas.getBoundingClientRect();
-  const x = clientX - rect.left;
-  for (const bar of state.chart.bars) {
-    if (x >= bar.slotX && x <= bar.slotX + bar.slotW) {
-      return bar.index;
-    }
-  }
-  return -1;
-}
-
-/* ------------------------------------------------------------------------
-   AccessKey Usage Trend Chart
-   ------------------------------------------------------------------------ */
-
 const ACCESS_KEY_FALLBACK_COLORS = [
   "#7ab3f0",
   "#5ec2ba",
@@ -821,23 +518,10 @@ function assignAccessKeyColors(rows) {
   }
 }
 
-function getAccessKeyChartColors() {
+function accessKeyPalette() {
   const styles = getComputedStyle(document.documentElement);
-  const palette = [];
-  for (let i = 0; i < ACCESS_KEY_PALETTE_SIZE; i++) {
-    palette.push(
-      styles.getPropertyValue(`--ak-series-${i}`).trim() ||
-      ACCESS_KEY_FALLBACK_COLORS[i]
-    );
-  }
-  return {
-    grid: styles.getPropertyValue("--chart-grid").trim() || "#3a3e47",
-    axisText: styles.getPropertyValue("--chart-axis-text").trim() || "#9ea4b0",
-    crosshair: styles.getPropertyValue("--chart-crosshair").trim() || "#6f7785",
-    pointRing: styles.getPropertyValue("--chart-point-ring").trim() || "#1b1d22",
-    monoFont: styles.getPropertyValue("--font-outlier").trim() || "monospace",
-    palette,
-  };
+  return ACCESS_KEY_FALLBACK_COLORS.map((color, i) =>
+    styles.getPropertyValue(`--ak-series-${i}`).trim() || color);
 }
 
 function formatAccessKeyTrendCost(value) {
@@ -1180,173 +864,127 @@ function renderAccessKeyTrendChart(announceLive) {
   canvas.hidden = false;
   if (emptyEl) emptyEl.hidden = true;
 
-  const rect = canvas.getBoundingClientRect();
-  const cssWidth = Math.max(200, Math.floor(rect.width || 600));
-  const cssHeight = Math.max(180, Math.floor(rect.height || 220));
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-  if (canvas.width !== cssWidth * dpr || canvas.height !== cssHeight * dpr) {
-    canvas.width = cssWidth * dpr;
-    canvas.height = cssHeight * dpr;
-  }
-
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, cssWidth, cssHeight);
-
-  const colors = getAccessKeyChartColors();
   const ceiling = getAccessKeyTrendCeiling(chart.metric, visibleSeries);
-  const yTicks = Array.from({ length: 5 }, (_, index) => metric.format(ceiling * (1 - index / 4)));
-  ctx.font = `11px ${colors.monoFont}`;
-  const padLeft = Math.max(42, ...yTicks.map((label) => Math.ceil(ctx.measureText(label).width) + 12));
-  const padRight = 12;
-  const padTop = 12;
-  const padBottom = 28;
-  const plotW = Math.max(10, cssWidth - padLeft - padRight);
-  const plotH = Math.max(10, cssHeight - padTop - padBottom);
-  const baseY = padTop + plotH;
-  const yFor = (value) => baseY - plotH * Math.max(0, Math.min(1, value / ceiling));
+  drawPlot(canvas, { ceiling, format: metric.format, minWidth: 200, padRight: 12, dash: [2, 4] }, plot => {
+    const { ctx, colors, cssWidth, padLeft, padRight, padTop, plotW, plotH, baseY } = plot;
+    const palette = accessKeyPalette();
+    const yFor = (value) => baseY - plotH * Math.max(0, Math.min(1, value / ceiling));
 
-  const count = chart.buckets.length;
-  const spanMs = chart.toMs - chart.fromMs;
-  const pointsX = chart.buckets.map(({ startMs, endMs }) => {
-    const midpoint = (startMs + (endMs ?? startMs)) / 2;
-    const fraction = spanMs > 0 ? (midpoint - chart.fromMs) / spanMs : 0.5;
-    return padLeft + Math.max(0, Math.min(1, fraction)) * plotW;
-  });
-  chart.pointsX = pointsX;
-  chart.plotLeft = padLeft;
-  chart.plotRight = cssWidth - padRight;
+    const count = chart.buckets.length;
+    const spanMs = chart.toMs - chart.fromMs;
+    const pointsX = chart.buckets.map(({ startMs, endMs }) => {
+      const midpoint = (startMs + (endMs ?? startMs)) / 2;
+      const fraction = spanMs > 0 ? (midpoint - chart.fromMs) / spanMs : 0.5;
+      return padLeft + Math.max(0, Math.min(1, fraction)) * plotW;
+    });
+    chart.pointsX = pointsX;
+    chart.plotLeft = padLeft;
+    chart.plotRight = cssWidth - padRight;
 
-  // Horizontal grid and metric-specific axis labels
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  ctx.lineWidth = 1;
-
-  for (let i = 0; i < yTicks.length; i++) {
-    const ratio = i / (yTicks.length - 1);
-    const y = Math.round(padTop + plotH * ratio) + 0.5;
-
-    ctx.strokeStyle = colors.grid;
-    ctx.setLineDash([2, 4]);
-    ctx.beginPath();
-    ctx.moveTo(padLeft, y);
-    ctx.lineTo(cssWidth - padRight, y);
-    ctx.stroke();
-
-    ctx.fillStyle = colors.axisText;
-    ctx.fillText(yTicks[i], padLeft - 8, y);
-  }
-  ctx.setLineDash([]);
-
-  // Active bucket vertical guide hairline
-  const activeIdx = chart.hoveredIndex >= 0 ? chart.hoveredIndex : chart.focusedIndex;
-  if (activeIdx >= 0 && activeIdx < count) {
-    const gx = Math.round(pointsX[activeIdx]) + 0.5;
-    ctx.strokeStyle = colors.crosshair;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(gx, padTop);
-    ctx.lineTo(gx, baseY);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
-
-  // Draw straight chronological line segments (break on null/missing, no interpolation)
-  for (const s of visibleSeries) {
-    const strokeColor = colors.palette[s.colorIndex % colors.palette.length];
-    ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = 2;
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    ctx.beginPath();
-
-    let inSegment = false;
-    for (let i = 0; i < count; i++) {
-      const val = s.points[i]?.value;
-      if (val == null) {
-        inSegment = false;
-        continue;
-      }
-      const x = pointsX[i];
-      const y = yFor(val);
-      if (!inSegment) {
-        ctx.moveTo(x, y);
-        inSegment = true;
-      } else {
-        ctx.lineTo(x, y);
-      }
-    }
-    ctx.stroke();
-  }
-
-  // Draw point markers, including isolated buckets and zero values.
-  const baseRadius = count > 36 ? 2.25 : 2.75;
-  for (const s of visibleSeries) {
-    const fillColor = colors.palette[s.colorIndex % colors.palette.length];
-    for (let i = 0; i < count; i++) {
-      const val = s.points[i]?.value;
-      if (val == null) continue;
-      const x = pointsX[i];
-      const y = yFor(val);
-      const isIsolated = s.points[i - 1]?.value == null && s.points[i + 1]?.value == null;
-      const isActive = i === activeIdx;
-      const r = isActive ? 4.5 : (isIsolated ? 3.5 : baseRadius);
-
+    // Active bucket vertical guide hairline
+    const activeIdx = chart.hoveredIndex >= 0 ? chart.hoveredIndex : chart.focusedIndex;
+    if (activeIdx >= 0 && activeIdx < count) {
+      const gx = Math.round(pointsX[activeIdx]) + 0.5;
+      ctx.strokeStyle = colors.crosshair;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
       ctx.beginPath();
-      ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.fillStyle = fillColor;
-      ctx.fill();
-      ctx.lineWidth = isActive ? 1.5 : 1.25;
-      ctx.strokeStyle = colors.pointRing;
+      ctx.moveTo(gx, padTop);
+      ctx.lineTo(gx, baseY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Draw straight chronological line segments (break on null/missing, no interpolation)
+    for (const s of visibleSeries) {
+      const strokeColor = palette[s.colorIndex % palette.length];
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = 2;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+
+      let inSegment = false;
+      for (let i = 0; i < count; i++) {
+        const val = s.points[i]?.value;
+        if (val == null) {
+          inSegment = false;
+          continue;
+        }
+        const x = pointsX[i];
+        const y = yFor(val);
+        if (!inSegment) {
+          ctx.moveTo(x, y);
+          inSegment = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
       ctx.stroke();
     }
-  }
 
-  // Non-overlapping Asia/Shanghai X-axis time labels
-  const firstBucket = chart.buckets[0];
-  ctx.fillStyle = colors.axisText;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
+    // Draw point markers, including isolated buckets and zero values.
+    const baseRadius = count > 36 ? 2.25 : 2.75;
+    for (const s of visibleSeries) {
+      const fillColor = palette[s.colorIndex % palette.length];
+      for (let i = 0; i < count; i++) {
+        const val = s.points[i]?.value;
+        if (val == null) continue;
+        const x = pointsX[i];
+        const y = yFor(val);
+        const isIsolated = s.points[i - 1]?.value == null && s.points[i + 1]?.value == null;
+        const isActive = i === activeIdx;
+        const r = isActive ? 4.5 : (isIsolated ? 3.5 : baseRadius);
 
-  const sampleLabel = formatBucketAxisLabel(firstBucket.startMs, chart.range, chart.isDay, spanMs);
-  const sampleWidth = Math.max(32, ctx.measureText(sampleLabel).width);
-  const minLabelGap = 14;
-  const maxLabels = count === 1
-    ? 1
-    : Math.min(count, Math.max(2, 1 + Math.floor(plotW / (sampleWidth + minLabelGap))));
-
-  const candidateIndices = [];
-  for (let k = 0; k < maxLabels; k++) {
-    const idx = maxLabels === 1 ? 0 : Math.round((k * (count - 1)) / (maxLabels - 1));
-    if (candidateIndices.length === 0 || candidateIndices[candidateIndices.length - 1] !== idx) {
-      candidateIndices.push(idx);
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = fillColor;
+        ctx.fill();
+        ctx.lineWidth = isActive ? 1.5 : 1.25;
+        ctx.strokeStyle = colors.pointRing;
+        ctx.stroke();
+      }
     }
-  }
 
-  let prevRight = -Infinity;
-  for (const idx of candidateIndices) {
-    const label = formatBucketAxisLabel(chart.buckets[idx].startMs, chart.range, chart.isDay, spanMs);
-    if (!label) continue;
-    const w = ctx.measureText(label).width;
-    const half = w / 2;
-    const minCenter = padLeft + half;
-    const maxCenter = cssWidth - padRight - half;
-    const cx = maxCenter >= minCenter
-      ? Math.max(minCenter, Math.min(maxCenter, pointsX[idx]))
-      : padLeft + plotW / 2;
-    const left = cx - half;
-    const right = cx + half;
-    if (left < prevRight + 10) continue;
-    ctx.fillText(label, cx, baseY + 8);
-    prevRight = right;
-  }
+    // Non-overlapping Asia/Shanghai X-axis time labels
+    const firstBucket = chart.buckets[0];
+    ctx.fillStyle = colors.axisText;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
 
-  ctx.restore();
+    const sampleLabel = formatBucketAxisLabel(firstBucket.startMs, chart.range, chart.isDay, spanMs);
+    const sampleWidth = Math.max(32, ctx.measureText(sampleLabel).width);
+    const minLabelGap = 14;
+    const maxLabels = count === 1
+      ? 1
+      : Math.min(count, Math.max(2, 1 + Math.floor(plotW / (sampleWidth + minLabelGap))));
+
+    const candidateIndices = [];
+    for (let k = 0; k < maxLabels; k++) {
+      const idx = maxLabels === 1 ? 0 : Math.round((k * (count - 1)) / (maxLabels - 1));
+      if (candidateIndices.length === 0 || candidateIndices[candidateIndices.length - 1] !== idx) {
+        candidateIndices.push(idx);
+      }
+    }
+
+    let prevRight = -Infinity;
+    for (const idx of candidateIndices) {
+      const label = formatBucketAxisLabel(chart.buckets[idx].startMs, chart.range, chart.isDay, spanMs);
+      if (!label) continue;
+      const w = ctx.measureText(label).width;
+      const half = w / 2;
+      const minCenter = padLeft + half;
+      const maxCenter = cssWidth - padRight - half;
+      const cx = maxCenter >= minCenter
+        ? Math.max(minCenter, Math.min(maxCenter, pointsX[idx]))
+        : padLeft + plotW / 2;
+      const left = cx - half;
+      const right = cx + half;
+      if (left < prevRight + 10) continue;
+      ctx.fillText(label, cx, baseY + 8);
+      prevRight = right;
+    }
+  });
 }
 
 function renderAccessKeyTrendTable() {
@@ -1514,35 +1152,6 @@ function wireCostToggle(selector, key, apply) {
   }
 }
 
-function moveChartFocus(event, chart, length) {
-  switch (event.key) {
-    case "ArrowRight":
-      chart.focusedIndex = Math.min(length - 1, chart.focusedIndex + 1);
-      break;
-    case "ArrowLeft":
-      chart.focusedIndex = chart.focusedIndex < 0 ? length - 1 : Math.max(0, chart.focusedIndex - 1);
-      break;
-    case "Home":
-      chart.focusedIndex = 0;
-      break;
-    case "End":
-      chart.focusedIndex = length - 1;
-      break;
-    default:
-      return false;
-  }
-  event.preventDefault();
-  return true;
-}
-
-function observeChartSize(canvas, render) {
-  if (typeof ResizeObserver === "function") {
-    new ResizeObserver(render).observe(canvas);
-  } else {
-    window.addEventListener("resize", render);
-  }
-}
-
 function wireEvents() {
   wireCostToggle("[data-relative-cost]", "showRelativeCost", enabled => {
     document.documentElement.classList.toggle("show-relative-cost", enabled);
@@ -1587,45 +1196,6 @@ function wireEvents() {
       scheduleAutoRefresh();
       fetchDashboard();
     });
-  }
-
-  // Chart pointer & keyboard inspection
-  const canvas = byId("usage-trend-canvas");
-  if (canvas) {
-    canvas.addEventListener("pointermove", function (ev) {
-      const idx = findChartIndexAtClientX(canvas, ev.clientX);
-      if (idx !== state.chart.hoveredIndex) {
-        state.chart.hoveredIndex = idx;
-        renderTrendChart();
-      }
-    });
-
-    canvas.addEventListener("pointerleave", function () {
-      if (state.chart.hoveredIndex !== -1) {
-        state.chart.hoveredIndex = -1;
-        renderTrendChart();
-      }
-    });
-
-    canvas.addEventListener("keydown", function (ev) {
-      const len = state.chart.series.length;
-      if (len === 0) return;
-      if (moveChartFocus(ev, state.chart, len)) {
-        renderTrendChart();
-      } else if (ev.key === "Escape") {
-        state.chart.focusedIndex = -1;
-        renderTrendChart();
-      }
-    });
-
-    canvas.addEventListener("blur", function () {
-      if (state.chart.focusedIndex !== -1) {
-        state.chart.focusedIndex = -1;
-        renderTrendChart();
-      }
-    });
-
-    observeChartSize(canvas, renderTrendChart);
   }
 
   const metricGroup = byId("access-keys-trend-metrics");
@@ -1722,7 +1292,6 @@ function wireEvents() {
       const len = chart.buckets.length;
       if (len === 0 || getVisibleAccessKeyTrendSeries().length === 0) return;
       if (moveChartFocus(ev, chart, len)) {
-        chart.hoveredIndex = -1;
         chart.interactionSource = "keyboard";
         renderAccessKeyTrendChart(true);
       } else if (ev.key === "Escape") {
@@ -1743,7 +1312,7 @@ function wireEvents() {
       }
     });
 
-    observeChartSize(akCanvas, () => renderAccessKeyTrendChart(false));
+    observeSize(akCanvas, () => renderAccessKeyTrendChart(false));
   }
 
   // Browser history back/forward
@@ -1782,11 +1351,7 @@ function init() {
     document.documentElement.style.setProperty("--topbar-height", `${topbar.offsetHeight}px`);
   };
   updateTopbarHeight();
-  if (typeof ResizeObserver === "function") {
-    new ResizeObserver(updateTopbarHeight).observe(topbar);
-  } else {
-    window.addEventListener("resize", updateTopbarHeight);
-  }
+  observeSize(topbar, updateTopbarHeight);
 
   state.range = readRangeFromUrl();
   syncRangeToUrl(state.range, false);
