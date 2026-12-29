@@ -157,19 +157,22 @@ func (r *modelDetectRunner) StartManualRun(ctx context.Context) (modelDetectStat
 	if r.active != nil {
 		return modelDetectStatus{}, errModelDetectRunning
 	}
-	if err := ctx.Err(); err != nil {
+	if err := r.launchLocked(ctx, "manual", cfg); err != nil {
 		return modelDetectStatus{}, err
 	}
-	r.launchLocked(ctx, "manual", cfg)
 	return r.statusLocked(), nil
 }
 
 // Manual and scheduled runs atomically claim the same execution slot.
-func (r *modelDetectRunner) launchLocked(ctx context.Context, trigger string, cfg detection.Config) {
+func (r *modelDetectRunner) launchLocked(ctx context.Context, trigger string, cfg detection.Config) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r.active = make(chan struct{})
 	r.nextRunAt = time.Time{}
 	r.seq++
 	go r.executeRun(ctx, trigger, cfg)
+	return nil
 }
 
 // Wait includes independent key cleanup and the history commit.
@@ -193,7 +196,10 @@ func (r *modelDetectRunner) Start(ctx context.Context) {
 		if !r.nextRunAt.IsZero() && !r.nextRunAt.After(now) {
 			cfg := r.store.Config()
 			if detection.InWindow(now) {
-				r.launchLocked(ctx, "scheduled", cfg)
+				if err := r.launchLocked(ctx, "scheduled", cfg); err != nil {
+					r.mu.Unlock()
+					return
+				}
 			} else {
 				r.reschedule(cfg, false)
 			}

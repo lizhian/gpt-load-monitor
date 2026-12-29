@@ -221,3 +221,38 @@ func TestDetectionShutdownWaitsForCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestCanceledSchedulerCannotClaimDueRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := testStores(t).modelDetect
+		if _, err := store.SaveConfig(modelDetectConfigInput{Enabled: boolPtr(true), ModelID: strPtr("alias")}); err != nil {
+			t.Fatal(err)
+		}
+		r := scheduledRunner(t, store)
+		r.useProbe(func(context.Context, detection.Request) (detection.Result, string, error) {
+			t.Error("canceled schedule reached a probe")
+			return detection.Result{}, "", context.Canceled
+		})
+		// The service can be canceled after the loop wakes, before it
+		// actually claims a due run under the scheduler lock.
+		checking, release := make(chan struct{}), make(chan struct{})
+		var first atomic.Bool
+		r.now = func() time.Time {
+			if first.CompareAndSwap(false, true) {
+				close(checking)
+				<-release
+			}
+			return time.Now()
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); r.Start(ctx) }()
+		<-checking
+		cancel()
+		close(release)
+		<-done
+		if s := r.Status(); s.Running || len(s.History) > 0 || s.Error != "" {
+			t.Errorf("shutdown recorded an unaccepted run: %+v", s.History)
+		}
+	})
+}
