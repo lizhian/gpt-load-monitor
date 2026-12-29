@@ -223,6 +223,12 @@ func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
 		{"APPLICATION/JSON", "null", CreditUncertain},
 		{"application/json", "", CreditRejected},
 		{"text/plain", "too many requests", CreditRejected},
+		{"text/plain", `"account" is over the hourly limit`, CreditRejected},
+		{"text/plain", `"error_code":"reset_credit_outcome_unknown"}`, CreditUncertain},
+		{"text/plain", `"reset_credit_outcome_unknown"`, CreditUncertain},
+		{"text/plain", `reset_credit_outcome_unknown`, CreditUncertain},
+		{"text/plain; charset=utf-16", "damaged", CreditUncertain},
+		{"binary+json", `{"code":"reset_credit_rejected"}`, CreditUncertain},
 		{"text/plain; charset=utf-8", "请稍后重试\r\n", CreditRejected},
 		{"application/octet-stream", "plain-looking bytes", CreditUncertain},
 		{"application/octet-stream", `{"error_code":"reset_credit_rejected"}`, CreditUncertain},
@@ -242,20 +248,21 @@ func TestPlainAndDeclaredJSONErrorResponses(t *testing.T) {
 	}
 }
 
-func TestAmbiguousHTTPErrorTypeCannotRejectAPurchase(t *testing.T) {
-	for _, header := range []http.Header{
-		{"Content-Type": {"text/plain", "application/json"}},
-		{"Content-Type": {"application/json", "text/plain"}},
-		nil,
-	} {
-		body := `{"error_code":"reset_credit_rejected"}`
-		if header == nil {
-			body = "\x01\x02\x04"
-		}
-		res := &http.Response{StatusCode: 409, Header: header, Body: io.NopCloser(strings.NewReader(body))}
-		_, err := decodeResponse[any](res, http.MethodPost)
-		if err == nil || ClassifyCreditFailure(err) != CreditUncertain {
-			t.Errorf("header=%v err=%v", header, err)
+func TestAmbiguousReceiptCannotAuthorizeAnotherPurchase(t *testing.T) {
+	const rejected = `{"code":1,"message":"reset_credit_rejected"}`
+	for _, status := range []int{http.StatusOK, http.StatusConflict} {
+		for _, types := range [][]string{
+			{"text/plain", "application/json"},
+			{"application/json", "text/plain"},
+			{"application/json; charset=utf-8; charset=utf-16"},
+			{"application/octet-stream"},
+			{"arbitrary+json"},
+		} {
+			res := &http.Response{StatusCode: status, Header: http.Header{"Content-Type": types}, Body: io.NopCloser(strings.NewReader(rejected))}
+			_, err := decodeResponse[any](res, http.MethodPost)
+			if err == nil || ClassifyCreditFailure(err) != CreditUncertain {
+				t.Errorf("status=%d types=%v err=%v", status, types, err)
+			}
 		}
 	}
 }

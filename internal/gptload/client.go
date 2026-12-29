@@ -136,40 +136,57 @@ func request[T any](ctx context.Context, c *Client, method, path string, write w
 
 var errInvalidResponse = errors.New("invalid management API response")
 
-// HTTP failures are conclusive by status alone only for empty or plain
-// proxy replies. A nil error means the JSON envelope still needs decoding.
-func checkErrorResponse(response *http.Response, raw []byte) error {
-	status := &apiError{status: response.StatusCode}
-	if len(raw) == 0 {
-		return status
+// Only absent and plain text declarations permit an HTTP-only proxy
+// error. Validate the representation even for HTTP 200: business errors
+// also arrive in successful HTTP responses.
+func requiresJSON(header http.Header) (bool, error) {
+	types := header.Values("Content-Type")
+	if len(types) == 0 {
+		return false, nil
 	}
-	switch types := response.Header.Values("Content-Type"); len(types) {
-	case 0: // Older proxies send unlabelled text.
-	case 1:
-		mediaType, _, err := mime.ParseMediaType(types[0])
-		if err != nil {
-			return errInvalidResponse
-		}
-		if strings.HasSuffix(mediaType, "/json") || strings.HasSuffix(mediaType, "+json") {
-			return nil
-		}
-		if mediaType != "text/plain" {
-			return errInvalidResponse
-		}
+	if len(types) != 1 {
+		return false, errInvalidResponse
+	}
+	mediaType, params, err := mime.ParseMediaType(types[0])
+	if err != nil {
+		return false, errInvalidResponse
+	}
+	switch strings.ToLower(params["charset"]) {
+	case "", "utf-8", "utf8", "us-ascii":
 	default:
-		return errInvalidResponse
+		return false, errInvalidResponse
 	}
-	// A missing or incorrect text label cannot hide a structured body.
-	body := bytes.TrimSpace(raw)
-	if len(body) > 0 && (body[0] == '{' || body[0] == '[' || body[0] == '"' || bytes.HasPrefix(body, []byte("\uFEFF"))) {
-		return nil
+	if mediaType == "text/plain" {
+		return false, nil
 	}
-	if bytes.IndexFunc(raw, func(r rune) bool {
+	// ParseMediaType also accepts a disposition token without a slash.
+	major, sub, _ := strings.Cut(mediaType, "/")
+	name, hasSuffix := strings.CutSuffix(sub, "+json")
+	if major != "" && !strings.Contains(mediaType, "*") && (sub == "json" || hasSuffix && name != "") {
+		return true, nil
+	}
+	return false, errInvalidResponse
+}
+
+// A proxy sentence may begin with a quoted request. A JSON scalar or a
+// damaged object member (e.g. "code": ...) must not fall back to status.
+func plainProxyMessage(body []byte) bool {
+	if len(body) == 0 {
+		return true
+	}
+	if body[0] == '[' || bytes.HasPrefix(body, []byte("\uFEFF")) || json.Valid(body) {
+		return false
+	}
+	if body[0] == '"' {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		var prefix string
+		if dec.Decode(&prefix) != nil || bytes.HasPrefix(bytes.TrimSpace(body[dec.InputOffset():]), []byte(":")) {
+			return false
+		}
+	}
+	return bytes.IndexFunc(body, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'
-	}) >= 0 {
-		return errInvalidResponse
-	}
-	return status
+	}) < 0
 }
 
 // The only success marker is the integer literal 0. Legacy string codes
@@ -202,13 +219,22 @@ func decodeResponse[T any](response *http.Response, method string) (T, error) {
 	if err != nil || len(raw) > maxBytes || !utf8.Valid(raw) {
 		return zero, errInvalidResponse
 	}
-	if response.StatusCode != http.StatusOK {
-		if err := checkErrorResponse(response, raw); err != nil {
-			return zero, err
-		}
+	if response.StatusCode != http.StatusOK && len(raw) == 0 {
+		return zero, &apiError{status: response.StatusCode}
 	}
-	if body := bytes.TrimSpace(raw); len(body) == 0 || body[0] != '{' {
-		return zero, errInvalidResponse
+	structured, err := requiresJSON(response.Header)
+	if err != nil {
+		return zero, err
+	}
+	body := bytes.Trim(raw, " \t\r\n")
+	if len(body) == 0 || body[0] != '{' {
+		if response.StatusCode == http.StatusOK || structured || !plainProxyMessage(body) {
+			return zero, errInvalidResponse
+		}
+		if signal, ok := creditFailureSignal(string(body)); ok && signal == CreditUncertain {
+			return zero, errInvalidResponse
+		}
+		return zero, &apiError{status: response.StatusCode}
 	}
 	var envelope struct {
 		Code      managementCode `json:"code"`

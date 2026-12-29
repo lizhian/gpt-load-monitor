@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"gpt-load-monitor/internal/subscription"
@@ -189,8 +190,10 @@ func ClassifyCreditFailure(err error) CreditFailure {
 	}
 	// A string zero is not the protocol's integer success marker, but
 	// it is not proof of rejection either.
-	if strings.TrimSpace(apiErr.code) == "0" {
-		return CreditUncertain
+	for _, field := range []string{apiErr.code, apiErr.errorCode} {
+		if n, err := strconv.ParseFloat(strings.TrimSpace(field), 64); err == nil && n == 0 {
+			return CreditUncertain
+		}
 	}
 	if outcome, ok := creditFailureSignal(apiErr.errorCode, apiErr.code, apiErr.message); ok {
 		return outcome

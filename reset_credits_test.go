@@ -216,7 +216,16 @@ func TestResetCreditRetries(t *testing.T) {
 		rejected bool
 	}{
 		{"rate limit", 429, "too many requests", true},
+		{"quoted proxy sentence", 429, `"POST /reset-credits/consume" exceeded request limit; retry later`, true},
 		{"conflict", 409, `{}`, true},
+		{"unlabelled binary", 409, "\x01\x02\x04", false},
+		{"bare zero", 409, "0", false},
+		{"bare null", 409, "null", false},
+		{"bare boolean", 409, "true", false},
+		{"quoted signed zero", 409, `{"code":"-0"}`, false},
+		{"quoted decimal zero", 409, `{"code":"0.0"}`, false},
+		{"quoted exponent zero", 409, `{"code":"0e1"}`, false},
+		{"quoted error zero", 409, `{"error_code":"0.00"}`, false},
 		{"rejected", 502, `{"code":"RESET_CREDIT_REJECTED"}`, true},
 		{"unavailable", 400, `{"error_code":"reset_credit_unavailable"}`, true},
 		{"message", 200, `{"code":1,"message":"reset_credit_rejected"}`, true},
