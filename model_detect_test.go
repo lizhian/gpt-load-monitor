@@ -530,7 +530,7 @@ func TestModelDetectHTTP(t *testing.T) {
 			autoWeightEnabled:      writable,
 			modelDetectConfigFile:  filepath.Join(t.TempDir(), "model-detect.json"),
 		}
-		a := newApp(cfg, time.Now)
+		a := testApp(t, cfg, time.Now)
 		a.modelDetect.disableRetryDelay = 0
 		a.modelDetect.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
 			return scoredResult("gpt-5", "GPT-5", 0.91), "2026-12-14", nil
@@ -558,7 +558,8 @@ func TestModelDetectHTTP(t *testing.T) {
 	csrfReq := httptest.NewRequest(http.MethodPost, "/api/model-detect/run", nil)
 	csrfReq.Host = "monitor.example.com"
 	csrfReq.Header.Set("Origin", "https://evil.example.com")
-	csrfReq.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600))
+	cookie := loginCookie(t, h, "pw")
+	csrfReq.AddCookie(cookie)
 	csrfRec := httptest.NewRecorder()
 	h.ServeHTTP(csrfRec, csrfReq)
 	if csrfRec.Code != http.StatusForbidden {
@@ -567,7 +568,7 @@ func TestModelDetectHTTP(t *testing.T) {
 
 	// Readonly mode rejects mutations with 403.
 	ro := newTestApp(false)
-	roCookie := ro.cookie(ro.makeSession(time.Now().Add(time.Hour)), 3600)
+	roCookie := loginCookie(t, ro.handler(), "pw")
 	for _, tc := range []struct{ method, path, body string }{
 		{http.MethodPut, "/api/model-detect/config", `{"model_id":"gpt-5"}`},
 		{http.MethodPost, "/api/model-detect/run", ""},
@@ -582,7 +583,6 @@ func TestModelDetectHTTP(t *testing.T) {
 	}
 
 	// Writable flow: config -> run 202 -> poll finished -> dashboard includes model_detect.
-	cookie := a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600)
 	putReq := httptest.NewRequest(http.MethodPut, "/api/model-detect/config", strings.NewReader(`{"enabled":true,"model_id":"gpt-5","interval_minutes":15,"protocol":"auto"}`))
 	putReq.AddCookie(cookie)
 	putRec := httptest.NewRecorder()

@@ -130,43 +130,6 @@ func (s *resetCreditPolicyStore) Save(input resetCreditPolicyInput) error {
 	return nil
 }
 
-func (a *app) updateResetCreditPolicy(w http.ResponseWriter, req *http.Request) {
-	if !a.authenticated(req) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请重新登录。"})
-		return
-	}
-	if !a.autoWeightEnabled {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前已关闭自动管理（AUTO_WEIGHT_ENABLED=false），看板处于只读模式。"})
-		return
-	}
-	var input resetCreditPolicyInput
-	if err := decodeStrictJSON(http.MaxBytesReader(w, req.Body, 4096), &input); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置请求格式无效。"})
-		return
-	}
-	runner := a.resetCredits
-	if err := runner.Save(input); err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, errResetCreditSave) {
-			code = http.StatusInternalServerError
-		}
-		writeJSON(w, code, map[string]string{"error": err.Error()})
-		return
-	}
-	var syncError string
-	if input.Mode != "manual" {
-		ctx, cancel := context.WithTimeout(req.Context(), 13*time.Second)
-		defer cancel()
-		if err := runner.RunOnce(ctx); err != nil {
-			syncError = err.Error()
-		}
-	}
-	writeJSON(w, http.StatusOK, struct {
-		Policy    resetCreditPolicyStatus `json:"reset_credit_policy"`
-		SyncError string                  `json:"sync_error,omitempty"`
-	}{runner.store.Status(a.autoWeightEnabled), syncError})
-}
-
 func isResetCreditWeeklyWindow(w quotaWindow) bool {
 	return w.Seconds == weekSeconds || (w.Seconds == 0 && w.LabelKey == "weekly")
 }

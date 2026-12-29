@@ -1,0 +1,173 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func testApp(t *testing.T, cfg config, now func() time.Time) *app {
+	t.Helper()
+	a, err := newApp(cfg, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func loginCookie(t *testing.T, h http.Handler, password string) *http.Cookie {
+	t.Helper()
+	form := url.Values{"password": {password}}
+	r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusSeeOther || len(w.Result().Cookies()) != 1 {
+		t.Fatalf("login failed: %d", w.Code)
+	}
+	return w.Result().Cookies()[0]
+}
+
+func TestAPIAccess(t *testing.T) {
+	cfg := config{baseURL: "https://upstream.test", password: "viewer", sessionKey: strings.Repeat("k", 32)}
+	readOnly := testApp(t, cfg, time.Now).handler()
+	cfg.autoWeightEnabled = true
+	writable := testApp(t, cfg, time.Now).handler()
+	cookie := loginCookie(t, readOnly, cfg.password)
+	for _, route := range []struct{ method, path string }{
+		{"GET", "/api/dashboard"}, {"GET", "/api/model-cache-rates"}, {"GET", "/api/model-detect"},
+		{"PUT", "/api/fast-mode"}, {"PUT", "/api/reset-credit-policy"}, {"PUT", "/api/model-detect/config"}, {"POST", "/api/model-detect/run"},
+	} {
+		t.Run(route.method+route.path, func(t *testing.T) {
+			check := func(h http.Handler, auth, crossSite bool, body string, want int) {
+				t.Helper()
+				req := httptest.NewRequest(route.method, route.path, strings.NewReader(body))
+				if auth {
+					req.AddCookie(cookie)
+				}
+				if crossSite {
+					req.Header.Set("Sec-Fetch-Site", "cross-site")
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Security-Policy") == "" {
+					t.Fatalf("status=%d, want %d, headers=%v", w.Code, want, w.Header())
+				}
+				if !crossSite {
+					var problem struct {
+						Error string `json:"error"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil || problem.Error == "" {
+						t.Fatalf("invalid error response: %s", w.Body)
+					}
+				}
+			}
+			check(readOnly, false, false, "", 401)
+			check(writable, false, false, "", 401)
+			if route.method == "GET" {
+				return
+			}
+			check(readOnly, true, false, "invalid", 403)
+			check(writable, true, true, "", 403)
+			if route.method == "PUT" {
+				for _, body := range []string{`{"unexpected":1}`, `{} {}`, `{}` + strings.Repeat(" ", 4096)} {
+					check(writable, true, false, body, 400)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionExpiryAndLoginLimits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config{password: "viewer", sessionKey: strings.Repeat("k", 32), secureCookie: true}
+		h := testApp(t, cfg, time.Now).handler()
+		cookie := loginCookie(t, h, "viewer")
+		if cookie.Name != "__Host-gpt_load_viewer" || cookie.Path != "/" || cookie.MaxAge != 7*24*3600 || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteStrictMode {
+			t.Fatalf("unexpected cookie attributes: %+v", cookie)
+		}
+		check := func(h http.Handler, c *http.Cookie, want int) {
+			t.Helper()
+			req := httptest.NewRequest("GET", "/api/model-detect", nil)
+			req.AddCookie(c)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != want {
+				t.Errorf("session status=%d, want %d", w.Code, want)
+			}
+		}
+		check(h, cookie, 200)
+		head := httptest.NewRequest(http.MethodHead, "/api/model-detect", nil)
+		head.AddCookie(cookie)
+		headResponse := httptest.NewRecorder()
+		h.ServeHTTP(headResponse, head)
+		if headResponse.Code != http.StatusOK {
+			t.Fatalf("read-only HEAD returned %d", headResponse.Code)
+		}
+		other := cfg
+		other.password = "changed"
+		check(testApp(t, other, time.Now).handler(), cookie, 401)
+		for _, value := range []string{"", "bad", strings.Repeat("A", len(cookie.Value))} {
+			invalid := *cookie
+			invalid.Value = value
+			check(h, &invalid, 401)
+		}
+		for i := 1; i <= 20; i++ {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("POST", "/login", nil))
+			if i < 20 && w.Code != 401 || i == 20 && (w.Code != 429 || w.Header().Get("Retry-After") != "60") {
+				t.Fatalf("attempt %d: status %d", i+1, w.Code)
+			}
+		}
+		time.Sleep(time.Minute)
+		_ = loginCookie(t, h, "viewer")
+		time.Sleep(7*24*time.Hour - time.Minute)
+		check(h, cookie, 401)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/logout", nil))
+		if got := w.Result().Cookies(); w.Code != 303 || len(got) != 1 || got[0].MaxAge >= 0 || got[0].Name != cookie.Name {
+			t.Fatal("logout did not expire the viewer cookie")
+		}
+	})
+}
+
+func TestPolicySaveFailuresArePrivate(t *testing.T) {
+	cfg := config{
+		autoWeightEnabled: true,
+		baseURL:           "https://upstream.test",
+		password:          "viewer",
+		configFile:        filepath.Join(t.TempDir(), "private-name.json"),
+	}
+	a := testApp(t, cfg, time.Now)
+	h := a.handler()
+	cookie := loginCookie(t, h, cfg.password)
+	if err := os.Mkdir(cfg.configFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, body string
+		want       error
+	}{
+		{"/api/fast-mode", `{"mode":"always_on"}`, errFastModeSave},
+		{"/api/reset-credit-policy", `{"mode":"quota"}`, errResetCreditSave},
+		{"/api/model-detect/config", `{"model_id":"new"}`, errModelDetectSave},
+	} {
+		req := httptest.NewRequest("PUT", tc.path, strings.NewReader(tc.body))
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var result struct {
+			Error string `json:"error"`
+		}
+		if w.Code != 500 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Error != tc.want.Error() || strings.Contains(w.Body.String(), "private-name") {
+			t.Errorf("%s: %d %s", tc.path, w.Code, w.Body)
+		}
+	}
+}

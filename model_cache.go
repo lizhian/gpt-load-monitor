@@ -43,21 +43,17 @@ type modelCacheRate struct {
 }
 
 func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
-	if !a.authenticated(r) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请重新登录。"})
-		return
-	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	period := usageRange(query.Get("range"))
 	models := query["model"]
 	if err != nil || period == "" || len(query["range"]) != 1 || len(models) == 0 || len(models) > 10 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择有效的统计时间范围和模型。"})
+		writeError(w, http.StatusBadRequest, "请选择有效的统计时间范围和模型。")
 		return
 	}
 	for _, model := range models {
 		if model == "" || len(model) > 255 || !utf8.ValidString(model) || strings.TrimSpace(model) != model ||
 			strings.ContainsFunc(model, unicode.IsControl) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择有效的模型。"})
+			writeError(w, http.StatusBadRequest, "请选择有效的模型。")
 			return
 		}
 	}
@@ -108,7 +104,7 @@ func (a *app) modelCacheRates(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, batch.data)
 		return
 	}
-	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "缓存命中率暂时无法更新。"})
+	writeError(w, http.StatusServiceUnavailable, "缓存命中率暂时无法更新。")
 }
 
 func (a *app) loadModelCacheRates(ctx context.Context, span usageSpan, batch *modelCacheBatch) {

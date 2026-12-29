@@ -7,7 +7,6 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -529,16 +528,12 @@ func TestDashboardFastModeStatus(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler := newHandler(config{
+	handler := testApp(t, config{
 		baseURL: upstream.URL, upstreamKey: "k", password: "viewer",
 		sessionKey: strings.Repeat("k", 32), secureCookie: false,
-	}, func() time.Time { return now })
+	}, func() time.Time { return now }).handler()
 
-	loginReq := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(url.Values{"password": {"viewer"}}.Encode()))
-	loginReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	loginRec := httptest.NewRecorder()
-	handler.ServeHTTP(loginRec, loginReq)
-	cookie := loginRec.Result().Cookies()[0]
+	cookie := loginCookie(t, handler, "viewer")
 
 	fetchDash := func() dashboardResponse {
 		t.Helper()
@@ -977,24 +972,12 @@ func TestFastModeUpdateAPI(t *testing.T) {
 	}))
 	defer upstreamSrv.Close()
 
-	login := func(t *testing.T, handler http.Handler) *http.Cookie {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(url.Values{"password": {"viewer"}}.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusSeeOther {
-			t.Fatalf("login status = %d", rec.Code)
-		}
-		return rec.Result().Cookies()[0]
-	}
-
 	t.Run("readonly_when_auto_weight_disabled", func(t *testing.T) {
-		handler := newHandler(config{
+		handler := testApp(t, config{
 			baseURL: upstreamSrv.URL, upstreamKey: "k", password: "viewer",
 			sessionKey: strings.Repeat("k", 32), autoWeightEnabled: false,
-		}, func() time.Time { return now })
-		cookie := login(t, handler)
+		}, func() time.Time { return now }).handler()
+		cookie := loginCookie(t, handler, "viewer")
 
 		putsBefore := settingsPutCalls.Load()
 		req := httptest.NewRequest(http.MethodPut, "/api/fast-mode", strings.NewReader(`{"mode":"always_on"}`))
@@ -1024,11 +1007,11 @@ func TestFastModeUpdateAPI(t *testing.T) {
 
 	t.Run("auth_csrf_validation_persistence_and_immediate_sync", func(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "fast-mode.json")
-		handler := newHandler(config{
+		handler := testApp(t, config{
 			baseURL: upstreamSrv.URL, upstreamKey: "k", password: "viewer",
 			sessionKey: strings.Repeat("k", 32), autoWeightEnabled: true,
 			autoWeightInterval: 30 * time.Minute, fastModeConfigFile: cfgPath,
-		}, func() time.Time { return now })
+		}, func() time.Time { return now }).handler()
 
 		// Unauthenticated -> 401
 		unauthReq := httptest.NewRequest(http.MethodPut, "/api/fast-mode", strings.NewReader(`{"mode":"always_on"}`))
@@ -1039,7 +1022,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 			t.Fatalf("unauthenticated status = %d, want 401", unauthRec.Code)
 		}
 
-		cookie := login(t, handler)
+		cookie := loginCookie(t, handler, "viewer")
 
 		// Cross-origin -> 403 via CrossOriginProtection
 		csrfReq := httptest.NewRequest(http.MethodPut, "/api/fast-mode", strings.NewReader(`{"mode":"always_on"}`))

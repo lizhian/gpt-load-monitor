@@ -94,10 +94,10 @@ func TestDashboardAccessAndPartialFailure(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler := newHandler(config{
+	handler := testApp(t, config{
 		baseURL: upstream.URL, upstreamKey: upstreamKey, password: "viewer",
 		sessionKey: strings.Repeat("k", 32), secureCookie: true,
-	}, func() time.Time { return time.Date(2026, 11, 23, 6, 54, 0, 0, time.UTC) })
+	}, func() time.Time { return time.Date(2026, 11, 23, 6, 54, 0, 0, time.UTC) }).handler()
 	request := func(method, path, password string, cookie *http.Cookie) *httptest.ResponseRecorder {
 		t.Helper()
 		values := url.Values{"password": {password}}
@@ -384,17 +384,10 @@ func TestDashboardQuotaAndAccessKeyWindow(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler := newHandler(config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, func() time.Time { return now })
-	login := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("password=viewer"))
-	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, login)
-	if w.Code != http.StatusSeeOther {
-		t.Fatalf("login failed: %d", w.Code)
-	}
+	handler := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, func() time.Time { return now }).handler()
 	r := httptest.NewRequest(http.MethodGet, "/api/dashboard?range=yesterday", nil)
-	r.AddCookie(w.Result().Cookies()[0])
-	w = httptest.NewRecorder()
+	r.AddCookie(loginCookie(t, handler, "viewer"))
+	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("dashboard yesterday: status %d", w.Code)
@@ -543,7 +536,7 @@ func TestDashboardWeightAdjustStatusAndAllAccounts(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	a := newApp(config{
+	a := testApp(t, config{
 		baseURL:            upstream.URL,
 		upstreamKey:        "raw-secret",
 		password:           "viewer",
@@ -555,12 +548,7 @@ func TestDashboardWeightAdjustStatusAndAllAccounts(t *testing.T) {
 
 	_ = a.adjuster.RunOnce(context.Background())
 
-	login := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("password=viewer"))
-	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	lw := httptest.NewRecorder()
-	handler.ServeHTTP(lw, login)
-	cookie := lw.Result().Cookies()[0]
-
+	cookie := loginCookie(t, handler, "viewer")
 	req := httptest.NewRequest(http.MethodGet, "/api/dashboard?range=24h", nil)
 	req.AddCookie(cookie)
 	rw := httptest.NewRecorder()

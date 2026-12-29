@@ -46,11 +46,11 @@ func TestModelCacheRates(t *testing.T) {
 	var clock atomic.Int64
 	beforeMidnight := time.Date(2026, 11, 30, 23, 59, 30, 0, shanghai)
 	clock.Store(beforeMidnight.UnixMilli())
-	a := newApp(config{baseURL: upstream.URL, upstreamKey: "test", sessionKey: strings.Repeat("k", 32)}, func() time.Time {
+	a := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, func() time.Time {
 		return time.UnixMilli(clock.Load())
 	})
 	handler := a.handler()
-	cookie := a.cookie(a.makeSession(time.Now().Add(time.Hour)), 0)
+	cookie := loginCookie(t, handler, "viewer")
 	get := func(query string, authenticated bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "/api/model-cache-rates?"+query, nil)
 		if authenticated {
@@ -147,11 +147,12 @@ func TestModelCacheTimeoutDoesNotHoldDashboard(t *testing.T) {
 		fmt.Fprintf(w, `{"code":0,"data":%s}`, data)
 	}))
 	defer upstream.Close()
-	a := newApp(config{baseURL: upstream.URL, upstreamKey: "test", sessionKey: strings.Repeat("k", 32)}, time.Now)
+	a := testApp(t, config{baseURL: upstream.URL, upstreamKey: "test", password: "viewer", sessionKey: strings.Repeat("k", 32)}, time.Now)
 	handler := a.handler()
+	cookie := loginCookie(t, handler, "viewer")
 	get := func(path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
-		r.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 0))
+		r.AddCookie(cookie)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w

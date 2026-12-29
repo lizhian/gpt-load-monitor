@@ -39,19 +39,15 @@ type dashboardResponse struct {
 }
 
 func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
-	if !a.authenticated(r) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请重新登录。"})
-		return
-	}
 	rangeValue := usageRange(r.URL.Query().Get("range"))
 	if rangeValue == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择有效的统计时间范围。"})
+		writeError(w, http.StatusBadRequest, "请选择有效的统计时间范围。")
 		return
 	}
 
 	var response dashboardResponse
 	var group sync.WaitGroup
-	ctx, cancel := context.WithTimeout(r.Context(), 13*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), dashboardTimeout)
 	defer cancel()
 	now := a.now()
 	span := selectedUsageSpan(rangeValue, now)
@@ -123,75 +119,6 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 		response.ModelDetect = &mdStatus
 	}
 	writeJSON(w, http.StatusOK, response)
-}
-
-func (a *app) updateFastMode(w http.ResponseWriter, r *http.Request) {
-	if !a.authenticated(r) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请重新登录。"})
-		return
-	}
-	if !a.autoWeightEnabled {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前已关闭自动管理（AUTO_WEIGHT_ENABLED=false），看板处于只读模式。"})
-		return
-	}
-	var input fastModeInput
-	if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 4096), &input); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置请求格式无效。"})
-		return
-	}
-	validated, err := a.fastMode.Apply(input)
-	if err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, errFastModeSave) {
-			code = http.StatusInternalServerError
-		}
-		writeJSON(w, code, map[string]string{"error": err.Error()})
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), 13*time.Second)
-	defer cancel()
-
-	var snap subscriptionSnapshot
-	source := "订阅额度"
-	if validated.Mode == fastModePolicyAlwaysOn || validated.Mode == fastModePolicyAlwaysOff {
-		source = "目标分组列表"
-		var groups upstreamModernGroups
-		groups, err = fetchUpstream[upstreamModernGroups](ctx, a.upstream, "/api/modern/groups")
-		snap.FastTargets = groups.fastModeTargets()
-	} else {
-		snap, err = a.upstream.loadSubscriptionSnapshot(ctx, a.now())
-	}
-
-	var status *fastModeStatus
-	var syncErrMsg string
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Printf("GPT-Load fast mode %s: %v", source, err)
-		}
-		syncErrMsg = source + "拉取失败，配置已保存，将于下轮定时任务重试。"
-		status = &fastModeStatus{
-			fastModeConfig: validated,
-			State:          fastModeStateUnknown,
-			Writable:       a.autoWeightEnabled,
-			Error:          "Fast 模式状态暂时无法更新。",
-		}
-	} else {
-		if err := a.upstream.syncFastMode(ctx, snap, validated); err != nil {
-			syncErrMsg = err.Error()
-		}
-		status = a.upstream.loadFastModeStatus(ctx, snap, validated, a.autoWeightEnabled)
-	}
-	if a.adjuster != nil {
-		a.adjuster.recordFastModeError(syncErrMsg)
-	}
-	writeJSON(w, http.StatusOK, struct {
-		FastMode  *fastModeStatus `json:"fast_mode,omitempty"`
-		SyncError string          `json:"sync_error,omitempty"`
-	}{
-		FastMode:  status,
-		SyncError: syncErrMsg,
-	})
 }
 
 func identity[T any](data T) T { return data }

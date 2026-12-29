@@ -30,9 +30,9 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 		configFile:        cfgPath,
 	}
 
-	app1, err := newAppChecked(cfg, time.Now)
+	app1, err := newApp(cfg, time.Now)
 	if err != nil {
-		t.Fatalf("newAppChecked(app1): %v", err)
+		t.Fatalf("newApp(app1): %v", err)
 	}
 	app1.modelDetect.disableRetryDelay = 0
 	app1.modelDetect.probe = func(_ context.Context, _ lmfpd.DetectConfig) (*lmfpd.DetectResult, string, error) {
@@ -100,9 +100,9 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	}
 
 	// Simulate restart with a brand-new app reading the same config.json.
-	app2, err := newAppChecked(cfg, time.Now)
+	app2, err := newApp(cfg, time.Now)
 	if err != nil {
-		t.Fatalf("newAppChecked(app2): %v", err)
+		t.Fatalf("newApp(app2): %v", err)
 	}
 	if got := app2.fastMode.Get(); got != wantFast {
 		t.Fatalf("reloaded fastMode = %+v, want %+v", got, wantFast)
@@ -138,9 +138,9 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 		autoWeightEnabled: true,
 		configFile:        cfgPath,
 	}
-	a, err := newAppChecked(cfg, time.Now)
+	a, err := newApp(cfg, time.Now)
 	if err != nil {
-		t.Fatalf("newAppChecked: %v", err)
+		t.Fatalf("newApp: %v", err)
 	}
 
 	var wg sync.WaitGroup
@@ -177,7 +177,7 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	})
 	wg.Wait()
 
-	reloaded, err := newAppChecked(cfg, time.Now)
+	reloaded, err := newApp(cfg, time.Now)
 	if err != nil {
 		t.Fatalf("reload after concurrent saves: %v", err)
 	}
@@ -210,9 +210,9 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 		configFile:         unifiedPath,
 		fastModeConfigFile: fastPath,
 	}
-	a, err := newAppChecked(cfg, time.Now)
+	a, err := newApp(cfg, time.Now)
 	if err != nil {
-		t.Fatalf("newAppChecked: %v", err)
+		t.Fatalf("newApp: %v", err)
 	}
 	if _, err := a.fastMode.Apply(fullFastModeInput(fastModeConfig{Mode: fastModePolicyAlwaysOff, ThresholdUSD: 0, ResetCreditThreshold: 1})); err != nil {
 		t.Fatalf("fastMode.Apply: %v", err)
@@ -240,7 +240,7 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 	badCfg := cfg
 	badCfg.configFile = badPath
 	badCfg.fastModeConfigFile = ""
-	if _, err := newAppChecked(badCfg, time.Now); err == nil {
+	if _, err := newApp(badCfg, time.Now); err == nil {
 		t.Fatal("expected error for unknown field in config.json")
 	}
 }
@@ -313,7 +313,7 @@ func TestStateSectionCompatibility(t *testing.T) {
 					if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 						t.Fatal(err)
 					}
-					return newAppChecked(cfg, time.Now)
+					return newApp(cfg, time.Now)
 				}
 				app, err := load(tc.valid)
 				if err != nil {

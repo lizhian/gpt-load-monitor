@@ -56,7 +56,7 @@ func TestResetCreditPolicyStore(t *testing.T) {
 		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := newAppChecked(cfg, time.Now); err == nil {
+		if _, err := newApp(cfg, time.Now); err == nil {
 			t.Errorf("startup accepted %q", invalid)
 		}
 	}
@@ -554,11 +554,12 @@ func TestResetCreditManualCancelsQueuedConsume(t *testing.T) {
 		close(release)
 		synctest.Wait()
 
-		a := &app{autoWeightEnabled: true, resetCredits: runner}
+		a := testApp(t, config{autoWeightEnabled: true, password: "viewer"}, time.Now)
+		a.resetCredits = runner
 		req := httptest.NewRequest(http.MethodPut, "/api/reset-credit-policy", strings.NewReader(`{"mode":"manual"}`))
-		req.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600))
+		req.AddCookie(loginCookie(t, a.handler(), "viewer"))
 		rec := httptest.NewRecorder()
-		a.updateResetCreditPolicy(rec, req)
+		a.handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Errorf("manual update: %d %s", rec.Code, rec.Body.String())
 		}
@@ -607,12 +608,14 @@ func TestResetCreditRunnerSchedule(t *testing.T) {
 func TestResetCreditPolicyAPI(t *testing.T) {
 	now := time.UnixMilli(1000000)
 	path := filepath.Join(t.TempDir(), "policy.json")
-	cfg := config{baseURL: "https://upstream.test", resetCreditPolicyFile: path, sessionKey: strings.Repeat("k", 32)}
+	cfg := config{baseURL: "https://upstream.test", resetCreditPolicyFile: path, password: "viewer", sessionKey: strings.Repeat("k", 32)}
+	readOnly := testApp(t, cfg, time.Now)
+	cookie := loginCookie(t, readOnly.handler(), cfg.password)
 	put := func(a *app, body string, auth bool, want int) resetCreditPolicyStatus {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPut, "/api/reset-credit-policy", strings.NewReader(body))
 		if auth {
-			req.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600))
+			req.AddCookie(cookie)
 		}
 		rec := httptest.NewRecorder()
 		a.handler().ServeHTTP(rec, req)
@@ -636,11 +639,10 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 		return result.Policy
 	}
 	const body = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1,"weekly_reset_guard_minutes":60}`
-	readOnly := newApp(cfg, time.Now)
 	put(readOnly, body, false, 401)
 	put(readOnly, body, true, 403)
 	cfg.autoWeightEnabled = true
-	a := newApp(cfg, func() time.Time { return now })
+	a := testApp(t, cfg, func() time.Time { return now })
 	var calls int
 	a.upstream.client.Transport = creditTransport(func(req *http.Request) (*http.Response, error) {
 		calls++
@@ -727,9 +729,9 @@ func TestResetCreditAccordionMarkup(t *testing.T) {
 		addr: "127.0.0.1:8080", baseURL: "https://gpt-load.example.com",
 		upstreamKey: "k", password: "pw", sessionKey: strings.Repeat("s", 32), autoWeightEnabled: true,
 	}
-	a := newApp(cfg, time.Now)
+	a := testApp(t, cfg, time.Now)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(a.cookie(a.makeSession(time.Now().Add(time.Hour)), 3600))
+	req.AddCookie(loginCookie(t, a.handler(), cfg.password))
 	rec := httptest.NewRecorder()
 	a.handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
