@@ -51,7 +51,7 @@ internal/fingerprint   → detection, Dubias SDK
 | 看板 | `dashboard.go` 每次请求组装 dashboardResponse | 各区独立失败。分组名和历史 Key 可降级，日志采样不可用时仍返回用量。 |
 | 用量 | `internal/period` 的 Preset、Span 和 `internal/usage` 的 Report、Summary | 北京自然日与滚动时段分开。金额按纳美元字符串传输，未定价、缺失和零值分开。 |
 | 缓存命中率 | `rankings.js` 选择模型和显示统计时段，`model_cache.go` 的 Rates 每种时段一个批次、2 个独立请求槽 | 时段、模型集、自然日一致才能复用。2 分钟 TTL，3 秒预算，查看者切换时段不取消共享工作。 |
-| 订阅账号 | `quota.go` 读取数据，`internal/subscription` 的 Aggregate 在单次快照内关联账号 | 计价可包含停用凭据，展示与写入只使用启用成员。按渠道和邮箱去重，缺邮箱用凭据 ID。 |
+| 订阅账号 | `quota.go` 读取数据，`internal/subscription` 的 Aggregate 在单次快照内关联账号 | 计价可包含停用凭据，展示与写入只使用启用成员。按渠道和邮箱去重，缺邮箱用凭据 ID。`CredentialWindow` 接收上游观测，`Window` 持有独立的本地价格和安全线。 |
 | 调权与 Fast | `Snapshot.WeightUpdates` 规划写入，`subscriptionManager` 协调写入、巡检与两类错误，`internal/fastmode` 负责策略判断、目标与覆盖规则 | 按分组计算权重，Fast 按目标分组跨组去重。未知金额和已耗尽分别处理。 |
 | 用卡 | `subscription.CreditPolicy` 判断触发条件，`resetCreditRunner` 独占扫描、报告和内存重试表 | 只对启用且就绪的 Codex/Claude 订阅生效。不确定结果沿用原凭据、分组和幂等键。 |
 | 检测 | `internal/detection` 负责配置、窗口与历史，`model_detect.go` 持有执行权，`detectionKey` 独占启停，`internal/fingerprint` 对接 SDK | 按北京时间排程。明文只用于本次探测，文件仅含配置、ID 和最近 30 条记录。 |

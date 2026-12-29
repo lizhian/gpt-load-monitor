@@ -17,26 +17,30 @@ type Observation struct {
 }
 
 type ObservedQuota struct {
-	Plan *struct {
-		Name string `json:"name"`
-	} `json:"plan_summary,omitempty"`
-	Windows               []Window `json:"quota_windows"`
-	ResetCreditsAvailable *int64   `json:"reset_credits_available,omitempty"`
+	Plan                  *PlanSummary `json:"plan_summary,omitempty"`
+	Windows               []Window     `json:"quota_windows"`
+	ResetCreditsAvailable *int64       `json:"reset_credits_available,omitempty"`
 }
 
+// WindowReading contains only measurements supplied by GPT-Load.
+type WindowReading struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Scope       string   `json:"scope"`
+	Unit        string   `json:"unit"`
+	Used        *float64 `json:"used,omitempty"`
+	Limit       *float64 `json:"limit,omitempty"`
+	Remaining   *float64 `json:"remaining,omitempty"`
+	Utilization *float64 `json:"utilization,omitempty"`
+	ResetAt     *int64   `json:"reset_at_ms,omitempty"`
+	Seconds     int64    `json:"window_seconds"`
+	State       string   `json:"state"`
+}
+
+// Window adds local estimates to a reading for the dashboard and weight
+// planner. A management response cannot supply these fields.
 type Window struct {
-	ID               string   `json:"id"`
-	Label            string   `json:"label"`
-	LabelKey         string   `json:"label_key,omitempty"`
-	Scope            string   `json:"scope"`
-	Unit             string   `json:"unit"`
-	Used             *float64 `json:"used,omitempty"`
-	Limit            *float64 `json:"limit,omitempty"`
-	Remaining        *float64 `json:"remaining,omitempty"`
-	Utilization      *float64 `json:"utilization,omitempty"`
-	ResetAt          *int64   `json:"reset_at_ms,omitempty"`
-	Seconds          int64    `json:"window_seconds"`
-	State            string   `json:"state"`
+	WindowReading
 	SafeLevel        *float64 `json:"safe_level_percent,omitempty"`
 	UsedUSD          *float64 `json:"used_amount_usd,omitempty"`
 	EstimateUSD      *float64 `json:"estimated_limit_usd,omitempty"`
@@ -112,6 +116,7 @@ func (a *Account) Enrich(now time.Time, load func(period.Span, []int64) []*usage
 	}
 	for i := range obs.Snapshot.Windows {
 		window := &obs.Snapshot.Windows[i]
+		*window = Window{WindowReading: window.WindowReading}
 		if window.ResetAt == nil || *window.ResetAt <= 0 || window.Seconds <= 0 || window.Seconds > 31*24*60*60 {
 			continue
 		}

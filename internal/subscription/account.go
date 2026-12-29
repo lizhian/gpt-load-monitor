@@ -220,16 +220,27 @@ func sanitizeObservation(src *CredentialObservation) *Observation {
 	}
 	if src.Snapshot != nil {
 		snap := &ObservedQuota{
-			Plan:                  src.Snapshot.Plan,
-			ResetCreditsAvailable: src.Snapshot.ResetCreditsAvailable,
+			Plan:                  copyValue(src.Snapshot.Plan),
+			ResetCreditsAvailable: copyValue(src.Snapshot.ResetCreditsAvailable),
 		}
-		if len(src.Snapshot.Windows) > 0 {
-			snap.Windows = slices.Clone(src.Snapshot.Windows)
-			for i := range snap.Windows {
-				snap.Windows[i].LabelKey = ""
-			}
+		for _, window := range src.Snapshot.Windows {
+			reading := window.WindowReading
+			reading.Used = copyValue(reading.Used)
+			reading.Limit = copyValue(reading.Limit)
+			reading.Remaining = copyValue(reading.Remaining)
+			reading.Utilization = copyValue(reading.Utilization)
+			reading.ResetAt = copyValue(reading.ResetAt)
+			snap.Windows = append(snap.Windows, Window{WindowReading: reading})
 		}
 		dst.Snapshot = snap
 	}
 	return dst
+}
+
+func copyValue[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

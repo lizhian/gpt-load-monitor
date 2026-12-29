@@ -54,12 +54,7 @@ func (c Credential) Ready() bool {
 }
 
 func (c Credential) currentWeight() *int {
-	weight := cmp.Or(c.WeightManual, c.Weight)
-	if weight == nil {
-		return nil
-	}
-	value := *weight
-	return &value
+	return copyValue(cmp.Or(c.WeightManual, c.Weight))
 }
 
 type Credential struct {
@@ -81,20 +76,29 @@ type ResetCredit struct {
 	ExpiresAtMS *int64 `json:"expires_at_ms,omitempty"`
 }
 
+type PlanSummary struct {
+	Name string `json:"name"`
+}
+
+// LabelKey is a legacy input hint for reset-credit eligibility. It does
+// not belong to the public account snapshot.
+type CredentialWindow struct {
+	WindowReading
+	LabelKey string `json:"label_key"`
+}
+
 type CredentialObservation struct {
 	LastAttemptAt *int64 `json:"last_attempt_at_ms"`
 	LastErrorCode string `json:"last_error_code"`
 	State         string `json:"state"`
 	ObservedAt    int64  `json:"observed_at_ms"`
 	Snapshot      *struct {
-		Plan *struct {
-			Name string `json:"name"`
-		} `json:"plan_summary"`
+		Plan    *PlanSummary `json:"plan_summary"`
 		Account *struct {
 			Email string `json:"email"`
 		} `json:"account_summary"`
-		Windows               []Window      `json:"quota_windows"`
-		ResetCreditsAvailable *int64        `json:"reset_credits_available"`
-		ResetCredits          []ResetCredit `json:"reset_credits"`
+		Windows               []CredentialWindow `json:"quota_windows"`
+		ResetCreditsAvailable *int64             `json:"reset_credits_available"`
+		ResetCredits          []ResetCredit      `json:"reset_credits"`
 	} `json:"snapshot"`
 }

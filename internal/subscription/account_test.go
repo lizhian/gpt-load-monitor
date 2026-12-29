@@ -58,7 +58,7 @@ func TestRelativeCostRatio(t *testing.T) {
 		obs.Snapshot.Windows = windows
 		return Account{Credential: DisplayCredential{Observation: &obs}}
 	}
-	weekly := Window{Unit: "percent", Seconds: WeekSeconds, EstimateUSD: roundedUSD(100)}
+	weekly := Window{WindowReading: WindowReading{Unit: "percent", Seconds: WeekSeconds}, EstimateUSD: roundedUSD(100)}
 	partial := weekly
 	partial.Incomplete = true
 	short := weekly

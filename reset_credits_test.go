@@ -144,7 +144,7 @@ func TestWeeklyResetGuard(t *testing.T) {
 			if tc.window == "five_hour" {
 				weekly.Seconds, weekly.LabelKey, weekly.Remaining = 0, "weekly", nil
 			}
-			obs.Snapshot.Windows = []subscription.Window{session, weekly}
+			obs.Snapshot.Windows = []subscription.CredentialWindow{session, weekly}
 			p := subscription.CreditPolicy{Mode: tc.mode, Percent: 1, Window: tc.window, Minutes: 10, WeeklyResetGuardMinutes: tc.guard}
 			if got := p.Trigger(&obs, now); got != tc.want {
 				t.Errorf("trigger = %q, want %q", got, tc.want)

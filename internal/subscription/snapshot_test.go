@@ -78,23 +78,105 @@ func TestMembershipAndBillingUseDifferentEligibility(t *testing.T) {
 }
 
 func TestWeightPlansDoNotDependOnGroupOrder(t *testing.T) {
-	var groups []subscription.GroupCredentials
-	if err := json.Unmarshal([]byte(`[
-		{"Group":{"id":7,"connection_type":"subscription","enabled":true},"Items":[
-			{"credential_id":25,"weight":50,"observation":{"snapshot":{"quota_windows":[{"safe_amount_usd":12}]}}},
-			{"credential_id":12,"weight":1,"observation":{"snapshot":{"quota_windows":[{"safe_amount_usd":24}]}}}]},
-		{"Group":{"id":2,"connection_type":"subscription","enabled":true},"Items":[
-			{"credential_id":17,"weight":5,"observation":{"snapshot":{"quota_windows":[{"safe_amount_usd":0,"estimated_limit_usd":100,"used_amount_usd":70}]}}},
-			{"credential_id":11,"observation":{"snapshot":{"quota_windows":[{"ahead_amount_usd":3,"estimated_limit_usd":100,"used_amount_usd":85}]}}}]}
-	]`), &groups); err != nil {
-		t.Fatal(err)
+	groups := []subscription.GroupCredentials{
+		{Group: subscription.Group{ID: 7, Enabled: true}, Items: []subscription.Credential{{ID: 25}, {ID: 12}}},
+		{Group: subscription.Group{ID: 2, Enabled: true}, Items: []subscription.Credential{{ID: 17}, {ID: 11}}},
+	}
+	unchanged := 50
+	groups[0].Items[0].Weight = &unchanged
+	usd := func(v float64) *float64 { return &v }
+	priced := map[int64]subscription.Window{
+		25: {SafeUSD: usd(12)}, 12: {SafeUSD: usd(24)},
+		17: {SafeUSD: usd(0), EstimateUSD: usd(100), UsedUSD: usd(70)},
+		11: {AheadUSD: usd(3), EstimateUSD: usd(100), UsedUSD: usd(85)},
 	}
 	want := []subscription.WeightUpdate{{GroupID: 2, CredentialID: 11, Target: 50}, {GroupID: 2, CredentialID: 17, Target: 100}, {GroupID: 7, CredentialID: 12, Target: 100}}
 	for range 2 {
 		snap := subscription.Aggregate(0, groups)
+		for i := range snap.Items {
+			cred := &snap.Items[i].Credential
+			cred.Observation = &subscription.Observation{Snapshot: &subscription.ObservedQuota{Windows: []subscription.Window{priced[cred.ID]}}}
+		}
 		if got := snap.WeightUpdates(time.UnixMilli(1000)); !slices.Equal(got, want) {
 			t.Fatalf("updates=%+v", got)
 		}
 		slices.Reverse(groups)
+	}
+}
+
+func TestUpstreamCannotSupplyCalculatedQuota(t *testing.T) {
+	var cred subscription.Credential
+	if err := json.Unmarshal([]byte(`{"credential_id":8,"weight":60,"observation":{"snapshot":{
+		"plan_summary":{"name":"Plus"},"quota_windows":[
+			{"unit":"percent","window_seconds":604800,"remaining":75,"safe_level_percent":90,
+			 "estimated_limit_usd":1000,"used_amount_usd":40,"safe_amount_usd":500,"pricing_incomplete":true}]}}}`), &cred); err != nil {
+		t.Fatal(err)
+	}
+	snap := subscription.Aggregate(0, []subscription.GroupCredentials{{
+		Group: subscription.Group{ID: 1, Enabled: true}, Items: []subscription.Credential{cred},
+	}})
+	now := time.UnixMilli(9000000)
+	snap.Items[0].Enrich(now, func(period.Span, []int64) []*usage.Summary {
+		t.Fatal("a window without a reset has no billing interval")
+		return nil
+	})
+	window := snap.Items[0].Credential.Observation.Snapshot.Windows[0]
+	if window.Remaining == nil || *window.Remaining != 75 || window.SafeLevel != nil || window.UsedUSD != nil ||
+		window.SafeUSD != nil || window.EstimateUSD != nil || window.Incomplete {
+		t.Errorf("unexpected projected window: %+v", window)
+	}
+	if got := snap.WeightUpdates(now); len(got) != 0 {
+		t.Errorf("unpriced credentials changed weight: %+v", got)
+	}
+	if got := snap.Totals(map[int64]bool{1: true}); got.TotalSafeUSD != nil {
+		t.Errorf("unpriced quota changed Fast mode: %v", *got.TotalSafeUSD)
+	}
+	if got := snap.RelativeCostRatio(map[string]float64{"plus": 20}); got != 0 {
+		t.Errorf("unpriced quota established a conversion ratio: %v", got)
+	}
+}
+
+func TestSnapshotOwnsObservationAndReplacesEstimates(t *testing.T) {
+	var cred subscription.Credential
+	if err := json.Unmarshal([]byte(`{"credential_id":9,"observation":{"observed_at_ms":9000000,"snapshot":{
+		"plan_summary":{"name":"Plus"},"reset_credits_available":3,"quota_windows":[
+			{"unit":"percent","window_seconds":18000,"reset_at_ms":18000000,"utilization":0.25,"remaining":75,"used":1,"limit":4}]}}}`), &cred); err != nil {
+		t.Fatal(err)
+	}
+	snap := subscription.Aggregate(0, []subscription.GroupCredentials{{
+		Group: subscription.Group{ID: 1, Enabled: true}, Items: []subscription.Credential{cred},
+	}})
+	source := cred.Observation.Snapshot
+	source.Plan.Name = "changed"
+	*source.ResetCreditsAvailable = 0
+	*source.Windows[0].Utilization = .8
+	*source.Windows[0].ResetAt = 1
+	*source.Windows[0].Remaining = 0
+	*source.Windows[0].Used = 0
+	*source.Windows[0].Limit = 0
+	a := &snap.Items[0]
+	view := a.Credential.Observation.Snapshot
+	w := &view.Windows[0]
+	if view.Plan.Name != "Plus" || *view.ResetCreditsAvailable != 3 || *w.Utilization != .25 || *w.ResetAt != 18000000 || *w.Remaining != 75 || *w.Used != 1 || *w.Limit != 4 {
+		t.Error("observation still aliases the source credential")
+	}
+	load := func(period.Span, []int64) []*usage.Summary {
+		return []*usage.Summary{{Totals: usage.Totals{Cost: "1000000000"}}}
+	}
+	a.Enrich(time.UnixMilli(9000000), load)
+	if w.SafeUSD == nil || *w.SafeUSD != 1 || w.AheadUSD != nil {
+		t.Errorf("first estimate: %+v", w)
+	}
+	a.Enrich(time.UnixMilli(900000), load)
+	if w.SafeUSD != nil || w.AheadUSD == nil || *w.AheadUSD != .8 {
+		t.Errorf("crossed safety line: %+v", w)
+	}
+	a.Enrich(time.UnixMilli(9000000), func(period.Span, []int64) []*usage.Summary { return []*usage.Summary{nil} })
+	if w.EstimateUSD != nil || w.SafeUSD != nil || w.AheadUSD != nil || w.UsedUSD != nil || !w.Incomplete {
+		t.Errorf("failed refresh kept an estimate: %+v", w)
+	}
+	a.Enrich(time.UnixMilli(9000000), load)
+	if w.Incomplete || snap.Totals(map[int64]bool{1: true}).TotalSafeUSD == nil {
+		t.Error("a successful refresh kept the earlier failure")
 	}
 }

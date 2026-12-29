@@ -47,7 +47,7 @@ func (p CreditPolicy) Validate() error {
 	return nil
 }
 
-func isResetCreditWeeklyWindow(w Window) bool {
+func isResetCreditWeeklyWindow(w CredentialWindow) bool {
 	return w.Seconds == WeekSeconds || (w.Seconds == 0 && w.LabelKey == "weekly")
 }
 
@@ -110,7 +110,7 @@ func nearestExpiry(credits []ResetCredit, now int64) int64 {
 	return nearest
 }
 
-func (p CreditPolicy) weeklyResetNear(windows []Window, now time.Time) bool {
+func (p CreditPolicy) weeklyResetNear(windows []CredentialWindow, now time.Time) bool {
 	if p.WeeklyResetGuardMinutes == 0 {
 		return false
 	}
