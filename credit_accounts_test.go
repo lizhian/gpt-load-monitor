@@ -222,3 +222,75 @@ func TestCreditScanMakesProgressAfterTimeout(t *testing.T) {
 		}
 	})
 }
+
+// A regular account may become pending exactly as the deadline expires.
+// Changing queues must not reset progress through the other targets.
+func TestCreditScanResumesAcrossPendingTransitions(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		accounts         int
+		refresh, consume time.Duration
+		uncertain        bool
+	}{
+		{"regular tail", 8, 2 * time.Second, 5 * time.Second, false},
+		{"earlier pending", 5, 7 * time.Second, 7 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				round := 0
+				var firstKeys []string
+				refreshed := map[string]bool{}
+				r := testCreditRunner(t, time.Now, "quota", func(req *http.Request) (*http.Response, error) {
+					path := req.URL.Path
+					switch path {
+					case "/api/modern/groups":
+						return upstreamData(oneCreditGroup)
+					case "/api/modern/groups/1/credentials":
+						var rows []string
+						for id := 1; id <= tc.accounts; id++ {
+							rows = append(rows, fmt.Sprintf(`{"credential_id":%d,"auth_state":"ready"}`, id))
+							if tc.uncertain && round == 0 {
+								break
+							}
+						}
+						return upstreamData(`{"items":[` + strings.Join(rows, ",") + `]}`)
+					}
+					isRefresh := strings.HasSuffix(path, "/observation-refresh")
+					delay := tc.consume
+					if isRefresh {
+						delay = tc.refresh
+					}
+					select {
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					case <-time.After(delay):
+					}
+					if isRefresh {
+						refreshed[path] = true
+						return upstreamData(strings.Replace(creditObservation, `"reset_credits_available":2`, fmt.Sprintf(`"reset_credits_available":%d`, 100-round), 1))
+					}
+					if tc.uncertain && strings.Contains(path, "/credentials/1/") {
+						firstKeys = append(firstKeys, req.Header.Get("Idempotency-Key"))
+						if len(firstKeys) < 3 {
+							return nil, context.DeadlineExceeded
+						}
+					}
+					return upstreamData(`{}`)
+				})
+				for round = 0; round < 8; round++ {
+					start := time.Now()
+					ctx, stop := context.WithTimeout(t.Context(), backgroundTimeout)
+					_ = r.RunOnce(ctx)
+					stop()
+					time.Sleep(time.Minute - time.Since(start))
+				}
+				if len(refreshed) != tc.accounts {
+					t.Errorf("refreshed only %d of %d accounts", len(refreshed), tc.accounts)
+				}
+				if tc.uncertain && (len(firstKeys) < 3 || firstKeys[0] != firstKeys[2]) {
+					t.Errorf("initial operation never confirmed: %v", firstKeys)
+				}
+			})
+		})
+	}
+}

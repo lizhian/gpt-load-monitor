@@ -95,8 +95,12 @@ func (all creditAccounts) observe(member creditMember, fresh *subscription.Crede
 	return all[target]
 }
 
+func (a creditTarget) compare(b creditTarget) int {
+	return cmp.Or(cmp.Compare(a.groupID, b.groupID), cmp.Compare(a.credentialID, b.credentialID))
+}
+
 func compareMembers(a, b creditMember) int {
-	return cmp.Or(cmp.Compare(a.group.ID, b.group.ID), cmp.Compare(a.cred.ID, b.cred.ID))
+	return a.target().compare(b.target())
 }
 
 // Each merged account gets at most one operation. A cooldown applies even
@@ -106,8 +110,7 @@ func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now ti
 	// set only once, then apply every member's independent retry state.
 	restored := make(map[creditIdentity]bool)
 	for _, retry := range retries {
-		cooling := now.Before(retry.cooldownUntil)
-		if !cooling && retry.pendingKey == "" {
+		if !retry.holdsIdentity(now) {
 			continue
 		}
 		first := retry.identities[0]
@@ -116,7 +119,7 @@ func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now ti
 			restored[first] = true
 		}
 		account := all[first]
-		account.cooling = account.cooling || cooling
+		account.cooling = account.cooling || now.Before(retry.cooldownUntil)
 		account.pending = account.pending || retry.pendingKey != ""
 	}
 	var pending, regular []creditMember
@@ -136,22 +139,28 @@ func (all creditAccounts) plan(retries map[creditTarget]resetCreditRetry, now ti
 			}
 		}
 	}
-	// Start a full pass with confirmations. After a deadline, resume
-	// the interrupted pass instead of starving its last accounts.
-	slices.SortFunc(pending, compareMembers)
-	slices.SortFunc(regular, compareMembers)
-	plan := append(pending, regular...)
-	if i := slices.IndexFunc(plan, func(m creditMember) bool { return m.target() == resume }); i > 0 {
-		plan = append(plan[i:], plan[:i]...)
+	if resume == (creditTarget{}) {
+		// Start a new pass with confirmations.
+		slices.SortFunc(pending, compareMembers)
+		slices.SortFunc(regular, compareMembers)
+		return append(pending, regular...)
 	}
-	return plan
+	// Only the target IDs are stable across interrupted scans. Sorting
+	// by pending status again would move an interrupted consume to the
+	// front, repeatedly skipping other pending or regular accounts.
+	plan := append(pending, regular...)
+	slices.SortFunc(plan, compareMembers)
+	start, _ := slices.BinarySearchFunc(plan, resume, func(m creditMember, target creditTarget) int {
+		return m.target().compare(target)
+	})
+	return append(plan[start:], plan[:start]...)
 }
 
 // A different pending target may have been confirmed this round. Carry
 // newly learned identities over to every unresolved sibling as well.
 func (all creditAccounts) remember(retries map[creditTarget]resetCreditRetry, now time.Time) {
 	for target, retry := range retries {
-		if retry.pendingKey == "" && !now.Before(retry.cooldownUntil) {
+		if !retry.holdsIdentity(now) {
 			// Keep the attempt number for a rejected operation, not its
 			// old email addresses or sibling identities.
 			retry.identities = nil

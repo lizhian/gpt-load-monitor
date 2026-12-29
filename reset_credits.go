@@ -63,6 +63,10 @@ type resetCreditRetry struct {
 	pendingKey    string
 }
 
+func (retry resetCreditRetry) holdsIdentity(now time.Time) bool {
+	return retry.pendingKey != "" || now.Before(retry.cooldownUntil)
+}
+
 type resetCreditRunner struct {
 	upstream *gptload.Client
 	store    *policyStore[subscription.CreditPolicy]
