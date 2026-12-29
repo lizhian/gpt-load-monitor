@@ -31,18 +31,23 @@ func (e *apiError) Error() string {
 
 var errInvalidResponse = errors.New("invalid management API response")
 
-// ParseMediaType merges RFC 2231 extended parameters, ignoring extensions
-// it cannot decode. Count actual charset attributes before that merge.
-// The first alternative consumes quoted values, including semicolons.
-var charsetAttribute = regexp.MustCompile(`(?i)"(?:[^"\\]|\\.)*"|;\s*charset(?:\*\d*\*?)?\s*=`)
+// ParseMediaType combines RFC 2231 segments and can silently discard
+// undecodable extensions. Count logical charset declarations, ignoring
+// values inside quotes, and let mime handle the actual decoding.
+var quotedParameter = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 func unambiguousCharset(header string, declared bool) bool {
 	if !strings.Contains(header, "*") {
 		return true
 	}
 	count := 0
-	for _, match := range charsetAttribute.FindAllString(header, -1) {
-		if match[0] == ';' {
+	for part := range strings.SplitSeq(quotedParameter.ReplaceAllString(header, ""), ";") {
+		name, _, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "charset", "charset*", "charset*0", "charset*0*":
 			count++
 		}
 	}
@@ -96,8 +101,9 @@ func declaresJSON(header http.Header, raw []byte) (bool, error) {
 	return false, errInvalidResponse
 }
 
-// A proxy sentence may begin with a quoted request. A JSON scalar or a
-// damaged object member (e.g. "code": ...) must not fall back to status.
+// Status prefixes and quoted request paths are both common in proxy
+// messages. Strip those decorations, then require evidence of prose.
+// A structured fragment must never fall back to an HTTP rejection.
 func plainProxyMessage(raw []byte, status int) bool {
 	if bytes.IndexFunc(raw, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r'
@@ -108,37 +114,59 @@ func plainProxyMessage(raw []byte, status int) bool {
 	if len(body) == 0 {
 		return true
 	}
-	if bytes.HasPrefix(body, []byte("\uFEFF")) {
+	if bytes.Contains(body, []byte("\uFEFF")) {
 		return false
 	}
-	// Recognize a leading HTTP status in prose before inspecting other
-	// JSON tokens. A bare number or a structured suffix is not prose.
 	const separators = " \t\r\n,:"
-	rest, hasStatus := bytes.CutPrefix(body, []byte(strconv.Itoa(status)))
-	if hasStatus && len(rest) > 0 && bytes.ContainsAny(rest[:1], separators) {
-		text := bytes.TrimLeft(rest, separators)
-		return len(text) > 0 && !bytes.ContainsAny(text, "{}") && text[0] != '['
+	rest, matched := bytes.CutPrefix(body, []byte(strconv.Itoa(status)))
+	hasStatus := matched && len(rest) > 0 && bytes.ContainsAny(rest[:1], separators)
+	if hasStatus {
+		body = bytes.TrimLeft(rest, separators)
+	}
+
+	if len(body) > 0 && body[0] == '"' {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		var label string
+		if dec.Decode(&label) != nil {
+			return false
+		}
+		body = bytes.TrimSpace(body[dec.InputOffset():])
+		if len(body) == 0 {
+			// 429: "Too many requests" is prose, a quoted business
+			// code or an isolated JSON string is not.
+			return hasStatus && strings.IndexFunc(label, unicode.IsSpace) >= 0
+		}
+		if body[0] == ':' {
+			// A field name followed by a colon can be a broken object,
+			// even when the value was truncated before its first token.
+			if !strings.ContainsAny(label, " /") {
+				return false
+			}
+			body = bytes.TrimSpace(body[1:])
+		}
+	}
+	if len(body) == 0 || bytes.ContainsAny(body[:1], `{}[],":`) {
+		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	token, err := dec.Token()
 	if err != nil {
-		return body[0] != '"'
+		// A malformed number still looks like structured data.
+		return !bytes.ContainsAny(body[:1], "-0123456789")
 	}
-	if _, structured := token.(json.Delim); structured {
+	if _, numeric := token.(json.Number); !numeric {
 		return false
 	}
-	tail := bytes.TrimSpace(body[dec.InputOffset():])
-	tail = bytes.TrimSpace(bytes.TrimPrefix(tail, []byte(":")))
-	if len(tail) == 0 || bytes.ContainsAny(tail[:1], `{}[],":`) {
+	// A numeric delay or status in front of text must be separated
+	// from the words. Reject bare, spliced and truncated JSON values.
+	tail := body[dec.InputOffset():]
+	if len(tail) == 0 || !bytes.ContainsAny(tail[:1], separators) {
 		return false
 	}
-	// A second JSON token, even a number followed by more fields, is
-	// evidence of a damaged document. The field name is immaterial.
-	next := json.NewDecoder(bytes.NewReader(tail))
-	next.UseNumber()
-	_, err = next.Token()
-	return err != nil
+	words := bytes.TrimLeft(tail, separators)
+	first, _ := utf8.DecodeRune(words)
+	return unicode.IsLetter(first) && !json.Valid(words)
 }
 
 // The only success marker is the integer literal 0. Legacy string codes

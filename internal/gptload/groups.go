@@ -164,11 +164,15 @@ const (
 func creditFailureSignal(fields ...string) (CreditFailure, bool) {
 	rejected := false
 	for _, code := range fields {
-		switch strings.ToLower(strings.TrimSpace(code)) {
+		code = strings.ToLower(strings.TrimSpace(code))
+		// Proxies may add a status or explanatory prose. Preserve an
+		// uncertainty marker even there, but require an exact rejection.
+		if strings.Contains(code, "reset_credit_outcome_unknown") || strings.Contains(code, "reset_credit_preparation_failed") {
+			return CreditUncertain, true
+		}
+		switch code {
 		case "reset_credit_rejected", "reset_credit_unavailable", "credential_reauthorization_required":
 			rejected = true
-		case "reset_credit_outcome_unknown", "reset_credit_preparation_failed":
-			return CreditUncertain, true
 		}
 	}
 	if rejected {
