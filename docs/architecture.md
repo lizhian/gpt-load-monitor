@@ -48,7 +48,7 @@ internal/fingerprint   → detection, Dubias SDK
 | 启动、会话和权限 | `main.go` 传入 os.Getenv，`config.go` 独占变量名与解析，`viewer.go` 持有会话材料和限流窗口，`api.go` 注册路由 | 登录、退出、首页、静态资源、健康检查与 API 规则分离。写操作先鉴权再判断只读。 |
 | 配置 | `state_file.go` 统一文档，`policyStore` 原子发布两种值策略及各自的失效通知，`modelDetectStore` 管理检测记录 | 兼容旧路径。配置和缓存路径由 `config.go` 解析，可写时检查冲突。数据校验通过且落盘成功才可见，缺省和零值有不同语义。 |
 | 管理接口 | `internal/gptload.Client`，全实例共享客户端和 8 个请求槽，`batch.go` 限制每批的工作协程数量 | 禁止重定向，8 秒超时，管理信封与错误信息不透传。 |
-| 看板 | `dashboard.go` 每次请求组装 dashboardResponse | 各区独立失败。分组名和历史 Key 可降级，日志采样不可用时仍返回用量。 |
+| 看板 | `dashboard.go` 每次请求组装 dashboardResponse | 各区独立失败。日志采样和历史 Key 查询无需等待分组名。健康、历史 Key 或日志降级不影响其他可用数据。 |
 | 用量 | `internal/period` 的 Preset、Span 和 `internal/usage` 的 Report、Summary | 模板按时段输出自然日偏移或滚动小时数。前端仅将时段名称用于标识，图表与缓存读取边界信息。金额按纳美元字符串传输，未定价、缺失和零值分开。 |
 | 缓存命中率 | `rankings.js` 选择模型和显示统计时段，`model_cache.go` 的 Rates 每种时段一个批次、2 个独立请求槽 | 时段、模型集、自然日一致才能复用。2 分钟 TTL，3 秒预算，查看者切换时段不取消共享工作。 |
 | 订阅账号 | `quota.go` 读取数据，`internal/subscription` 的 Aggregate 在单次快照内关联账号 | 计价可包含停用凭据，展示与写入只使用启用成员。按渠道和邮箱去重，缺邮箱用凭据 ID。`CredentialWindow` 接收上游观测，`Window` 持有独立的本地价格和安全线。 |
