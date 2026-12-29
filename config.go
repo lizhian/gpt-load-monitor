@@ -84,10 +84,7 @@ func resolveStorageTarget(name, path string) (storageTarget, error) {
 }
 
 func (a storageTarget) matches(b storageTarget) bool {
-	if !os.SameFile(a.info, b.info) {
-		return false
-	}
-	return a.suffix == b.suffix || (strings.EqualFold(a.suffix, b.suffix) && !caseSensitiveDirectory(a.ancestor))
+	return os.SameFile(a.info, b.info) && sameStorageName(a.ancestor, a.suffix, b.suffix)
 }
 
 // Different formats must never write the same file. Only CONFIG_FILE can

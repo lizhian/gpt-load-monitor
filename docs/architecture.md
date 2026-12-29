@@ -66,6 +66,6 @@ internal/fingerprint   → detection, Dubias SDK
 
 ## 技术选择
 
-Go 1.25 标准库提供 HTTP、模板、JSON、并发、文件和测试设施。唯一直接外部依赖是 Dubias Go SDK，压缩库为间接依赖。前端原生 DOM、Canvas、CSS 变量与容器查询，运行时无需 Node、CDN 或额外数据库。Compose 将数据卷挂到非 root 容器的 `/data`，发布目标为 Linux amd64 和 arm64。
+Go 1.25 标准库提供 HTTP、模板、JSON、并发、文件和测试设施。Dubias Go SDK 用于检测，压缩库是其间接依赖。macOS 另用 `golang.org/x/text/unicode/norm` 比较尚未创建的策略文件名，Linux 二进制不引入该包。前端原生 DOM、Canvas、CSS 变量与容器查询，运行时无需 Node、CDN 或额外数据库。Compose 将数据卷挂到非 root 容器的 `/data`，发布目标为 Linux amd64 和 arm64。
 
 同一需求涉及多个入口时，先读本表对应行、相关契约测试和 [决策记录](decisions.md)。改动后核查调用方、并发取消、错误可见性、敏感字段与 Docker 构建上下文。

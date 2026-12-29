@@ -590,3 +590,41 @@ func TestMissingPathCannotBecomeAnAliasOnFirstWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestStorageNamesRespectUnicodeEquivalence(t *testing.T) {
+	dir := t.TempDir()
+	// Probe a separate name. The actual policy targets must not exist yet.
+	if err := os.WriteFile(filepath.Join(dir, "é"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, probe := os.Stat(filepath.Join(dir, "e\u0301"))
+	if probe != nil && !errors.Is(probe, os.ErrNotExist) {
+		t.Fatal(probe)
+	}
+	for _, suffix := range []string{".json", "/state.json"} {
+		cfg := config{autoWeightEnabled: true, fastModeConfigFile: filepath.Join(dir, "café"+suffix), resetCreditPolicyFile: filepath.Join(dir, "cafe\u0301"+suffix)}
+		stores, err := openStores(cfg)
+		if probe == nil {
+			if err == nil || !strings.Contains(err.Error(), "FAST_MODE_CONFIG_FILE") || !strings.Contains(err.Error(), "RESET_CREDIT_POLICY_FILE") {
+				t.Errorf("missed equivalent policy paths %q and %q: %v", cfg.fastModeConfigFile, cfg.resetCreditPolicyFile, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stores.fastMode.Apply(fastModeInput{Mode: ptr("always_off")}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stores.resetCredits.Apply(resetCreditPolicyInput{Mode: ptr("quota")}); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := openStores(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reloaded.fastMode.Snapshot().Value.Mode != "always_off" || reloaded.resetCredits.Snapshot().Value.Mode != "quota" {
+			t.Fatal("distinct files did not survive restart")
+		}
+	}
+}

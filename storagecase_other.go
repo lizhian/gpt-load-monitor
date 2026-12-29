@@ -2,10 +2,12 @@
 
 package main
 
-import "runtime"
+import (
+	"runtime"
+	"strings"
+)
 
-// Only used for names that do not exist yet. Existing paths are always
-// checked with os.SameFile.
-func caseSensitiveDirectory(string) bool {
-	return runtime.GOOS != "windows"
+// Only for names that do not exist yet. Existing paths use os.SameFile.
+func sameStorageName(_ string, a, b string) bool {
+	return a == b || (runtime.GOOS == "windows" && strings.EqualFold(a, b))
 }
