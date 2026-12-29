@@ -34,12 +34,12 @@ const (
 )
 
 type config struct {
-	addr                  string
-	baseURL               string
-	upstreamKey           string
-	password              string
-	sessionKey            string
-	secureCookie          bool
+	addr                     string
+	baseURL                  string
+	upstreamKey              string
+	password                 string
+	sessionKey               string
+	secureCookie             bool
 	autoWeightEnabled        bool
 	autoWeightInterval       time.Duration
 	configFile               string
@@ -205,15 +205,7 @@ func newApp(cfg config, now func() time.Time) *app {
 }
 
 func newAppChecked(cfg config, now func() time.Time) (*app, error) {
-	sharedState, err := newMonitorStateStore(cfg.configFile)
-	if err != nil {
-		return nil, err
-	}
-	store, err := newFastModeStoreWithState(cfg.fastModeConfigFile, sharedState)
-	if err != nil {
-		return nil, err
-	}
-	policy, err := newResetCreditPolicyStoreWithState(cfg.resetCreditPolicyFile, sharedState)
+	stores, err := openStores(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -233,25 +225,16 @@ func newAppChecked(cfg config, now func() time.Time) (*app, error) {
 			},
 		},
 	}
-	adjuster := newWeightAdjuster(up, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
-	adjuster.fastMode = store
-	detectEndpoint := strings.TrimSpace(cfg.modelDetectEndpointURL)
-	if detectEndpoint == "" {
-		detectEndpoint = cfg.baseURL
-	}
-	modelDetect, err := newModelDetectRunnerWithState(up, detectEndpoint, cfg.modelDetectConfigFile, cfg.configFile, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir, cfg.autoWeightEnabled, sharedState, now)
-	if err != nil {
-		return nil, err
-	}
+	adjuster := newWeightAdjuster(up, stores.fastMode, cfg.autoWeightEnabled, cfg.autoWeightInterval, now)
 	return &app{
 		monthlyPrices:     cfg.monthlyPrices,
 		now:               now,
 		upstream:          up,
 		modelCache:        modelCacheStore{byRange: make(map[string]*modelCacheBatch), slots: make(chan struct{}, 2)},
 		adjuster:          adjuster,
-		fastMode:          store,
-		resetCredits:      newResetCreditRunner(up, policy, now),
-		modelDetect:       modelDetect,
+		fastMode:          stores.fastMode,
+		resetCredits:      newResetCreditRunner(up, stores.resetCredits, now),
+		modelDetect:       newModelDetectRunner(up, cfg, stores.modelDetect, now),
 		autoWeightEnabled: cfg.autoWeightEnabled,
 		loginPage:         template.Must(template.ParseFS(web, "web/login.html")),
 		indexPage:         indexPage.Bytes(),

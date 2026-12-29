@@ -7,13 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"maps"
 	"math"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -77,66 +74,37 @@ func validateFastModeConfig(cfg fastModeConfig) (fastModeConfig, error) {
 	return cfg, nil
 }
 
+type fastModeInput struct {
+	Mode                 *string  `json:"mode"`
+	ThresholdUSD         *float64 `json:"threshold_usd"`
+	ResetCreditThreshold *int64   `json:"reset_credit_threshold"`
+}
+
+func (cfg fastModeConfig) applyInput(input fastModeInput) (fastModeConfig, error) {
+	cfg.Mode = ""
+	if input.Mode != nil {
+		cfg.Mode = *input.Mode
+	}
+	if input.ThresholdUSD != nil {
+		cfg.ThresholdUSD = *input.ThresholdUSD
+	}
+	if input.ResetCreditThreshold != nil {
+		cfg.ResetCreditThreshold = *input.ResetCreditThreshold
+	}
+	return validateFastModeConfig(cfg)
+}
+
+func (input fastModeInput) fromFile() (fastModeConfig, error) {
+	if input.Mode == nil || input.ThresholdUSD == nil {
+		return fastModeConfig{}, errors.New("missing mode or threshold_usd")
+	}
+	return defaultFastModeConfig().applyInput(input)
+}
+
 type fastModeStore struct {
-	mu     sync.RWMutex
-	path   string
-	shared *monitorStateStore
-	cfg    fastModeConfig
-}
-
-func newFastModeStore(path string) (*fastModeStore, error) {
-	return newFastModeStoreWithState(path, nil)
-}
-
-func newFastModeStoreWithState(path string, shared *monitorStateStore) (*fastModeStore, error) {
-	store := &fastModeStore{
-		path: strings.TrimSpace(path),
-		cfg:  defaultFastModeConfig(),
-	}
-	if store.path == "" {
-		if shared != nil {
-			store.shared = shared
-			if cfg, ok := shared.FastMode(); ok {
-				store.cfg = cfg
-			}
-		}
-		return store, nil
-	}
-	raw, err := os.ReadFile(store.path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return store, nil
-		}
-		return nil, fmt.Errorf("read fast mode config %q: %w", store.path, err)
-	}
-	var loaded struct {
-		Mode                 *string  `json:"mode"`
-		ThresholdUSD         *float64 `json:"threshold_usd"`
-		ResetCreditThreshold int64    `json:"reset_credit_threshold"`
-	}
-	loaded.ResetCreditThreshold = store.cfg.ResetCreditThreshold
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&loaded); err != nil {
-		return nil, fmt.Errorf("parse fast mode config %q: %w", store.path, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("parse fast mode config %q: unexpected trailing content", store.path)
-	}
-	if loaded.Mode == nil || loaded.ThresholdUSD == nil {
-		return nil, fmt.Errorf("invalid fast mode config %q: missing mode or threshold_usd", store.path)
-	}
-	validated, err := validateFastModeConfig(fastModeConfig{
-		Mode:                 *loaded.Mode,
-		ThresholdUSD:         *loaded.ThresholdUSD,
-		ResetCreditThreshold: loaded.ResetCreditThreshold,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("invalid fast mode config %q: %w", store.path, err)
-	}
-	store.cfg = validated
-	return store, nil
+	mu      sync.RWMutex
+	cfg     fastModeConfig
+	persist func(fastModeConfig) error
 }
 
 func (s *fastModeStore) Get() fastModeConfig {
@@ -145,63 +113,21 @@ func (s *fastModeStore) Get() fastModeConfig {
 	return s.cfg
 }
 
-func (s *fastModeStore) Save(cfg fastModeConfig) error {
-	validated, err := validateFastModeConfig(cfg)
-	if err != nil {
-		return err
-	}
+var errFastModeSave = errors.New("Fast 模式配置保存失败，请检查存储目录权限。")
+
+func (s *fastModeStore) Apply(input fastModeInput) (fastModeConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.path != "" {
-		if err := writeJSONAtomically(s.path, validated); err != nil {
-			return err
-		}
-	} else if s.shared != nil {
-		if err := s.shared.SaveFastMode(validated); err != nil {
-			return err
-		}
-	}
-	s.cfg = validated
-	return nil
-}
-
-func writeJSONAtomically(path string, value any) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	encoded, err := json.MarshalIndent(value, "", "  ")
+	next, err := s.cfg.applyInput(input)
 	if err != nil {
-		return err
+		return fastModeConfig{}, err
 	}
-	encoded = append(encoded, '\n')
-	tmp, err := os.CreateTemp(dir, ".fast-mode-*.tmp")
-	if err != nil {
-		return err
+	if err := s.persist(next); err != nil {
+		log.Printf("GPT-Load save fast mode config: %v", err)
+		return fastModeConfig{}, errFastModeSave
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	s.cfg = next
+	return next, nil
 }
 
 type fastModeTotals struct {

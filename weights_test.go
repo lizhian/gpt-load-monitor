@@ -166,7 +166,7 @@ func TestWeightAdjusterProportionalAndIdempotent(t *testing.T) {
 		slots:   make(chan struct{}, 8),
 		client:  srv.Client(),
 	}
-	adjuster := newWeightAdjuster(up, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newWeightAdjuster(up, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first RunOnce failed: %v", err)
@@ -283,7 +283,7 @@ func TestWeightAdjusterGroupIsolationAndPagination(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
@@ -364,7 +364,7 @@ func TestWeightAdjusterCrossGroupAccountAggregation(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}
@@ -455,7 +455,7 @@ func TestWeightAdjusterBoundaryCases(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, true, 30*time.Minute, func() time.Time { return now })
+		adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 		if err := adjuster.RunOnce(context.Background()); err != nil {
 			t.Fatalf("RunOnce failed: %v", err)
 		}
@@ -652,7 +652,7 @@ func TestWeightAdjusterPartialPutFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "secret-admin-key", slots: make(chan struct{}, 8), client: srv.Client()}, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "secret-admin-key", slots: make(chan struct{}, 8), client: srv.Client()}, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 	if err := adjuster.RunOnce(context.Background()); err == nil {
 		t.Fatal("expected error when credential 1 PUT fails")
 	}
@@ -737,7 +737,7 @@ func TestWeightAdjusterSkipsOnPartialUsageFetchError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 	if err := adjuster.RunOnce(context.Background()); err != nil {
 		t.Fatalf("RunOnce failed: %v", err)
 	}

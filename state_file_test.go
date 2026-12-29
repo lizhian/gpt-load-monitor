@@ -40,8 +40,8 @@ func TestUnifiedConfigFilePersistenceAndRestart(t *testing.T) {
 	}
 
 	wantFast := fastModeConfig{Mode: fastModePolicyAlwaysOn, ThresholdUSD: 150.25, ResetCreditThreshold: 2}
-	if err := app1.fastMode.Save(wantFast); err != nil {
-		t.Fatalf("fastMode.Save: %v", err)
+	if _, err := app1.fastMode.Apply(fullFastModeInput(wantFast)); err != nil {
+		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	percent := 5
 	guard := 90
@@ -144,28 +144,37 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for i := 0; i < 10; i++ {
-			_ = a.fastMode.Save(fastModeConfig{Mode: fastModePolicyAuto, ThresholdUSD: float64(50 + i), ResetCreditThreshold: 1})
+			if _, err := a.fastMode.Apply(fastModeInput{Mode: strPtr(fastModePolicyAuto), ThresholdUSD: floatPtr(float64(50 + i))}); err != nil {
+				t.Error(err)
+			}
 		}
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		for i := 0; i < 10; i++ {
 			pct := i
-			_ = a.resetCredits.store.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct})
+			if err := a.resetCredits.store.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
+				t.Error(err)
+			}
 		}
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		for i := 0; i < 10; i++ {
-			_, _ = a.modelDetect.store.AppendRecord(modelDetectRecord{
+			if _, err := a.modelDetect.store.AppendRecord(modelDetectRecord{
 				ID: fmt.Sprintf("rec-%d", i), ModelID: "gpt-5", Decision: "scored", Prediction: "gpt-5", FinishedAt: int64(i + 1),
-			})
+			}); err != nil {
+				t.Error(err)
+			}
 		}
-	}()
+	})
+	wg.Go(func() {
+		for i := int64(1); i <= 10; i++ {
+			if _, err := a.fastMode.Apply(fastModeInput{Mode: strPtr(fastModePolicyResetCredits), ResetCreditThreshold: &i}); err != nil {
+				t.Error(err)
+			}
+		}
+	})
 	wg.Wait()
 
 	reloaded, err := newAppChecked(cfg, time.Now)
@@ -174,6 +183,9 @@ func TestUnifiedConfigFileConcurrentSaves(t *testing.T) {
 	}
 	if got := reloaded.fastMode.Get().ThresholdUSD; got != 59 {
 		t.Fatalf("fastMode threshold = %v, want 59", got)
+	}
+	if got := reloaded.fastMode.Get().ResetCreditThreshold; got != 10 {
+		t.Fatalf("fastMode credit threshold = %v, want 10", got)
 	}
 	if got := reloaded.resetCredits.store.Get().Percent; got != 9 {
 		t.Fatalf("resetCredit percent = %v, want 9", got)
@@ -202,8 +214,8 @@ func TestUnifiedConfigFileOverrideAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newAppChecked: %v", err)
 	}
-	if err := a.fastMode.Save(fastModeConfig{Mode: fastModePolicyAlwaysOff, ThresholdUSD: 0, ResetCreditThreshold: 1}); err != nil {
-		t.Fatalf("fastMode.Save: %v", err)
+	if _, err := a.fastMode.Apply(fullFastModeInput(fastModeConfig{Mode: fastModePolicyAlwaysOff, ThresholdUSD: 0, ResetCreditThreshold: 1})); err != nil {
+		t.Fatalf("fastMode.Apply: %v", err)
 	}
 	pct := 2
 	if err := a.resetCredits.store.Save(resetCreditPolicyInput{Mode: "quota", Percent: &pct}); err != nil {
@@ -245,5 +257,212 @@ func TestLoadConfigFileEnv(t *testing.T) {
 	}
 	if cfg.configFile != "/data/config.json" {
 		t.Fatalf("configFile = %q, want /data/config.json", cfg.configFile)
+	}
+}
+
+func TestModelDetectHistoryOwnsNestedValues(t *testing.T) {
+	stores, err := openStores(config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := stores.modelDetect
+	record := modelDetectRecord{
+		Prediction: "model", Probability: floatPtr(.75),
+		Candidates: []modelDetectCandidate{{Model: "other", Probability: floatPtr(.25)}},
+	}
+	saved, err := store.AppendRecord(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, copy := range []modelDetectRecord{record, saved, store.Snapshot().History[0]} {
+		*copy.Probability = 0
+		*copy.Candidates[0].Probability = 0
+		copy.Candidates[0].Model = "edited"
+	}
+	got := store.Snapshot().History[0]
+	if *got.Probability != .75 || *got.Candidates[0].Probability != .25 || got.Candidates[0].Model != "other" {
+		t.Fatalf("caller mutated stored history: %+v", got)
+	}
+}
+
+func TestStateSectionCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, valid, incomplete string
+		override                func(*config, string)
+	}{
+		{"fast_mode", `{"mode":"auto","threshold_usd":0}`, `{"mode":"auto"}`,
+			func(c *config, path string) { c.fastModeConfigFile = path }},
+		{"reset_credit_policy", `{"mode":"manual","percent":0,"window":"weekly","minutes":1}`, `{"mode":"manual","window":"weekly","minutes":1}`,
+			func(c *config, path string) { c.resetCreditPolicyFile = path }},
+		{"model_detect", `{"config":{"interval_minutes":1,"protocol":"auto"},"access_key_id":17}`, `{"access_key_id":1}`,
+			func(c *config, path string) { c.modelDetectConfigFile = path }},
+	} {
+		for _, unified := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/unified=%t", tc.name, unified), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "config.json")
+				var cfg config
+				if unified {
+					cfg.configFile = path
+				} else {
+					tc.override(&cfg, path)
+				}
+				load := func(raw string) (*app, error) {
+					if unified {
+						raw = fmt.Sprintf(`{"%s":%s}`, tc.name, raw)
+					}
+					if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+						t.Fatal(err)
+					}
+					return newAppChecked(cfg, time.Now)
+				}
+				app, err := load(tc.valid)
+				if err != nil {
+					t.Fatalf("valid config: %v", err)
+				}
+				switch tc.name {
+				case "fast_mode":
+					if got := app.fastMode.Get(); got.ThresholdUSD != 0 || got.ResetCreditThreshold != 1 {
+						t.Fatalf("thresholds: %+v", got)
+					}
+				case "reset_credit_policy":
+					if got := app.resetCredits.store.Get(); got.Percent != 0 || got.WeeklyResetGuardMinutes != 180 {
+						t.Fatalf("policy: %+v", got)
+					}
+				case "model_detect":
+					if got := app.modelDetect.Status(true); got.AccessKeyID != 17 || got.Config.IntervalMinutes != 1 {
+						t.Fatalf("detection: %+v", got)
+					}
+				}
+				for _, raw := range []string{tc.incomplete, tc.valid + " {}", `{"extra":true,` + tc.valid[1:]} {
+					if _, err := load(raw); err == nil {
+						t.Errorf("accepted invalid config %s", raw)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestOverrideDoesNotReplaceShadowedState(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config{configFile: filepath.Join(dir, "config.json"), fastModeConfigFile: filepath.Join(dir, "missing.json")}
+	const existing = `{"fast_mode":{"mode":"always_on","threshold_usd":42}}`
+	if err := os.WriteFile(cfg.configFile, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStores(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.fastMode.Get(); got != defaultFastModeConfig() {
+		t.Fatalf("missing override inherited shared config: %+v", got)
+	}
+	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.resetCredits.Save(resetCreditPolicyInput{Mode: "quota"}); err != nil {
+		t.Fatal(err)
+	}
+	s, err = openStores(config{configFile: cfg.configFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.fastMode.Get(); got.Mode != "always_on" || got.ThresholdUSD != 42 {
+		t.Errorf("shadowed section changed: %+v", got)
+	}
+	if err := os.WriteFile(cfg.configFile, []byte(`{"fast_mode":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openStores(cfg); err == nil {
+		t.Fatal("accepted invalid shadowed section")
+	}
+}
+
+func TestStateCommitFailureIsAtomic(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config{configFile: filepath.Join(dir, "config.json")}
+	s, err := openStores(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory at the destination forces rename to fail even as root.
+	if err := os.Mkdir(cfg.configFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.fastMode.Apply(fastModeInput{Mode: strPtr("always_off")}); err != errFastModeSave {
+		t.Fatalf("Fast mode failure = %v", err)
+	}
+	if err := s.resetCredits.Save(resetCreditPolicyInput{Mode: "quota"}); err != errResetCreditSave {
+		t.Fatalf("reset credit failure = %v", err)
+	}
+	if err := s.modelDetect.SetAccessKeyID(7); err == nil {
+		t.Fatal("SetAccessKeyID succeeded")
+	}
+	if _, err := s.modelDetect.AppendRecord(modelDetectRecord{ID: "failed"}); err == nil {
+		t.Fatal("AppendRecord succeeded")
+	}
+	if s.fastMode.Get() != defaultFastModeConfig() || s.resetCredits.Get() != defaultResetCreditPolicy() ||
+		s.modelDetect.Snapshot().AccessKeyID != 0 || len(s.modelDetect.Snapshot().History) != 0 {
+		t.Fatal("published a failed commit")
+	}
+	if err := os.Remove(cfg.configFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.modelDetect.SetAccessKeyID(8); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("unexpected temporary files: %v, %v", files, err)
+	}
+	var persisted monitorState
+	if _, err := readConfigFile(cfg.configFile, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.FastMode != nil || persisted.ResetCreditPolicy != nil || persisted.ModelDetect.AccessKeyID != 8 || len(persisted.ModelDetect.History) != 0 {
+		t.Fatalf("failed write leaked into later commit: %+v", persisted)
+	}
+}
+
+func testStores(t *testing.T) policyStores {
+	t.Helper()
+	stores, err := openStores(config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stores
+}
+
+func TestConfigRejectsNullFastModeAfterDuplicate(t *testing.T) {
+	for _, unified := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		raw := `{"mode":"always_on","mode":null,"threshold_usd":10}`
+		cfg := config{fastModeConfigFile: path}
+		if unified {
+			raw = `{"fast_mode":` + raw + `}`
+			cfg = config{configFile: path}
+		}
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openStores(cfg); err == nil {
+			t.Errorf("unified=%t: accepted null fast mode", unified)
+		}
+	}
+}
+
+func TestConfigLimitsLoadedDetectionHistory(t *testing.T) {
+	history := make([]modelDetectRecord, maxModelDetectHistory*10)
+	for i := range history {
+		history[i].ID = fmt.Sprint(i)
+	}
+	cfg := defaultModelDetectConfig()
+	loaded, err := (modelDetectFileInput{Config: &cfg, History: history}).fromFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history[0].ID = "overwritten"
+	if len(loaded.History) != maxModelDetectHistory || loaded.History[0].ID != "0" || loaded.History[maxModelDetectHistory-1].ID != "29" {
+		t.Fatal("did not detach the newest 30 records from oversized history")
 	}
 }

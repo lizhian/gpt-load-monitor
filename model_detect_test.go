@@ -160,10 +160,12 @@ func TestModelDetectAccessKeyLifecycle(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "model-detect.json")
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, shanghai)
 
-	runner, err := newModelDetectRunner(testUpstreamForURL(srv.URL), "http://gpt-load:3001", cfgPath, "", "", true, func() time.Time { return now })
+	cfg := config{modelDetectEndpointURL: "http://gpt-load:3001", modelDetectConfigFile: cfgPath, autoWeightEnabled: true}
+	stores, err := openStores(cfg)
 	if err != nil {
-		t.Fatalf("newModelDetectRunner: %v", err)
+		t.Fatalf("openStores: %v", err)
 	}
+	runner := newModelDetectRunner(testUpstreamForURL(srv.URL), cfg, stores.modelDetect, func() time.Time { return now })
 	runner.disableRetryDelay = 0
 
 	var seenKey string
@@ -334,10 +336,12 @@ func TestModelDetectSchedule(t *testing.T) {
 		fake := newFakeAccessKeyUpstream()
 		srv := fake.server(t)
 		outside := time.Date(2026, 12, 21, 22, 30, 0, 0, shanghai)
-		runner, err := newModelDetectRunner(testUpstreamForURL(srv.URL), srv.URL, "", "", "", true, func() time.Time { return outside })
+		cfg := config{modelDetectEndpointURL: srv.URL, autoWeightEnabled: true}
+		stores, err := openStores(cfg)
 		if err != nil {
-			t.Fatalf("newModelDetectRunner: %v", err)
+			t.Fatalf("openStores: %v", err)
 		}
+		runner := newModelDetectRunner(testUpstreamForURL(srv.URL), cfg, stores.modelDetect, func() time.Time { return outside })
 		runner.disableRetryDelay = 0
 
 		started := make(chan struct{})
@@ -447,12 +451,12 @@ func TestModelDetectConfigAndProtocol(t *testing.T) {
 
 func TestModelDetectHistoryAndDrift(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "model-detect.json")
-	store, err := newModelDetectStore(path)
+	store, err := openStores(config{modelDetectConfigFile: path})
 	if err != nil {
-		t.Fatalf("newModelDetectStore: %v", err)
+		t.Fatalf("openStores: %v", err)
 	}
 
-	r1, err := store.AppendRecord(modelDetectRecord{
+	r1, err := store.modelDetect.AppendRecord(modelDetectRecord{
 		ID: "1", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-5", PredictionName: "GPT-5", FinishedAt: 1000,
 	})
 	if err != nil || r1.Drifted {
@@ -460,7 +464,7 @@ func TestModelDetectHistoryAndDrift(t *testing.T) {
 	}
 
 	// Non-scored record should not trigger drift.
-	rPartial, err := store.AppendRecord(modelDetectRecord{
+	rPartial, err := store.modelDetect.AppendRecord(modelDetectRecord{
 		ID: "2", ModelID: "alias-a", Decision: "partial", Prediction: "gpt-4o", PredictionName: "GPT-4o", FinishedAt: 2000,
 	})
 	if err != nil || rPartial.Drifted {
@@ -468,7 +472,7 @@ func TestModelDetectHistoryAndDrift(t *testing.T) {
 	}
 
 	// Same top-1 scored model should not drift.
-	rSame, err := store.AppendRecord(modelDetectRecord{
+	rSame, err := store.modelDetect.AppendRecord(modelDetectRecord{
 		ID: "3", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-5", PredictionName: "GPT-5", FinishedAt: 3000,
 	})
 	if err != nil || rSame.Drifted {
@@ -476,7 +480,7 @@ func TestModelDetectHistoryAndDrift(t *testing.T) {
 	}
 
 	// Different top-1 scored model for same target model triggers drift.
-	rDrift, err := store.AppendRecord(modelDetectRecord{
+	rDrift, err := store.modelDetect.AppendRecord(modelDetectRecord{
 		ID: "4", ModelID: "alias-a", Decision: "scored", Prediction: "gpt-4.1", PredictionName: "GPT-4.1", FinishedAt: 4000,
 	})
 	if err != nil || !rDrift.Drifted || rDrift.PreviousPrediction != "gpt-5" {
@@ -484,7 +488,7 @@ func TestModelDetectHistoryAndDrift(t *testing.T) {
 	}
 
 	// Different target model starts fresh (no drift against alias-a).
-	rOther, err := store.AppendRecord(modelDetectRecord{
+	rOther, err := store.modelDetect.AppendRecord(modelDetectRecord{
 		ID: "5", ModelID: "alias-b", Decision: "scored", Prediction: "claude-opus-4-6", PredictionName: "Claude Opus 4.6", FinishedAt: 5000,
 	})
 	if err != nil || rOther.Drifted {
@@ -493,17 +497,17 @@ func TestModelDetectHistoryAndDrift(t *testing.T) {
 
 	// Append 35 more records and confirm cap at 30 + persistence reload.
 	for i := 6; i <= 40; i++ {
-		if _, err := store.AppendRecord(modelDetectRecord{
+		if _, err := store.modelDetect.AppendRecord(modelDetectRecord{
 			ID: fmt.Sprintf("%d", i), ModelID: "alias-b", Decision: "scored", Prediction: "claude-opus-4-6", FinishedAt: int64(i * 1000),
 		}); err != nil {
 			t.Fatalf("append %d: %v", i, err)
 		}
 	}
-	reloaded, err := newModelDetectStore(path)
+	reloaded, err := openStores(config{modelDetectConfigFile: path})
 	if err != nil {
 		t.Fatalf("reload store: %v", err)
 	}
-	hist := reloaded.Snapshot().History
+	hist := reloaded.modelDetect.Snapshot().History
 	if len(hist) != maxModelDetectHistory {
 		t.Fatalf("history len = %d, want %d", len(hist), maxModelDetectHistory)
 	}

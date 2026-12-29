@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"math"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -61,10 +59,9 @@ type resetCreditPolicyStatus struct {
 }
 
 type resetCreditPolicyStore struct {
-	mu     sync.RWMutex
-	path   string
-	shared *monitorStateStore
-	status resetCreditPolicyStatus
+	mu      sync.RWMutex
+	persist func(resetCreditPolicy) error
+	status  resetCreditPolicyStatus
 }
 
 type resetCreditPolicyInput struct {
@@ -91,57 +88,13 @@ func (p *resetCreditPolicy) apply(input resetCreditPolicyInput) {
 	}
 }
 
-func decodeResetCreditPolicy(r io.Reader) (resetCreditPolicyInput, error) {
-	var input resetCreditPolicyInput
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&input); err != nil {
-		return input, err
-	}
-	if err := dec.Decode(new(any)); err != io.EOF {
-		return input, errors.New("unexpected trailing content")
-	}
-	return input, nil
-}
-
-func newResetCreditPolicyStore(path string) (*resetCreditPolicyStore, error) {
-	return newResetCreditPolicyStoreWithState(path, nil)
-}
-
-func newResetCreditPolicyStoreWithState(path string, shared *monitorStateStore) (*resetCreditPolicyStore, error) {
-	s := &resetCreditPolicyStore{path: strings.TrimSpace(path)}
-	s.status.resetCreditPolicy = defaultResetCreditPolicy()
-	if s.path == "" {
-		if shared != nil {
-			s.shared = shared
-			if p, ok := shared.ResetCreditPolicy(); ok {
-				s.status.resetCreditPolicy = p
-			}
-		}
-		return s, nil
-	}
-	file, err := os.Open(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read reset credit policy %q: %w", s.path, err)
-	}
-	defer file.Close()
-	input, err := decodeResetCreditPolicy(file)
-	if err != nil {
-		return nil, fmt.Errorf("parse reset credit policy %q: %w", s.path, err)
-	}
+func (input resetCreditPolicyInput) fromFile() (resetCreditPolicy, error) {
 	if input.Percent == nil || input.Window == nil || input.Minutes == nil {
-		return nil, fmt.Errorf("incomplete reset credit policy %q", s.path)
+		return resetCreditPolicy{}, errors.New("incomplete reset credit policy")
 	}
 	p := defaultResetCreditPolicy()
 	p.apply(input)
-	if err := p.validate(); err != nil {
-		return nil, fmt.Errorf("invalid reset credit policy %q: %w", s.path, err)
-	}
-	s.status.resetCreditPolicy = p
-	return s, nil
+	return p, p.validate()
 }
 
 func (s *resetCreditPolicyStore) Status(writable bool) resetCreditPolicyStatus {
@@ -166,16 +119,9 @@ func (s *resetCreditPolicyStore) Save(input resetCreditPolicyInput) error {
 	if err := p.validate(); err != nil {
 		return err
 	}
-	if s.path != "" {
-		if err := writeJSONAtomically(s.path, p); err != nil {
-			log.Printf("GPT-Load save reset credit policy: %v", err)
-			return errResetCreditSave
-		}
-	} else if s.shared != nil {
-		if err := s.shared.SaveResetCreditPolicy(p); err != nil {
-			log.Printf("GPT-Load save reset credit policy: %v", err)
-			return errResetCreditSave
-		}
+	if err := s.persist(p); err != nil {
+		log.Printf("GPT-Load save reset credit policy: %v", err)
+		return errResetCreditSave
 	}
 	s.status.resetCreditPolicy = p
 	if p.Mode == "manual" {
@@ -193,8 +139,8 @@ func (a *app) updateResetCreditPolicy(w http.ResponseWriter, req *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前已关闭自动管理（AUTO_WEIGHT_ENABLED=false），看板处于只读模式。"})
 		return
 	}
-	input, err := decodeResetCreditPolicy(http.MaxBytesReader(w, req.Body, 4096))
-	if err != nil {
+	var input resetCreditPolicyInput
+	if err := decodeStrictJSON(http.MaxBytesReader(w, req.Body, 4096), &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置请求格式无效。"})
 		return
 	}

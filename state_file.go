@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
+	"path/filepath"
 	"sync"
 )
 
@@ -16,176 +16,162 @@ type monitorState struct {
 	ModelDetect       *modelDetectPersisted `json:"model_detect,omitempty"`
 }
 
-type monitorStateStore struct {
+// Every file and policy request contains exactly one JSON value. Upstream
+// responses deliberately use a different, forward-compatible decoder.
+func decodeStrictJSON(r io.Reader, dst any) error {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected trailing content")
+	}
+	return nil
+}
+
+func readConfigFile(path string, dst any) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read config file %q: %w", path, err)
+	}
+	defer f.Close()
+	if err := decodeStrictJSON(f, dst); err != nil {
+		return false, fmt.Errorf("parse config file %q: %w", path, err)
+	}
+	return true, nil
+}
+
+type policyStores struct {
+	fastMode     *fastModeStore
+	resetCredits *resetCreditPolicyStore
+	modelDetect  *modelDetectStore
+}
+
+// configDocument serializes commits from different policies. Its sections
+// are immutable once published, including the slices in detection history.
+type configDocument struct {
 	mu    sync.Mutex
 	path  string
 	state monitorState
 }
 
-func cloneModelDetectPersisted(data modelDetectPersisted) modelDetectPersisted {
-	return modelDetectPersisted{
-		Config:      data.Config,
-		AccessKeyID: data.AccessKeyID,
-		History:     cloneModelDetectHistory(data.History),
+func openStores(cfg config) (policyStores, error) {
+	var input struct {
+		FastMode     *fastModeInput          `json:"fast_mode"`
+		ResetCredits *resetCreditPolicyInput `json:"reset_credit_policy"`
+		ModelDetect  *modelDetectFileInput   `json:"model_detect"`
 	}
-}
-
-func newMonitorStateStore(path string) (*monitorStateStore, error) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return nil, nil
+	if _, err := readConfigFile(cfg.configFile, &input); err != nil {
+		return policyStores{}, err
 	}
-	s := &monitorStateStore{path: trimmed}
-	file, err := os.Open(trimmed)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
+	doc := &configDocument{path: cfg.configFile}
+	fast, saveFast, err := bindSection(doc, cfg.fastModeConfigFile, input.FastMode, defaultFastModeConfig(),
+		func(d *monitorState, v fastModeConfig) { d.FastMode = &v })
 	if err != nil {
-		return nil, fmt.Errorf("read config file %q: %w", trimmed, err)
+		return policyStores{}, fmt.Errorf("fast_mode: %w", err)
 	}
-	defer file.Close()
+	reset, saveReset, err := bindSection(doc, cfg.resetCreditPolicyFile, input.ResetCredits, defaultResetCreditPolicy(),
+		func(d *monitorState, v resetCreditPolicy) { d.ResetCreditPolicy = &v })
+	if err != nil {
+		return policyStores{}, fmt.Errorf("reset_credit_policy: %w", err)
+	}
+	detect, saveDetect, err := bindSection(doc, cfg.modelDetectConfigFile, input.ModelDetect, modelDetectPersisted{Config: defaultModelDetectConfig()},
+		func(d *monitorState, v modelDetectPersisted) { d.ModelDetect = &v })
+	if err != nil {
+		return policyStores{}, fmt.Errorf("model_detect: %w", err)
+	}
+	return policyStores{
+		fastMode:     &fastModeStore{cfg: fast, persist: saveFast},
+		resetCredits: &resetCreditPolicyStore{status: resetCreditPolicyStatus{resetCreditPolicy: reset}, persist: saveReset},
+		modelDetect:  &modelDetectStore{data: detect, persist: saveDetect},
+	}, nil
+}
 
-	var loaded struct {
-		FastMode *struct {
-			Mode                 *string  `json:"mode"`
-			ThresholdUSD         *float64 `json:"threshold_usd"`
-			ResetCreditThreshold *int64   `json:"reset_credit_threshold"`
-		} `json:"fast_mode"`
-		ResetCreditPolicy *resetCreditPolicyInput `json:"reset_credit_policy"`
-		ModelDetect       *struct {
-			Config      *modelDetectConfig  `json:"config"`
-			AccessKeyID int64               `json:"access_key_id"`
-			History     []modelDetectRecord `json:"history"`
-		} `json:"model_detect"`
-	}
-	dec := json.NewDecoder(file)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&loaded); err != nil {
-		return nil, fmt.Errorf("parse config file %q: %w", trimmed, err)
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("parse config file %q: unexpected trailing content", trimmed)
-	}
-
-	if loaded.FastMode != nil {
-		if loaded.FastMode.Mode == nil || loaded.FastMode.ThresholdUSD == nil {
-			return nil, fmt.Errorf("invalid config file %q: fast_mode missing mode or threshold_usd", trimmed)
-		}
-		creditThreshold := defaultFastModeConfig().ResetCreditThreshold
-		if loaded.FastMode.ResetCreditThreshold != nil {
-			creditThreshold = *loaded.FastMode.ResetCreditThreshold
-		}
-		validated, err := validateFastModeConfig(fastModeConfig{
-			Mode:                 *loaded.FastMode.Mode,
-			ThresholdUSD:         *loaded.FastMode.ThresholdUSD,
-			ResetCreditThreshold: creditThreshold,
-		})
+// Even an overridden section must be validated and retained in CONFIG_FILE.
+// A missing override starts with defaults, never with the shadowed value.
+func bindSection[T any, I interface{ fromFile() (T, error) }](doc *configDocument, override string, input *I, defaults T, set func(*monitorState, T)) (T, func(T) error, error) {
+	value := defaults
+	if input != nil {
+		var err error
+		value, err = (*input).fromFile()
 		if err != nil {
-			return nil, fmt.Errorf("invalid config file %q: fast_mode: %w", trimmed, err)
+			return defaults, nil, fmt.Errorf("invalid config file %q: %w", doc.path, err)
 		}
-		s.state.FastMode = &validated
+		set(&doc.state, value)
 	}
-
-	if loaded.ResetCreditPolicy != nil {
-		if loaded.ResetCreditPolicy.Percent == nil || loaded.ResetCreditPolicy.Window == nil || loaded.ResetCreditPolicy.Minutes == nil {
-			return nil, fmt.Errorf("invalid config file %q: incomplete reset_credit_policy", trimmed)
-		}
-		p := defaultResetCreditPolicy()
-		p.apply(*loaded.ResetCreditPolicy)
-		if err := p.validate(); err != nil {
-			return nil, fmt.Errorf("invalid config file %q: reset_credit_policy: %w", trimmed, err)
-		}
-		s.state.ResetCreditPolicy = &p
-	}
-
-	if loaded.ModelDetect != nil {
-		if loaded.ModelDetect.Config == nil {
-			return nil, fmt.Errorf("invalid config file %q: model_detect missing config", trimmed)
-		}
-		validated, err := validateModelDetectConfig(*loaded.ModelDetect.Config)
+	if override != "" {
+		var raw I
+		exists, err := readConfigFile(override, &raw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid config file %q: model_detect: %w", trimmed, err)
+			return defaults, nil, err
 		}
-		if loaded.ModelDetect.AccessKeyID < 0 {
-			return nil, fmt.Errorf("invalid config file %q: model_detect negative access_key_id", trimmed)
+		value = defaults
+		if exists {
+			value, err = raw.fromFile()
+			if err != nil {
+				return defaults, nil, fmt.Errorf("invalid config file %q: %w", override, err)
+			}
 		}
-		history := loaded.ModelDetect.History
-		if len(history) > maxModelDetectHistory {
-			history = history[:maxModelDetectHistory]
-		}
-		md := modelDetectPersisted{
-			Config:      validated,
-			AccessKeyID: loaded.ModelDetect.AccessKeyID,
-			History:     cloneModelDetectHistory(history),
-		}
-		s.state.ModelDetect = &md
+		return value, func(next T) error { return writeJSONAtomically(override, next) }, nil
 	}
-
-	return s, nil
+	if doc.path == "" {
+		return value, func(T) error { return nil }, nil
+	}
+	return value, func(next T) error {
+		doc.mu.Lock()
+		defer doc.mu.Unlock()
+		updated := doc.state
+		set(&updated, next)
+		if err := writeJSONAtomically(doc.path, updated); err != nil {
+			return err
+		}
+		doc.state = updated
+		return nil
+	}, nil
 }
 
-func (s *monitorStateStore) FastMode() (fastModeConfig, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.FastMode == nil {
-		return fastModeConfig{}, false
-	}
-	return *s.state.FastMode, true
-}
-
-func (s *monitorStateStore) ResetCreditPolicy() (resetCreditPolicy, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.ResetCreditPolicy == nil {
-		return resetCreditPolicy{}, false
-	}
-	return *s.state.ResetCreditPolicy, true
-}
-
-func (s *monitorStateStore) ModelDetect() (modelDetectPersisted, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state.ModelDetect == nil {
-		return modelDetectPersisted{}, false
-	}
-	return cloneModelDetectPersisted(*s.state.ModelDetect), true
-}
-
-func (s *monitorStateStore) SaveFastMode(cfg fastModeConfig) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.state
-	copied := cfg
-	next.FastMode = &copied
-	if err := writeJSONAtomically(s.path, next); err != nil {
+func writeJSONAtomically(path string, value any) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	s.state = next
-	return nil
-}
-
-func (s *monitorStateStore) SaveResetCreditPolicy(p resetCreditPolicy) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.state
-	copied := p
-	next.ResetCreditPolicy = &copied
-	if err := writeJSONAtomically(s.path, next); err != nil {
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
 		return err
 	}
-	s.state = next
-	return nil
-}
-
-func (s *monitorStateStore) SaveModelDetect(data modelDetectPersisted) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.state
-	copied := cloneModelDetectPersisted(data)
-	next.ModelDetect = &copied
-	if err := writeJSONAtomically(s.path, next); err != nil {
+	encoded = append(encoded, '\n')
+	tmp, err := os.CreateTemp(dir, ".monitor-*.tmp")
+	if err != nil {
 		return err
 	}
-	s.state = next
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }

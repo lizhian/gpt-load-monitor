@@ -76,11 +76,7 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 			response.Quota = section[quotaData]{Error: "订阅额度暂时无法更新。"}
 			return
 		}
-		fastCfg := defaultFastModeConfig()
-		if a.fastMode != nil {
-			fastCfg = a.fastMode.Get()
-		}
-		snap.Data.FastMode = a.upstream.loadFastModeStatus(ctx, snap, fastCfg, a.autoWeightEnabled)
+		snap.Data.FastMode = a.upstream.loadFastModeStatus(ctx, snap, a.fastMode.Get(), a.autoWeightEnabled)
 		snap.Data.RelativeCostRatio = relativeCostRatio(snap.Data.Items, a.monthlyPrices)
 		response.Quota = section[quotaData]{Data: &snap.Data, UpdatedAt: time.Now().UnixMilli()}
 	})
@@ -138,46 +134,19 @@ func (a *app) updateFastMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前已关闭自动管理（AUTO_WEIGHT_ENABLED=false），看板处于只读模式。"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	var req struct {
-		Mode                 string   `json:"mode"`
-		ThresholdUSD         *float64 `json:"threshold_usd"`
-		ResetCreditThreshold *int64   `json:"reset_credit_threshold"`
-	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	var input fastModeInput
+	if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 4096), &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置请求格式无效。"})
 		return
 	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置请求格式无效。"})
-		return
-	}
-
-	candidate := defaultFastModeConfig()
-	if a.fastMode != nil {
-		candidate = a.fastMode.Get()
-	}
-	candidate.Mode = req.Mode
-	if req.ResetCreditThreshold != nil {
-		candidate.ResetCreditThreshold = *req.ResetCreditThreshold
-	}
-	if req.ThresholdUSD != nil {
-		candidate.ThresholdUSD = *req.ThresholdUSD
-	}
-	validated, err := validateFastModeConfig(candidate)
+	validated, err := a.fastMode.Apply(input)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	if a.fastMode != nil {
-		if err := a.fastMode.Save(validated); err != nil {
-			log.Printf("GPT-Load save fast mode config: %v", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Fast 模式配置保存失败，请检查存储目录权限。"})
-			return
+		code := http.StatusBadRequest
+		if errors.Is(err, errFastModeSave) {
+			code = http.StatusInternalServerError
 		}
+		writeJSON(w, code, map[string]string{"error": err.Error()})
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 13*time.Second)

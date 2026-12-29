@@ -1,17 +1,18 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -165,19 +166,6 @@ type modelDetectConfigInput struct {
 	Protocol        *string `json:"protocol"`
 }
 
-func decodeModelDetectConfigInput(r io.Reader) (modelDetectConfigInput, error) {
-	var input modelDetectConfigInput
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&input); err != nil {
-		return input, err
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return input, errors.New("unexpected trailing content")
-	}
-	return input, nil
-}
-
 func (c modelDetectConfig) applyInput(input modelDetectConfigInput) (modelDetectConfig, error) {
 	next := c
 	if input.Enabled != nil {
@@ -222,72 +210,34 @@ func cloneModelDetectHistory(history []modelDetectRecord) []modelDetectRecord {
 	return out
 }
 
-type modelDetectStore struct {
-	mu     sync.RWMutex
-	path   string
-	shared *monitorStateStore
-	data   modelDetectPersisted
+type modelDetectFileInput struct {
+	Config      *modelDetectConfig  `json:"config"`
+	AccessKeyID int64               `json:"access_key_id"`
+	History     []modelDetectRecord `json:"history"`
 }
 
-func newModelDetectStore(path string) (*modelDetectStore, error) {
-	return newModelDetectStoreWithState(path, nil)
-}
-
-func newModelDetectStoreWithState(path string, shared *monitorStateStore) (*modelDetectStore, error) {
-	s := &modelDetectStore{
-		path: strings.TrimSpace(path),
-		data: modelDetectPersisted{Config: defaultModelDetectConfig()},
+func (input modelDetectFileInput) fromFile() (modelDetectPersisted, error) {
+	if input.Config == nil {
+		return modelDetectPersisted{}, errors.New("missing config")
 	}
-	if s.path == "" {
-		if shared != nil {
-			s.shared = shared
-			if data, ok := shared.ModelDetect(); ok {
-				s.data = data
-			}
-		}
-		return s, nil
-	}
-	file, err := os.Open(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
+	cfg, err := validateModelDetectConfig(*input.Config)
 	if err != nil {
-		return nil, fmt.Errorf("read model detect config %q: %w", s.path, err)
+		return modelDetectPersisted{}, err
 	}
-	defer file.Close()
-	var loaded struct {
-		Config      *modelDetectConfig  `json:"config"`
-		AccessKeyID int64               `json:"access_key_id"`
-		History     []modelDetectRecord `json:"history"`
+	if input.AccessKeyID < 0 {
+		return modelDetectPersisted{}, errors.New("negative access_key_id")
 	}
-	dec := json.NewDecoder(file)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&loaded); err != nil {
-		return nil, fmt.Errorf("parse model detect config %q: %w", s.path, err)
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("parse model detect config %q: unexpected trailing content", s.path)
-	}
-	if loaded.Config == nil {
-		return nil, fmt.Errorf("invalid model detect config %q: missing config", s.path)
-	}
-	validated, err := validateModelDetectConfig(*loaded.Config)
-	if err != nil {
-		return nil, fmt.Errorf("invalid model detect config %q: %w", s.path, err)
-	}
-	if loaded.AccessKeyID < 0 {
-		return nil, fmt.Errorf("invalid model detect config %q: negative access_key_id", s.path)
-	}
-	history := loaded.History
+	history := input.History
 	if len(history) > maxModelDetectHistory {
-		history = history[:maxModelDetectHistory]
+		history = slices.Clone(history[:maxModelDetectHistory])
 	}
-	s.data = modelDetectPersisted{
-		Config:      validated,
-		AccessKeyID: loaded.AccessKeyID,
-		History:     cloneModelDetectHistory(history),
-	}
-	return s, nil
+	return modelDetectPersisted{Config: cfg, AccessKeyID: input.AccessKeyID, History: history}, nil
+}
+
+type modelDetectStore struct {
+	mu      sync.RWMutex
+	data    modelDetectPersisted
+	persist func(modelDetectPersisted) error
 }
 
 func (s *modelDetectStore) Snapshot() modelDetectPersisted {
@@ -298,16 +248,6 @@ func (s *modelDetectStore) Snapshot() modelDetectPersisted {
 		AccessKeyID: s.data.AccessKeyID,
 		History:     cloneModelDetectHistory(s.data.History),
 	}
-}
-
-func (s *modelDetectStore) persist(next modelDetectPersisted) error {
-	if s.path != "" {
-		return writeJSONAtomically(s.path, next)
-	}
-	if s.shared != nil {
-		return s.shared.SaveModelDetect(next)
-	}
-	return nil
 }
 
 func (s *modelDetectStore) SaveConfig(input modelDetectConfigInput) (modelDetectConfig, error) {
@@ -371,7 +311,7 @@ func (s *modelDetectStore) AppendRecord(rec modelDetectRecord) (modelDetectRecor
 		return rec, err
 	}
 	s.data = next
-	return rec, nil
+	return cloneModelDetectRecord(rec), nil
 }
 
 func inModelDetectWindow(t time.Time) bool {
@@ -580,23 +520,9 @@ type modelDetectRunner struct {
 	seq             atomic.Int64
 }
 
-func newModelDetectRunner(up upstream, endpointURL, configFile, cacheFile, dataDir string, writable bool, now func() time.Time) (*modelDetectRunner, error) {
-	return newModelDetectRunnerWithState(up, endpointURL, configFile, "", cacheFile, dataDir, writable, nil, now)
-}
-
-func newModelDetectRunnerWithState(up upstream, endpointURL, configFile, sharedStatePath, cacheFile, dataDir string, writable bool, shared *monitorStateStore, now func() time.Time) (*modelDetectRunner, error) {
-	store, err := newModelDetectStoreWithState(configFile, shared)
-	if err != nil {
-		return nil, err
-	}
-	if now == nil {
-		now = time.Now
-	}
-	effectiveConfigPath := strings.TrimSpace(configFile)
-	if effectiveConfigPath == "" {
-		effectiveConfigPath = strings.TrimSpace(sharedStatePath)
-	}
-	loader := newLMFPDProbeLoader(effectiveConfigPath, cacheFile, dataDir)
+func newModelDetectRunner(up upstream, cfg config, store *modelDetectStore, now func() time.Time) *modelDetectRunner {
+	configPath := cmp.Or(cfg.modelDetectConfigFile, cfg.configFile)
+	loader := newLMFPDProbeLoader(configPath, cfg.modelDetectDataCacheFile, cfg.modelDetectDataDir)
 	snap := store.Snapshot()
 	keyStatus := "uncreated"
 	if snap.AccessKeyID > 0 {
@@ -611,17 +537,17 @@ func newModelDetectRunnerWithState(up upstream, endpointURL, configFile, sharedS
 	}
 	return &modelDetectRunner{
 		upstream:          up,
-		endpointURL:       endpointURL,
+		endpointURL:       cfg.modelDetectEndpointURL,
 		store:             store,
 		probe:             loader.probe,
 		now:               now,
-		writable:          writable,
+		writable:          cfg.autoWeightEnabled,
 		disableRetryDelay: modelDetectDefaultRetryDelay,
 		baseCtx:           context.Background(),
 		accessKeyStatus:   keyStatus,
 		statusError:       lastErr,
 		notifyCh:          make(chan struct{}, 1),
-	}, nil
+	}
 }
 
 func (r *modelDetectRunner) SetBaseContext(ctx context.Context) {
@@ -1051,8 +977,8 @@ func (a *app) updateModelDetectConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前已关闭自动管理（AUTO_WEIGHT_ENABLED=false），看板处于只读模式。"})
 		return
 	}
-	input, err := decodeModelDetectConfigInput(http.MaxBytesReader(w, r.Body, 4096))
-	if err != nil {
+	var input modelDetectConfigInput
+	if err := decodeStrictJSON(http.MaxBytesReader(w, r.Body, 4096), &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "配置请求格式无效。"})
 		return
 	}

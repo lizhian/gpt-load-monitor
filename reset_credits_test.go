@@ -27,24 +27,24 @@ func TestResetCreditPolicyStore(t *testing.T) {
 	if err != nil || cfg.resetCreditPolicyFile != path {
 		t.Fatalf("reset credit path = %q, err = %v", cfg.resetCreditPolicyFile, err)
 	}
-	store, err := newResetCreditPolicyStore(path)
-	if err != nil || store.Get() != (resetCreditPolicy{"manual", 1, "weekly", 10, 180}) {
+	store, err := openStores(config{resetCreditPolicyFile: path})
+	if err != nil || store.resetCredits.Get() != (resetCreditPolicy{"manual", 1, "weekly", 10, 180}) {
 		t.Fatalf("defaults = %+v, err = %v", store, err)
 	}
 	percent, window, minutes, guard := 0, "both", 153722867, 0
-	if err := store.Save(resetCreditPolicyInput{"either", &percent, &window, &minutes, &guard}); err != nil {
+	if err := store.resetCredits.Save(resetCreditPolicyInput{"either", &percent, &window, &minutes, &guard}); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := newResetCreditPolicyStore(path)
-	if err != nil || reloaded.Get() != (resetCreditPolicy{"either", 0, "both", 153722867, 0}) {
+	reloaded, err := openStores(config{resetCreditPolicyFile: path})
+	if err != nil || reloaded.resetCredits.Get() != (resetCreditPolicy{"either", 0, "both", 153722867, 0}) {
 		t.Fatalf("reloaded = %+v, err = %v", reloaded, err)
 	}
 	const valid = `{"mode":"quota","percent":99,"window":"five_hour","minutes":1}`
 	if err := os.WriteFile(path, []byte(valid), 0600); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := newResetCreditPolicyStore(path)
-	if err != nil || legacy.Get().WeeklyResetGuardMinutes != 180 {
+	legacy, err := openStores(config{resetCreditPolicyFile: path})
+	if err != nil || legacy.resetCredits.Get().WeeklyResetGuardMinutes != 180 {
 		t.Fatalf("legacy policy = %+v, err = %v", legacy, err)
 	}
 	for _, invalid := range []string{
@@ -164,15 +164,15 @@ func creditData(data string) (*http.Response, error) {
 
 func testCreditRunner(t *testing.T, now func() time.Time, mode string, transport creditTransport) *resetCreditRunner {
 	t.Helper()
-	store, err := newResetCreditPolicyStore("")
+	store, err := openStores(config{resetCreditPolicyFile: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(resetCreditPolicyInput{Mode: mode}); err != nil {
+	if err := store.resetCredits.Save(resetCreditPolicyInput{Mode: mode}); err != nil {
 		t.Fatal(err)
 	}
 	u := upstream{baseURL: "https://upstream.test", key: "test-key", slots: make(chan struct{}, 1), client: &http.Client{Transport: transport}}
-	return newResetCreditRunner(u, store, now)
+	return newResetCreditRunner(u, store.resetCredits, now)
 }
 
 const oneCreditGroup = `{"items":[{"id":1,"connection_type":"subscription","enabled":true,"channel_id":"codex"}]}`
@@ -665,8 +665,8 @@ func TestResetCreditPolicyAPI(t *testing.T) {
 	if calls != 1 || got.Error == "" || got.LastRunAt != now.UnixMilli() || got.resetCreditPolicy != (resetCreditPolicy{"quota", 99, "five_hour", 1, 60}) {
 		t.Fatalf("sync failure: calls=%d status=%+v", calls, got)
 	}
-	reloaded, err := newResetCreditPolicyStore(path)
-	if err != nil || reloaded.Get() != got.resetCreditPolicy {
+	reloaded, err := openStores(config{resetCreditPolicyFile: path})
+	if err != nil || reloaded.resetCredits.Get() != got.resetCreditPolicy {
 		t.Fatalf("save rolled back: %v %v", reloaded, err)
 	}
 	got = put(a, `{"mode":"manual"}`, true, 200)

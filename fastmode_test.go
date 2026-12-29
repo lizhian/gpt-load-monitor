@@ -359,7 +359,7 @@ func TestWeightAdjusterFastModeLifecycle(t *testing.T) {
 	defer srv.Close()
 
 	up := upstream{baseURL: srv.URL, key: "secret-key", slots: make(chan struct{}, 8), client: srv.Client()}
-	adjuster := newWeightAdjuster(up, true, 30*time.Minute, func() time.Time { return now })
+	adjuster := newWeightAdjuster(up, testStores(t).fastMode, true, 30*time.Minute, func() time.Time { return now })
 
 	// 1. Total = $25 + $76 = $101 > $100 -> enables Fast mode on groups 1 and 2 only.
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -601,6 +601,10 @@ func TestDashboardFastModeStatus(t *testing.T) {
 	}
 }
 
+func fullFastModeInput(cfg fastModeConfig) fastModeInput {
+	return fastModeInput{Mode: &cfg.Mode, ThresholdUSD: &cfg.ThresholdUSD, ResetCreditThreshold: &cfg.ResetCreditThreshold}
+}
+
 func TestFastModeStoreAndValidation(t *testing.T) {
 	t.Run("validation", func(t *testing.T) {
 		validCases := []struct {
@@ -644,32 +648,32 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 	t.Run("atomic_persistence_and_startup_validation", func(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "nested", "fast-mode.json")
 
-		store, err := newFastModeStore(cfgPath)
+		store, err := openStores(config{fastModeConfigFile: cfgPath})
 		if err != nil {
-			t.Fatalf("newFastModeStore missing file failed: %v", err)
+			t.Fatalf("openStores missing file failed: %v", err)
 		}
-		if got := store.Get(); got != defaultFastModeConfig() {
+		if got := store.fastMode.Get(); got != defaultFastModeConfig() {
 			t.Fatalf("default store = %+v, want %+v", got, defaultFastModeConfig())
 		}
 
 		want := fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 175.5}
-		if err := store.Save(want); err != nil {
+		if _, err := store.fastMode.Apply(fullFastModeInput(want)); err != nil {
 			t.Fatalf("store.Save failed: %v", err)
 		}
 
-		reloaded, err := newFastModeStore(cfgPath)
+		reloaded, err := openStores(config{fastModeConfigFile: cfgPath})
 		if err != nil {
 			t.Fatalf("reload store failed: %v", err)
 		}
-		if got := reloaded.Get(); got != want {
+		if got := reloaded.fastMode.Get(); got != want {
 			t.Fatalf("reloaded store = %+v, want %+v", got, want)
 		}
 
 		if err := os.WriteFile(cfgPath, []byte(`{"mode":"auto","threshold_usd":77}`), 0600); err != nil {
 			t.Fatal(err)
 		}
-		legacy, err := newFastModeStore(cfgPath)
-		if err != nil || legacy.Get().ResetCreditThreshold != 1 || legacy.Get().ThresholdUSD != 77 {
+		legacy, err := openStores(config{fastModeConfigFile: cfgPath})
+		if err != nil || legacy.fastMode.Get().ResetCreditThreshold != 1 || legacy.fastMode.Get().ThresholdUSD != 77 {
 			t.Fatalf("legacy config: %+v, %v", legacy, err)
 		}
 
@@ -685,8 +689,8 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 			if err := os.WriteFile(badPath, []byte(raw), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := newFastModeStore(badPath); err == nil {
-				t.Errorf("newFastModeStore(%s) succeeded, want error", name)
+			if _, err := openStores(config{fastModeConfigFile: badPath}); err == nil {
+				t.Errorf("openStores(%s) succeeded, want error", name)
 			}
 		}
 
@@ -695,12 +699,12 @@ func TestFastModeStoreAndValidation(t *testing.T) {
 		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		failingStore, err := newFastModeStore(filepath.Join(blocker, "fast-mode.json"))
+		failingStore, err := openStores(config{fastModeConfigFile: filepath.Join(blocker, "fast-mode.json")})
 		if err == nil {
-			if err := failingStore.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOff, ThresholdUSD: 25}); err == nil {
+			if _, err := failingStore.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOff, ThresholdUSD: 25})); err == nil {
 				t.Error("expected disk Save failure when parent path is a file")
-			} else if failingStore.Get() != defaultFastModeConfig() {
-				t.Errorf("in-memory config mutated after failed Save: %+v", failingStore.Get())
+			} else if failingStore.fastMode.Get() != defaultFastModeConfig() {
+				t.Errorf("in-memory config mutated after failed Save: %+v", failingStore.fastMode.Get())
 			}
 		}
 	})
@@ -792,12 +796,11 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	store, err := newFastModeStore("")
+	store, err := openStores(config{fastModeConfigFile: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
-	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, true, 30*time.Minute, func() time.Time { return now })
-	adjuster.fastMode = store
+	adjuster := newWeightAdjuster(upstream{baseURL: srv.URL, key: "k", slots: make(chan struct{}, 8), client: srv.Client()}, store.fastMode, true, 30*time.Minute, func() time.Time { return now })
 
 	checkState := func(want string) {
 		t.Helper()
@@ -820,7 +823,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	usageErr = true
 	utilization = 0
 	mu.Unlock()
-	if err := store.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 100}); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 100})); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -843,7 +846,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	utilization = 0.05
 	costNano = "500000000000"
 	mu.Unlock()
-	if err := store.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOff, ThresholdUSD: 100}); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAlwaysOff, ThresholdUSD: 100})); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -855,7 +858,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	mu.Lock()
 	costNano = "150250000000" // exact $150.25
 	mu.Unlock()
-	if err := store.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAuto, ThresholdUSD: 150.25}); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAuto, ThresholdUSD: 150.25})); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -888,7 +891,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 	checkState(fastModeStateOff)
 
 	// auto with $0 threshold turns on whenever safeUSD > $0.
-	if err := store.Save(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAuto, ThresholdUSD: 0}); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(fastModeConfig{ResetCreditThreshold: 1, Mode: fastModePolicyAuto, ThresholdUSD: 0})); err != nil {
 		t.Fatal(err)
 	}
 	if err := adjuster.RunOnce(context.Background()); err != nil {
@@ -898,7 +901,7 @@ func TestWeightAdjusterFastModePolicies(t *testing.T) {
 
 	cfg := defaultFastModeConfig()
 	cfg.Mode = fastModePolicyResetCredits
-	if err := store.Save(cfg); err != nil {
+	if _, err := store.fastMode.Apply(fullFastModeInput(cfg)); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ credits, want string }{
@@ -1122,11 +1125,11 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		}
 
 		// Verify disk persistence reflects always_on + preserved $150 across restart.
-		reloaded, err := newFastModeStore(cfgPath)
+		reloaded, err := openStores(config{fastModeConfigFile: cfgPath})
 		if err != nil {
 			t.Fatalf("reload store failed: %v", err)
 		}
-		if got := reloaded.Get(); got != (fastModeConfig{ResetCreditThreshold: 3, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 150}) {
+		if got := reloaded.fastMode.Get(); got != (fastModeConfig{ResetCreditThreshold: 3, Mode: fastModePolicyAlwaysOn, ThresholdUSD: 150}) {
 			t.Fatalf("persisted config = %+v, want always_on/$150", got)
 		}
 
@@ -1138,7 +1141,7 @@ func TestFastModeUpdateAPI(t *testing.T) {
 		if code != http.StatusOK || resp.SyncError == "" {
 			t.Fatalf("expected 200 with sync_error on upstream failure, got code=%d resp=%+v", code, resp)
 		}
-		if reloaded2, err := newFastModeStore(cfgPath); err != nil || reloaded2.Get().Mode != fastModePolicyAlwaysOff {
+		if reloaded2, err := openStores(config{fastModeConfigFile: cfgPath}); err != nil || reloaded2.fastMode.Get().Mode != fastModePolicyAlwaysOff {
 			t.Fatalf("expected always_off persisted despite sync failure, err=%v got=%+v", err, reloaded2)
 		}
 

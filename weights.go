@@ -36,16 +36,13 @@ type weightAdjuster struct {
 	status weightAdjustStatus
 }
 
-func newWeightAdjuster(u upstream, enabled bool, interval time.Duration, now func() time.Time) *weightAdjuster {
-	if now == nil {
-		now = time.Now
-	}
+func newWeightAdjuster(u upstream, store *fastModeStore, enabled bool, interval time.Duration, now func() time.Time) *weightAdjuster {
 	return &weightAdjuster{
 		upstream: u,
 		enabled:  enabled,
 		interval: interval,
 		now:      now,
-		fastMode: &fastModeStore{cfg: defaultFastModeConfig()},
+		fastMode: store,
 		status:   weightAdjustStatus{Enabled: enabled},
 	}
 }
@@ -148,11 +145,7 @@ func (w *weightAdjuster) RunOnce(ctx context.Context) error {
 		weightErrMsg = fmt.Sprintf("本轮 %d/%d 个凭据权重更新失败，详见服务端日志。", count, len(planned))
 		weightErr = errors.New(weightErrMsg)
 	}
-	fastCfg := defaultFastModeConfig()
-	if w.fastMode != nil {
-		fastCfg = w.fastMode.Get()
-	}
-	fastErr := w.upstream.syncFastMode(ctx, snap, fastCfg)
+	fastErr := w.upstream.syncFastMode(ctx, snap, w.fastMode.Get())
 	var fastErrMsg string
 	if fastErr != nil {
 		fastErrMsg = fastErr.Error()
